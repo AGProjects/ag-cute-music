@@ -1,0 +1,68 @@
+#!/bin/sh
+# After an upgrade: the headless instances sharing a library on the LAN (--headless, a NAS or a server) restarted
+# on the new code. One run by a systemd unit (a user's, as systemd/ag-cute-music-share.service, or the system's)
+# restarted by systemd; one started by hand stopped and started again as its user, with the same arguments. The
+# windowed app is left alone: it updates when its user next starts it.
+
+set -e
+
+restart_headless() {
+    for dir in /proc/[0-9]*; do
+        pid=${dir#/proc/}
+        [ -r "$dir/cmdline" ] || continue
+        cmdline=$(tr '\0' '\n' < "$dir/cmdline" 2>/dev/null) || continue
+        case "$cmdline" in
+            *"/usr/share/ag-cute-music/bin/ag-cute-music"*) ;;
+            *) continue ;;
+        esac
+        printf '%s\n' "$cmdline" | grep -qx -- '--headless' || continue
+        user=$(stat -c %U "$dir" 2>/dev/null) || continue
+        uid=$(stat -c %u "$dir" 2>/dev/null) || continue
+        cgroup=$(sed -n 's/^0:://p' "$dir/cgroup" 2>/dev/null | head -n 1)
+        # its unit: the cgroup's last .service, not the user manager itself (user@1000.service: a terminal's)
+        unit=$(printf '%s\n' "$cgroup" | tr '/' '\n' | grep '\.service$' | grep -v '^user@' | tail -n 1)
+        case "$cgroup" in
+            */user@*.service/*)
+                if [ -n "$unit" ]; then
+                    echo "ag-cute-music: restarting $user's $unit"
+                    systemctl --user --machine="$user@" restart "$unit" 2>/dev/null \
+                        || runuser -u "$user" -- env XDG_RUNTIME_DIR="/run/user/$uid" systemctl --user restart "$unit" \
+                        || echo "ag-cute-music: could not restart $user's $unit" >&2
+                    continue
+                fi
+                ;;
+            /system.slice/*)
+                if [ -n "$unit" ]; then
+                    echo "ag-cute-music: restarting $unit"
+                    systemctl restart "$unit" || echo "ag-cute-music: could not restart $unit" >&2
+                    continue
+                fi
+                ;;
+        esac
+        # started by hand: stopped, then started again as its user, from its folder, with its arguments
+        cwd=$(readlink "$dir/cwd" 2>/dev/null || echo /)
+        args=$(tr '\0' '\n' < "$dir/cmdline")
+        echo "ag-cute-music: restarting the headless instance $pid of $user"
+        kill -TERM "$pid" 2>/dev/null || continue
+        for i in 1 2 3 4 5 6 7 8 9 10; do
+            [ -d "$dir" ] || break
+            sleep 0.5
+        done
+        [ -d "$dir" ] && kill -KILL "$pid" 2>/dev/null || true
+        (
+            cd "$cwd" 2>/dev/null || cd /
+            printf '%s\n' "$args" | tr '\n' '\0' \
+                | runuser -u "$user" -- xargs -0 setsid >/dev/null 2>&1 &
+        )
+    done
+}
+
+case "$1" in
+    configure)
+        restart_headless || true
+        ;;
+esac
+
+#DEBHELPER#
+
+exit 0
