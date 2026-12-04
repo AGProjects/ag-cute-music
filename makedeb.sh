@@ -2,19 +2,26 @@
 
 # Build the Debian package of AG CuteMusic: dist/ag-cute-music_<version>_all.deb
 #
-#   ./makedeb.sh [distro] [rebuild|install]
+#   ./makedeb.sh [distro] [rebuild|install]      (in any order: ./makedeb.sh install works too)
 #
 #   distro    adds it to the version, as autopackager does (0.1.0 -> 0.1.0bookworm), only in the
 #             build tree; none or sid: as in debian/changelog
 #   rebuild   builds again in the tree of the last run (no clean, binary only)
-#   install   builds, then installs the package with its dependencies (sudo apt install)
+#   install   builds, then installs the package with its dependencies (sudo apt install); its postinst restarts
+#             the headless instances running
 
 set -e
 
 cd "$(dirname "$(realpath "$0")")"
 
-distro="${1:-}"
-mode="${2:-}"
+distro=""
+mode=""
+for arg in "$@"; do
+    case "$arg" in
+        rebuild|install) mode="$arg" ;;
+        *) distro="$arg" ;;
+    esac
+done
 package=ag-cute-music
 
 # fail early if the code uses syntax this Python does not have (e.g. 3.12 f-strings on
@@ -86,6 +93,9 @@ lintian --no-tag-display-limit "$deb" 2>/dev/null | head -20 || true
 if [ "$mode" = "install" ]; then
     # apt installs its dependencies too (python3-pyqt6, python3-mutagen, GStreamer...)
     sudo apt-get install -y "./$deb"
+    echo
+    echo "installed: $deb"
+    exit 0
 fi
 
 cat <<INSTRUCTIONS
