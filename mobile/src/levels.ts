@@ -94,6 +94,12 @@ export function fetchLevels(track: QueuedTrack): Promise<Levels | null> {
       ),
     );
     cache.set(id, found);
+    // none: not kept, so the poll asks again (a song worked out on the phone may fail once, then succeed)
+    found.then(levels => {
+      if (!levels && cache.get(id) === found) {
+        setTimeout(() => cache.get(id) === found && cache.delete(id), 10000);
+      }
+    });
     while (cache.size > 6) {
       cache.delete(cache.keys().next().value as string);
     }

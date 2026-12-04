@@ -189,7 +189,12 @@ export async function localLevels(track: Track): Promise<any | null> {
   }
   try {
     return JSON.parse(await native.levels(track.mediaId, track.modified || 0));
-  } catch {
+  } catch (e: any) {
+    console.warn(
+      `[levels] ${track.title}: not worked out on the phone: ${
+        e?.message || e
+      }`,
+    );
     return null;
   }
 }

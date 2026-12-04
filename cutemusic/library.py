@@ -154,6 +154,83 @@ def read_track(path, root, durations=True):
     return track
 
 
+# Duplicates: the same song in two folders (the same album copied twice) shown and played once. A song is known by
+# its tags, not its path: album artist (or artist), album, disc, track number and title, case and spacing ignored,
+# lengths within 2 s (an unknown length matches any). The copy kept: lossless before lossy, then the one whose folder
+# holds more of that album (an album plays from one folder), then the newest file. Songs without an album or a title
+# tag are never taken for duplicates.
+
+LOSSLESS = {'.flac', '.wav', '.aif', '.aiff', '.ape', '.wv', '.alac', '.dsf', '.dff', '.tta'}
+
+
+def _fold(text):
+    return ' '.join(str(text or '').lower().split())
+
+
+def song_key(track):
+    """The song a track is, for spotting duplicates; None when its tags cannot tell."""
+    album, title = _fold(track.get('album')), _fold(track.get('title'))
+    if not album or not title:
+        return None
+    return (_fold(track.get('albumartist') or track.get('artist')), album, track.get('disc') or 0, track.get('track') or 0, title)
+
+
+def unique_tracks(tracks, path_key='path', modified=None):
+    """tracks with each duplicated song once, its best copy kept, in their order. modified(track): the file's time
+    (the newest copy wins a tie), or None."""
+    groups = {}
+    for index, track in enumerate(tracks):
+        key = song_key(track)
+        if key is not None:
+            groups.setdefault(key, []).append(index)
+    if all(len(members) == 1 for members in groups.values()):
+        return tracks
+    # how many songs of an album each folder holds
+    folders = {}
+    for key, members in groups.items():
+        for index in members:
+            folder = os.path.dirname(tracks[index][path_key])
+            folders[(key[:2], folder)] = folders.get((key[:2], folder), 0) + 1
+    dropped = set()
+    for key, members in groups.items():
+        if len(members) == 1:
+            continue
+        # copies of different lengths are different songs (a live take, an edit): split by length
+        members.sort(key=lambda i: tracks[i].get('duration') or 0)
+        clusters, last = [], None
+        for index in members:
+            length = tracks[index].get('duration') or 0
+            if clusters and (not length or not last or abs(length - last) <= 2):
+                clusters[-1].append(index)
+            else:
+                clusters.append([index])
+            last = length or last
+        for cluster in clusters:
+            if len(cluster) < 2:
+                continue
+
+            def rank(index):
+                track = tracks[index]
+                path = track[path_key]
+                lossless = os.path.splitext(path)[1].lower() in LOSSLESS
+                held = folders.get((key[:2], os.path.dirname(path)), 0)
+                try:
+                    time_ = (modified(track) if modified else None) or 0
+                except Exception:
+                    time_ = 0
+                return lossless, held, time_, path
+            best = max(cluster, key=rank)
+            dropped.update(index for index in cluster if index != best)
+    return [track for index, track in enumerate(tracks) if index not in dropped]
+
+
+def file_time(track):
+    try:
+        return os.stat(track['path']).st_mtime
+    except OSError:
+        return 0
+
+
 _discoverer = threading.local()
 
 

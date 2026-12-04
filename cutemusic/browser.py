@@ -13,6 +13,7 @@ from PyQt6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup, QFra
 
 from cutemusic import colors as markers, util
 from cutemusic.icons import set_line_icon
+from cutemusic.library import file_time, unique_tracks
 from cutemusic.style import make_segmented
 
 
@@ -726,6 +727,8 @@ class Browser(QWidget):
         self.font_changed.emit(font)
 
     def set_tracks(self, tracks, root):
+        # a song copied into two folders shown and played once, from its best copy (library.unique_tracks)
+        tracks = unique_tracks(tracks, modified=file_time if root and os.path.isdir(str(root)) else None)
         self.tracks = tracks
         self.root = root
         self.genres.set_genres({genre for track in tracks for genre in (track.get('genres') or [UNKNOWN_GENRE])})

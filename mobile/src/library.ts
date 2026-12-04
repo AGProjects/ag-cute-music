@@ -349,3 +349,107 @@ export function resolve(roots: Node[], path: string[]): Node[] | null {
   }
   return chain;
 }
+
+// Duplicates, as the desktop (cutemusic/library.py unique_tracks): the same song in two folders (an album on the SD
+// card and on a share) shown and played once. Known by its tags: album artist (or artist), album, disc, track
+// number and title, case and spacing ignored, lengths within 2 s (an unknown length matches any); never a song
+// without an album or a title tag. The copy kept: lossless before lossy, then the one whose folder holds more of
+// that album, then the newest file (the phone's: its modified time).
+const LOSSLESS = new Set([
+  '.flac',
+  '.wav',
+  '.aif',
+  '.aiff',
+  '.ape',
+  '.wv',
+  '.alac',
+  '.dsf',
+  '.dff',
+  '.tta',
+]);
+const fold = (text: string | undefined) =>
+  (text || '').toLowerCase().split(/\s+/).filter(Boolean).join(' ');
+const folderOf = (rel: string) => rel.replace(/\/?[^/]*$/, '');
+
+export function uniqueTracks(tracks: Track[]): Track[] {
+  const groups = new Map<string, number[]>();
+  tracks.forEach((t, index) => {
+    const album = fold(t.album);
+    const title = fold(t.title);
+    if (!album || !title) {
+      return;
+    }
+    const key = [
+      fold(t.albumartist || t.artist),
+      album,
+      t.disc || 0,
+      t.track || 0,
+      title,
+    ].join('\u0000');
+    const members = groups.get(key);
+    members ? members.push(index) : groups.set(key, [index]);
+  });
+  if ([...groups.values()].every(m => m.length === 1)) {
+    return tracks;
+  }
+  const albumOf = (key: string) => key.split('\u0000', 2).join('\u0000');
+  const held = new Map<string, number>(); // songs of an album in a folder
+  for (const [key, members] of groups) {
+    for (const index of members) {
+      const k = `${albumOf(key)}\u0001${folderOf(tracks[index].rel)}`;
+      held.set(k, (held.get(k) || 0) + 1);
+    }
+  }
+  const dropped = new Set<number>();
+  for (const [key, members] of groups) {
+    if (members.length < 2) {
+      continue;
+    }
+    // different lengths: different songs (a live take, an edit)
+    members.sort(
+      (a, b) => (tracks[a].duration || 0) - (tracks[b].duration || 0),
+    );
+    const clusters: number[][] = [];
+    let last = 0;
+    for (const index of members) {
+      const length = tracks[index].duration || 0;
+      if (
+        clusters.length &&
+        (!length || !last || Math.abs(length - last) <= 2)
+      ) {
+        clusters[clusters.length - 1].push(index);
+      } else {
+        clusters.push([index]);
+      }
+      last = length || last;
+    }
+    const rank = (index: number): [number, number, number, string] => {
+      const t = tracks[index];
+      return [
+        LOSSLESS.has((t.rel.match(/\.[^./]+$/)?.[0] || '').toLowerCase())
+          ? 1
+          : 0,
+        held.get(`${albumOf(key)}\u0001${folderOf(t.rel)}`) || 0,
+        t.modified || 0,
+        t.rel,
+      ];
+    };
+    const better = (a: number, b: number) => {
+      const [x, y] = [rank(a), rank(b)];
+      for (let i = 0; i < x.length; i++) {
+        if (x[i] !== y[i]) {
+          return x[i] > y[i];
+        }
+      }
+      return false;
+    };
+    for (const cluster of clusters) {
+      if (cluster.length < 2) {
+        continue;
+      }
+      const best = cluster.reduce((a, b) => (better(b, a) ? b : a));
+      cluster.forEach(index => index !== best && dropped.add(index));
+    }
+  }
+  return tracks.filter((_, index) => !dropped.has(index));
+}

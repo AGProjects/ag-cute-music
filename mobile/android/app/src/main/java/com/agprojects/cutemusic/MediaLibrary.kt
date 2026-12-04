@@ -291,7 +291,8 @@ class MediaLibraryModule(private val context: ReactApplicationContext) : ReactCo
                 File(file.path + ".part").apply { writeText(json); renameTo(file) }
                 promise.resolve(json)
             } catch (e: Exception) {
-                promise.reject("levels", e.message, e)
+                android.util.Log.w("CuteMusic", "levels of ${id.toLong()} failed", e)
+                promise.reject("levels", e.message ?: e.javaClass.simpleName, e)
             }
         }
     }

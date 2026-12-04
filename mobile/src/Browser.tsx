@@ -21,6 +21,7 @@ import {
   buildTree,
   filterTracks,
   genresOf,
+  uniqueTracks,
 } from './library';
 import { enqueue, isShuffle, playTracks } from './player';
 import { Library, Track, playable } from './protocol';
@@ -60,6 +61,8 @@ export function Browser({
   const [genres, setGenres] = useState<Set<string>>(new Set());
   const [colors, setColors] = useState<Set<string>>(new Set());
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
+  // while filtering: the groups the user opened or closed against what the filter opens by itself
+  const [flipped, setFlipped] = useState<Set<string>>(new Set());
   const [showGenres, setShowGenres] = useState(false);
   const saving = useSaved(); // (re-rendered as songs are saved)
   // 2: all of a song or group saved, 1: some, 0: none
@@ -76,35 +79,58 @@ export function Browser({
   }, []);
   useEffect(() => setExpanded(new Set()), [library.id]);
 
-  const allGenres = useMemo(() => genresOf(library.tracks), [library.tracks]);
+  // a song copied into two folders shown and played once, from its best copy (uniqueTracks)
+  const tracks = useMemo(() => uniqueTracks(library.tracks), [library.tracks]);
+  const allGenres = useMemo(() => genresOf(tracks), [tracks]);
   const shown = useMemo(
-    () => filterTracks(library.tracks, { text, genres, colors }),
-    [library.tracks, text, genres, colors],
+    () => filterTracks(tracks, { text, genres, colors }),
+    [tracks, text, genres, colors],
   );
   const roots = useMemo(() => buildTree(shown, mode), [shown, mode]);
   // the tree as the desktop's: every group in the list, opened in place (a tap), its albums and songs under it;
-  // filtering opens what matches (when it is not too much)
+  // filtering opens the way down to what matches (when it is not too much), but not below a group matched by its
+  // own name: an artist found shows its albums, closed; any group can still be opened or closed by a tap
   const filtering = !!text.trim() || genres.size > 0 || colors.size > 0;
+  useEffect(() => setFlipped(new Set()), [text, genres, colors, mode]);
+  const words = useMemo(
+    () => text.trim().toLowerCase().split(/\s+/).filter(Boolean),
+    [text],
+  );
   const rows = useMemo(() => {
     const all: Row[] = [];
-    const openAll = filtering && shown.length <= 300;
-    const walk = (nodes: Node[], depth: number, parent: string) => {
+    const autoOpen = filtering && shown.length <= 300;
+    const named = (node: Node) =>
+      words.length > 0 && words.every(w => node.name.toLowerCase().includes(w));
+    const walk = (
+      nodes: Node[],
+      depth: number,
+      parent: string,
+      found: boolean, // a group above matched by its name
+    ) => {
       for (const node of nodes) {
         const id = `${parent}\u0000${node.key}`;
-        const open = !!node.children && (openAll || expanded.has(id));
+        let open = false;
+        if (node.children) {
+          open = filtering
+            ? (autoOpen && !found) !== flipped.has(id)
+            : expanded.has(id);
+        }
         all.push({ node, depth, id, open });
         if (open) {
-          walk(node.children!, depth + 1, id);
+          walk(node.children!, depth + 1, id, found || named(node));
         }
       }
     };
-    walk(roots, 0, '');
+    walk(roots, 0, '', false);
     return all;
-  }, [roots, expanded, filtering, shown.length]);
+  }, [roots, expanded, flipped, filtering, shown.length, words]);
   const flip = (id: string) => {
-    const next = new Set(expanded);
+    const [set, apply] = filtering
+      ? [flipped, setFlipped]
+      : [expanded, setExpanded];
+    const next = new Set(set);
     next.has(id) ? next.delete(id) : next.add(id);
-    setExpanded(next);
+    apply(next);
   };
 
   const chooseMode = (m: Mode) => {
@@ -156,16 +182,16 @@ export function Browser({
     return choices;
   };
   const genreMenu = (genre: string) => {
-    const tracks = library.tracks.filter(t =>
+    const songs = tracks.filter(t =>
       (t.genres.length ? t.genres : [UNKNOWN_GENRE]).some(
         g => g.toLowerCase() === genre.toLowerCase(),
       ),
     );
     ui('menu', `genre ${genre}`);
     actions(genre, [
-      ['Play', () => playTracks(library, tracks, 0)],
-      ['Add to queue', () => enqueue(library, tracks, false)],
-      ...keepMenu(tracks),
+      ['Play', () => playTracks(library, songs, 0)],
+      ['Add to queue', () => enqueue(library, songs, false)],
+      ...keepMenu(songs),
     ]);
   };
 
