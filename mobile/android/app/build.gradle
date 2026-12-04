@@ -72,6 +72,13 @@ def enableProguardInReleaseBuilds = false
  */
 def jscFlavor = 'io.github.react-native-community:jsc-android:2026004.+'
 
+// The version: AG CuteMusic's, as the desktop's and the Debian package's (cutemusic/__init__.py __version__), its
+// build number made of it (1.4.0 -> 10400), so that every release is newer for Android and the updater
+// (src/updater.ts, Updater.kt) without a number kept by hand
+def appVersion = (file("../../../cutemusic/__init__.py").text =~ /__version__\s*=\s*'([^']+)'/)[0][1]
+def appBuild = appVersion.tokenize('.').collect { it.replaceAll(/\D.*/, '') as int }
+    .with { it[0] * 10000 + (it.size() > 1 ? it[1] : 0) * 100 + (it.size() > 2 ? it[2] : 0) }
+
 android {
     ndkVersion rootProject.ext.ndkVersion
     buildToolsVersion rootProject.ext.buildToolsVersion
@@ -82,8 +89,8 @@ android {
         applicationId "com.agprojects.cutemusic"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 1
-        versionName "0.1.0"
+        versionCode appBuild
+        versionName appVersion
     }
     signingConfigs {
         debug {

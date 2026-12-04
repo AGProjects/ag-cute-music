@@ -17,6 +17,7 @@ class MainApplication : Application(), ReactApplication {
           add(MediaLibraryPackage())      // the phone's own music (MediaLibrary.kt)
           add(SystemBarsPackage())        // full screen in landscape (SystemBars.kt)
           add(AudioOutputPackage())       // where the music plays (AudioOutput.kt)
+          add(UpdaterPackage())           // updating itself from the download server (Updater.kt)
         },
     )
   }

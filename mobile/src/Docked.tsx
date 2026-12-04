@@ -3,7 +3,7 @@
 // find a song; its right one: where the music comes from.
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { PanResponder, Pressable, StyleSheet, Text, View } from 'react-native';
+import { PanResponder, Pressable, StyleSheet, View } from 'react-native';
 import { useActiveTrack } from 'react-native-track-player';
 
 import { Cover } from './Cover';
@@ -46,7 +46,6 @@ const PAIRS: [Pane, Pane][] = [
 ];
 const LINE = 26; // a lyrics line, about (LyricsStrip at its first size)
 const DOTS = 16;
-const INFO = 16; // the file's technical data under the VU meter
 
 // The playing file's codec, sample rate etc. as one line ('' while not known)
 function useFileInfo(track: QueuedTrack | undefined): string {
@@ -173,9 +172,11 @@ export function Docked({
           <VUMeter
             style={style}
             width={width}
-            height={half - INFO}
+            height={half}
             meter={meter}
             onPress={nextStyle}
+            caption={info}
+            captionColor={p.visualDim}
           />
           {/* its style: the next one (as a tap on the meter) */}
           <Pressable
@@ -186,10 +187,6 @@ export function Docked({
           >
             <Icon name={style} size={16} color={p.visualDim} />
           </Pressable>
-          {/* the file: codec, sample rate, bit depth, bit rate (discreet) */}
-          <Text numberOfLines={1} style={[styles.info, { color: p.visualDim }]}>
-            {info}
-          </Text>
         </View>
       );
     }
@@ -290,13 +287,4 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   dot: { width: 6, height: 6, borderRadius: 3, marginHorizontal: 4 },
-  info: {
-    height: INFO,
-    fontSize: 10,
-    lineHeight: INFO,
-    textAlign: 'center',
-    opacity: 0.7,
-    fontVariant: ['tabular-nums'],
-    paddingHorizontal: 12,
-  },
 });

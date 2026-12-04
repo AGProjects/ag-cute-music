@@ -47,6 +47,7 @@ import { Saved, settings } from './src/settings';
 import { DARK, LIGHT, ThemeContext, ThemeName } from './src/theme';
 import { Icon } from './src/icons';
 import { ui } from './src/log';
+import { startUpdater } from './src/updater';
 
 type Tab = 'library' | 'queue' | 'history';
 const TABS: [Tab, string][] = [
@@ -149,6 +150,9 @@ function Main() {
     }
   },
   []);
+
+  // updates from the download server (the APK installed by hand: src/updater.ts)
+  useEffect(() => startUpdater(), []);
 
   useEffect(() => {
     // the player, then the queue as it was left: the last song, where it was, paused

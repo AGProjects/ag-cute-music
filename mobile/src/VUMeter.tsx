@@ -2,7 +2,7 @@
 // it (the dock's) or a tap on it.
 
 import React from 'react';
-import { Pressable, StyleSheet, View } from 'react-native';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 import Svg, {
   Defs,
   G,
@@ -370,6 +370,8 @@ export function VUMeter({
   meter,
   onPress,
   compact = false,
+  caption,
+  captionColor,
 }: {
   style: VUStyle;
   width: number;
@@ -377,14 +379,26 @@ export function VUMeter({
   meter: MeterState;
   onPress?: () => void;
   compact?: boolean; // the amplifier's window: bars as a row of LEDs
+  caption?: string; // a discreet line right under the meters (the file's codec, sample rate...)
+  captionColor?: string;
 }) {
   const frame = compact ? 0 : Math.max(10, width * 0.04);
+  const room = caption !== undefined ? CAPTION : 0; // the caption's line, taken from the meters
   const w = width - 2 * frame;
-  const h = height - 2 * frame;
+  const h = height - 2 * frame - room;
+  const line =
+    caption !== undefined ? (
+      <Text
+        numberOfLines={1}
+        style={[styles.caption, { color: captionColor, width }]}
+      >
+        {caption}
+      </Text>
+    ) : null;
   let content: React.ReactNode = null;
   if (w > 20 && h > 20) {
     if (style === 'needles') {
-      const box = needlesBox(width, height);
+      const box = needlesBox(width, height - room);
       content = (
         <View style={styles.centre}>
           <AnalogMeter
@@ -394,6 +408,7 @@ export function VUMeter({
             needles={meter.needles}
             lit={meter.peakLit}
           />
+          {line}
         </View>
       );
     } else if (style === 'leds') {
@@ -402,6 +417,14 @@ export function VUMeter({
       content = <Spectrum width={w} height={h} m={meter} />;
     } else {
       content = <Bars width={w} height={h} m={meter} compact={compact} />;
+    }
+    if (style !== 'needles' && line) {
+      content = (
+        <View style={styles.column}>
+          {content}
+          <View style={{ marginHorizontal: -frame }}>{line}</View>
+        </View>
+      );
     }
   }
   return (
@@ -415,6 +438,18 @@ export function VUMeter({
   );
 }
 
+const CAPTION = 16;
+
 const styles = StyleSheet.create({
   centre: { flex: 1, alignItems: 'center', justifyContent: 'center' },
+  column: { flex: 1 },
+  caption: {
+    height: CAPTION,
+    fontSize: 10,
+    lineHeight: CAPTION,
+    textAlign: 'center',
+    opacity: 0.7,
+    fontVariant: ['tabular-nums'],
+    paddingHorizontal: 12,
+  },
 });
