@@ -52,7 +52,7 @@ SIDECARS = ('.lrc', '.LRC', '.txt')
 SERVED = AUDIO_EXTENSIONS | set(IMAGE_EXTENSIONS) | {'.lrc', '.txt'}
 TIMEOUT = 20
 CHUNK = 256 * 1024
-ENDPOINTS = ['info', 'library', 'file', 'file/', 'extras', 'cover', 'lyrics', 'levels']     # /info tells them (the mobile app)
+ENDPOINTS = ['info', 'library', 'file', 'file/', 'extras', 'cover', 'lyrics', 'levels', 'fileinfo']     # /info tells them (the mobile app)
 TYPES = {'.mp3': 'audio/mpeg', '.flac': 'audio/flac', '.ogg': 'audio/ogg', '.oga': 'audio/ogg', '.opus': 'audio/ogg',
          '.m4a': 'audio/mp4', '.mp4': 'audio/mp4', '.aac': 'audio/aac', '.alac': 'audio/mp4', '.wav': 'audio/wav',
          '.aif': 'audio/aiff', '.aiff': 'audio/aiff', '.wma': 'audio/x-ms-wma', '.jpg': 'image/jpeg',
@@ -131,6 +131,14 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     self.send_error(404)
                     return
                 self._bytes(data, 'application/json')
+            elif url.path == '/fileinfo':
+                from cutemusic.library import file_details
+                path = self._local(relative)
+                details = file_details(path) if path is not None else None
+                if details is None:
+                    self.send_error(404)
+                    return
+                self._json(details)
             elif url.path in ('/cover', '/lyrics'):
                 path = self._local(relative)
                 if path is None or os.path.splitext(path)[1].lower() not in AUDIO_EXTENSIONS:

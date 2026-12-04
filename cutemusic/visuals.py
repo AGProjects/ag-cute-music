@@ -13,7 +13,7 @@ from PyQt6.QtWidgets import (QApplication, QButtonGroup, QHBoxLayout, QLabel, QP
 
 from cutemusic.util import on_screen
 from cutemusic import util
-from cutemusic.library import parse_lrc, read_artist_image, read_cover, read_lyrics
+from cutemusic.library import file_details, parse_lrc, read_artist_image, read_cover, read_lyrics
 from cutemusic.icons import set_line_icon
 from cutemusic.style import make_segmented
 from cutemusic.vufaces import AnalogFaces
@@ -129,50 +129,21 @@ class CoverView(QWidget):
                              painter.fontMetrics().elidedText(text, Qt.TextElideMode.ElideRight, int(width)))
 
 
-_CODECS = {'MP3': 'MP3', 'FLAC': 'FLAC', 'OggVorbis': 'Ogg Vorbis', 'OggOpus': 'Opus', 'OggFLAC': 'Ogg FLAC',
-           'OggSpeex': 'Speex', 'WAVE': 'WAV (PCM)', 'AIFF': 'AIFF (PCM)', 'AAC': 'AAC', 'MonkeysAudio': "Monkey's Audio",
-           'WavPack': 'WavPack', 'ASF': 'WMA', 'TrueAudio': 'TTA', 'DSF': 'DSD', 'DSDIFF': 'DSD'}
-
-
 def file_info(path):
     """The file's technical data, one line: codec, sample rate and bit depth, channels, bit rate, size; '' when it
     cannot be read (no mutagen, not a file)."""
-    try:
-        import mutagen
-        audio = mutagen.File(path)
-    except Exception:
-        audio = None
-    try:
-        size = os.path.getsize(path)
-    except OSError:
-        size = None
-    if audio is None or getattr(audio, 'info', None) is None:
-        return os.path.splitext(path)[1].lstrip('.').upper() + (' \u00b7 ' + _size(size) if size else '')
-    info = audio.info
-    kind = type(audio).__name__
-    codec = _CODECS.get(kind, kind)
-    if kind == 'MP4':       # AAC or ALAC by its codec
-        name = str(getattr(info, 'codec', '') or '')
-        codec = 'ALAC' if name.startswith('alac') else ('AAC' if name.startswith('mp4a') else (name.upper() or 'MP4'))
-    if kind == 'MP3':
-        layer, mode = getattr(info, 'layer', 3), getattr(info, 'bitrate_mode', None)
-        codec = 'MP%d' % layer
-        mode = str(mode).rsplit('.', 1)[-1] if mode is not None else ''
-        if mode in ('VBR', 'ABR', 'CBR'):
-            codec += ' ' + mode
-    parts = [codec]
-    rate, bits = getattr(info, 'sample_rate', 0), getattr(info, 'bits_per_sample', 0)
-    if rate:
-        khz = rate / 1000
-        parts.append(('%g kHz' % khz) + (f' / {bits}-bit' if bits else ''))
-    channels = getattr(info, 'channels', 0)
-    if channels:
-        parts.append({1: 'mono', 2: 'stereo'}.get(channels, f'{channels} channels'))
-    bitrate = getattr(info, 'bitrate', 0)
-    if bitrate:
-        parts.append(f'{round(bitrate / 1000)} kbit/s')
-    if size:
-        parts.append(_size(size))
+    details = file_details(path)
+    if details is None:
+        return ''
+    parts = [details['codec']]
+    if details['rate']:
+        parts.append(('%g kHz' % (details['rate'] / 1000)) + (f" / {details['bits']}-bit" if details['bits'] else ''))
+    if details['channels']:
+        parts.append({1: 'mono', 2: 'stereo'}.get(details['channels'], f"{details['channels']} channels"))
+    if details['bitrate']:
+        parts.append(f"{round(details['bitrate'] / 1000)} kbit/s")
+    if details['size']:
+        parts.append(_size(details['size']))
     return ' \u00b7 '.join(parts)
 
 

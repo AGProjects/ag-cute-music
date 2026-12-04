@@ -5,8 +5,9 @@
 //   GET /extras?path=<rel>    the .lrc/.txt of the same name and the images of its folder
 //   GET /cover?path=<rel>     its cover as the player shows it (newer ones)
 //   GET /lyrics?path=<rel>    its lyrics as the player reads them (newer ones)
+//   GET /fileinfo?path=<rel>  {codec, rate, bits, channels, bitrate, size} (newer ones)
 
-import { Platform } from 'react-native';
+import { NativeModules, Platform } from 'react-native';
 
 import { isLocal, localLyrics, localUrl } from './local';
 import { savedCover, savedEntry, savedLyrics, savedUrl } from './saved';
@@ -271,6 +272,68 @@ export async function lyrics(
   } catch {
     return null;
   }
+}
+
+// A file's technical data (cutemusic/library.py file_details): the phone's own and saved songs read on the
+// phone (MediaLibrary.kt, Android), a LAN library's from it (/fileinfo); null when not known
+export type FileInfo = {
+  codec: string;
+  rate: number;
+  bits: number;
+  channels: number;
+  bitrate: number;
+  size: number;
+};
+
+export async function fileInfo(
+  library: Library,
+  rel: string,
+): Promise<FileInfo | null> {
+  const url = fileUrl(library, rel);
+  const native = NativeModules.MediaLibrary;
+  if (/^(content|file):/.test(url)) {
+    return native?.info ? native.info(url).catch(() => null) : null;
+  }
+  // (asked even when /info did not list it: a library updated since it was opened has it; an older one says 404)
+  try {
+    return (await (
+      await request(query(library.address, 'fileinfo', rel))
+    ).json()) as FileInfo;
+  } catch {
+    return null;
+  }
+}
+
+// One line, as the desktop's (visuals.file_info): "FLAC · 44.1 kHz / 16-bit · stereo · 912 kbit/s · 28.4 MB"
+export function formatFileInfo(info: FileInfo): string {
+  const parts = [info.codec];
+  if (info.rate) {
+    parts.push(
+      `${+(info.rate / 1000).toFixed(3)} kHz${
+        info.bits ? ` / ${info.bits}-bit` : ''
+      }`,
+    );
+  }
+  if (info.channels) {
+    parts.push(
+      info.channels === 1
+        ? 'mono'
+        : info.channels === 2
+        ? 'stereo'
+        : `${info.channels} channels`,
+    );
+  }
+  if (info.bitrate) {
+    parts.push(`${Math.round(info.bitrate / 1000)} kbit/s`);
+  }
+  if (info.size) {
+    parts.push(
+      info.size >= 1e6
+        ? `${(info.size / 1e6).toFixed(1)} MB`
+        : `${Math.max(1, Math.round(info.size / 1e3))} KB`,
+    );
+  }
+  return parts.join(' \u00b7 ');
 }
 
 // [(seconds, line)] of a synced .lrc, or null when it has no time stamps (library.py parse_lrc)

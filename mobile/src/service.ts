@@ -2,7 +2,8 @@
 
 import TrackPlayer, { Event } from 'react-native-track-player';
 
-import { next, previous } from './player';
+import { QueuedTrack, libraryOf, next, previous } from './player';
+import { fileInfo, formatFileInfo } from './protocol';
 
 export default async function PlaybackService() {
   TrackPlayer.addEventListener(Event.RemotePlay, () => TrackPlayer.play());
@@ -25,7 +26,21 @@ export default async function PlaybackService() {
       }`,
     ),
   );
-  TrackPlayer.addEventListener(Event.PlaybackActiveTrackChanged, event =>
-    console.log(`[player] now ${event.index}: ${event.track?.url ?? '-'}`),
-  );
+  TrackPlayer.addEventListener(Event.PlaybackActiveTrackChanged, event => {
+    console.log(`[player] now ${event.index}: ${event.track?.url ?? '-'}`);
+    // the file's codec, sample rate etc. (as the line under the VU meter), whatever view is shown
+    const track = event.track as QueuedTrack | undefined;
+    const library = libraryOf(track);
+    if (track && library) {
+      fileInfo(library, track.rel).then(
+        info =>
+          console.log(
+            `[player] file ${track.rel}: ${
+              info ? formatFileInfo(info) : 'no info'
+            }`,
+          ),
+        e => console.warn(`[player] file ${track.rel}: ${e?.message || e}`),
+      );
+    }
+  });
 }

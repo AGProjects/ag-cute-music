@@ -154,6 +154,46 @@ def read_track(path, root, durations=True):
     return track
 
 
+_CODECS = {'MP3': 'MP3', 'FLAC': 'FLAC', 'OggVorbis': 'Ogg Vorbis', 'OggOpus': 'Opus', 'OggFLAC': 'Ogg FLAC',
+           'OggSpeex': 'Speex', 'WAVE': 'WAV (PCM)', 'AIFF': 'AIFF (PCM)', 'AAC': 'AAC', 'MonkeysAudio': "Monkey's Audio",
+           'WavPack': 'WavPack', 'ASF': 'WMA', 'TrueAudio': 'TTA', 'DSF': 'DSD', 'DSDIFF': 'DSD'}
+
+
+def file_details(path):
+    """The file's technical data: {codec, rate (Hz), bits, channels, bitrate (bit/s), size (bytes)}, 0 for what is
+    not known; None when it is not a file. Without mutagen (or a file it cannot read): the extension as the codec.
+    (visuals.file_info makes it a line; sharing.py serves it as /fileinfo to the mobile app.)"""
+    try:
+        size = os.path.getsize(path)
+    except OSError:
+        return None
+    details = {'codec': os.path.splitext(path)[1].lstrip('.').upper(), 'rate': 0, 'bits': 0, 'channels': 0,
+               'bitrate': 0, 'size': size}
+    try:
+        import mutagen
+        audio = mutagen.File(path)
+    except Exception:
+        audio = None
+    if audio is None or getattr(audio, 'info', None) is None:
+        return details
+    info = audio.info
+    kind = type(audio).__name__
+    codec = _CODECS.get(kind, kind)
+    if kind == 'MP4':       # AAC or ALAC by its codec
+        name = str(getattr(info, 'codec', '') or '')
+        codec = 'ALAC' if name.startswith('alac') else ('AAC' if name.startswith('mp4a') else (name.upper() or 'MP4'))
+    if kind == 'MP3':
+        layer, mode = getattr(info, 'layer', 3), getattr(info, 'bitrate_mode', None)
+        codec = 'MP%d' % layer
+        mode = str(mode).rsplit('.', 1)[-1] if mode is not None else ''
+        if mode in ('VBR', 'ABR', 'CBR'):
+            codec += ' ' + mode
+    details.update(codec=codec, rate=int(getattr(info, 'sample_rate', 0) or 0),
+                   bits=int(getattr(info, 'bits_per_sample', 0) or 0), channels=int(getattr(info, 'channels', 0) or 0),
+                   bitrate=int(getattr(info, 'bitrate', 0) or 0))
+    return details
+
+
 # Duplicates: the same song in two folders (the same album copied twice) shown and played once. A song is known by
 # its tags, not its path: album artist (or artist), album, disc, track number and title, case and spacing ignored,
 # lengths within 2 s (an unknown length matches any). The copy kept: lossless before lossy, then the one whose folder

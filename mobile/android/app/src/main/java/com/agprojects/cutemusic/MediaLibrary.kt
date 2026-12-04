@@ -276,6 +276,84 @@ class MediaLibraryModule(private val context: ReactApplicationContext) : ReactCo
         }
     }
 
+    // A file's technical data, as GET /fileinfo (cutemusic/library.py file_details): {codec, rate, bits, channels,
+    // bitrate, size}, 0 for what is not known; null when it cannot be read. uri: content://... (the phone's own songs)
+    // or file://... (saved ones)
+    @ReactMethod
+    fun info(uri: String, promise: Promise) {
+        worker.execute {
+            try {
+                val parsed = Uri.parse(uri)
+                var size = 0L
+                try {
+                    size = if (parsed.scheme == "file") File(parsed.path!!).length()
+                    else context.contentResolver.openAssetFileDescriptor(parsed, "r")?.use { it.length } ?: 0L
+                } catch (e: Exception) {
+                }
+                val extractor = MediaExtractor()
+                var found: MediaFormat? = null
+                try {
+                    extractor.setDataSource(context, parsed, null)
+                    for (i in 0 until extractor.trackCount) {
+                        val f = extractor.getTrackFormat(i)
+                        if (f.getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true) {
+                            found = f
+                            break
+                        }
+                    }
+                } finally {
+                    extractor.release()
+                }
+                val format = found
+                if (format == null) {
+                    promise.resolve(null)
+                    return@execute
+                }
+                val int = { key: String -> if (format.containsKey(key)) format.getInteger(key) else 0 }
+                val mime = format.getString(MediaFormat.KEY_MIME) ?: ""
+                var bits = 0
+                var bitrate = int(MediaFormat.KEY_BIT_RATE)
+                val retriever = MediaMetadataRetriever()
+                try {
+                    retriever.setDataSource(context, parsed)
+                    if (Build.VERSION.SDK_INT >= 31) {
+                        bits = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_BITS_PER_SAMPLE)?.toIntOrNull() ?: 0
+                    }
+                    if (bitrate == 0) {
+                        bitrate = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_BITRATE)?.toIntOrNull() ?: 0
+                    }
+                } catch (e: Exception) {
+                } finally {
+                    try { retriever.release() } catch (e: Exception) {}
+                }
+                if (bits == 0 && format.containsKey(MediaFormat.KEY_PCM_ENCODING)) {
+                    bits = when (format.getInteger(MediaFormat.KEY_PCM_ENCODING)) {
+                        AudioFormat.ENCODING_PCM_8BIT -> 8
+                        AudioFormat.ENCODING_PCM_16BIT -> 16
+                        AudioFormat.ENCODING_PCM_24BIT_PACKED -> 24
+                        AudioFormat.ENCODING_PCM_32BIT, AudioFormat.ENCODING_PCM_FLOAT -> 32
+                        else -> 0
+                    }
+                }
+                // (no bit rate given: from the size and the length)
+                if (bitrate == 0 && size > 0 && format.containsKey(MediaFormat.KEY_DURATION)) {
+                    val seconds = format.getLong(MediaFormat.KEY_DURATION) / 1e6
+                    if (seconds > 0) bitrate = (size * 8 / seconds).toInt()
+                }
+                val result = Arguments.createMap()
+                result.putString("codec", CODECS[mime] ?: mime.removePrefix("audio/").uppercase())
+                result.putInt("rate", int(MediaFormat.KEY_SAMPLE_RATE))
+                result.putInt("bits", bits)
+                result.putInt("channels", int(MediaFormat.KEY_CHANNEL_COUNT))
+                result.putInt("bitrate", bitrate)
+                result.putDouble("size", size.toDouble())
+                promise.resolve(result)
+            } catch (e: Exception) {
+                promise.resolve(null)
+            }
+        }
+    }
+
     // A song's levels (JSON, as GET /levels): worked out once, then from the cache
     @ReactMethod
     fun levels(id: Double, modified: Double, promise: Promise) {
@@ -526,6 +604,13 @@ private class Levels(private val context: ReactApplicationContext, private val u
         }
     }
 }
+
+// codec names as the desktop's (cutemusic/library.py _CODECS), by MIME type
+private val CODECS = mapOf(
+    "audio/mpeg" to "MP3", "audio/flac" to "FLAC", "audio/mp4a-latm" to "AAC", "audio/alac" to "ALAC",
+    "audio/vorbis" to "Ogg Vorbis", "audio/opus" to "Opus", "audio/raw" to "PCM", "audio/x-ms-wma" to "WMA",
+    "audio/ac3" to "AC-3", "audio/eac3" to "E-AC-3", "audio/3gpp" to "AMR", "audio/amr-wb" to "AMR-WB",
+)
 
 class MediaLibraryPackage : ReactPackage {
     override fun createNativeModules(context: ReactApplicationContext): List<NativeModule> = listOf(MediaLibraryModule(context))

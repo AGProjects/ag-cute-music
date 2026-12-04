@@ -3,7 +3,7 @@
 // find a song; its right one: where the music comes from.
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { PanResponder, Pressable, StyleSheet, View } from 'react-native';
+import { PanResponder, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useActiveTrack } from 'react-native-track-player';
 
 import { Cover } from './Cover';
@@ -12,6 +12,7 @@ import { useLiveLevels } from './levels';
 import { useMeter } from './meter';
 import { QueuedTrack, libraryOf } from './player';
 import { LyricsStrip, useLyrics } from './LyricsStrip';
+import { extension, fileInfo, formatFileInfo } from './protocol';
 import { settings } from './settings';
 import { usePalette } from './theme';
 import { Transport } from './Transport';
@@ -45,6 +46,31 @@ const PAIRS: [Pane, Pane][] = [
 ];
 const LINE = 26; // a lyrics line, about (LyricsStrip at its first size)
 const DOTS = 16;
+const INFO = 16; // the file's technical data under the VU meter
+
+// The playing file's codec, sample rate etc. as one line ('' while not known)
+function useFileInfo(track: QueuedTrack | undefined): string {
+  const [line, setLine] = useState('');
+  const library = libraryOf(track);
+  const rel = track?.rel;
+  useEffect(() => {
+    setLine('');
+    if (!library || !rel) {
+      return;
+    }
+    let live = true;
+    // at least the file's kind (an older LAN library, a file the phone cannot read), the rest when known
+    setLine(extension(rel).slice(1).toUpperCase());
+    fileInfo(library, rel).then(
+      info => live && info && setLine(formatFileInfo(info)),
+      () => {},
+    );
+    return () => {
+      live = false;
+    };
+  }, [library, rel]);
+  return line;
+}
 
 export function Docked({
   onBrowse,
@@ -58,6 +84,7 @@ export function Docked({
   const [style, setStyle] = useVUStyle();
   const [stack, setStack] = useState({ width: 0, height: 0 });
   const lyrics = useLyrics(track);
+  const info = useFileInfo(track);
   const hasLyrics = !!(lyrics.timed?.length || lyrics.plain?.length);
   const [pair, setPair] = useState(0);
   useEffect(() => {
@@ -146,7 +173,7 @@ export function Docked({
           <VUMeter
             style={style}
             width={width}
-            height={half}
+            height={half - INFO}
             meter={meter}
             onPress={nextStyle}
           />
@@ -159,6 +186,10 @@ export function Docked({
           >
             <Icon name={style} size={16} color={p.visualDim} />
           </Pressable>
+          {/* the file: codec, sample rate, bit depth, bit rate (discreet) */}
+          <Text numberOfLines={1} style={[styles.info, { color: p.visualDim }]}>
+            {info}
+          </Text>
         </View>
       );
     }
@@ -259,4 +290,13 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   dot: { width: 6, height: 6, borderRadius: 3, marginHorizontal: 4 },
+  info: {
+    height: INFO,
+    fontSize: 10,
+    lineHeight: INFO,
+    textAlign: 'center',
+    opacity: 0.7,
+    fontVariant: ['tabular-nums'],
+    paddingHorizontal: 12,
+  },
 });
