@@ -361,15 +361,16 @@ diff --git a/node_modules/react-native-track-player/android/src/main/java/com/do
 index afa6b0f..5c1e2d7 100644
 --- a/node_modules/react-native-track-player/android/src/main/java/com/doublesymmetry/trackplayer/service/MusicService.kt
 +++ b/node_modules/react-native-track-player/android/src/main/java/com/doublesymmetry/trackplayer/service/MusicService.kt
-@@ -4,6 +4,7 @@
+@@ -4,6 +4,8 @@
  import android.content.Context
  import android.content.Intent
  import android.content.pm.ServiceInfo
 +import android.media.AudioDeviceInfo
++import android.media.AudioManager
  import android.net.Uri
  import android.os.Binder
  import android.os.Build
-@@ -14,6 +15,8 @@
+@@ -14,6 +16,8 @@
  import androidx.core.app.NotificationCompat
  import androidx.core.app.NotificationCompat.PRIORITY_LOW
  import com.doublesymmetry.kotlinaudio.models.*
@@ -378,7 +379,7 @@ index afa6b0f..5c1e2d7 100644
  import com.doublesymmetry.kotlinaudio.models.NotificationButton.*
  import com.doublesymmetry.kotlinaudio.players.QueuedAudioPlayer
  import com.doublesymmetry.trackplayer.R as TrackPlayerR
-@@ -158,6 +161,8 @@
+@@ -158,6 +162,8 @@
  
          player = QueuedAudioPlayer(this@MusicService, playerConfig, bufferConfig, cacheConfig)
          player.automaticallyUpdateNotificationMetadata = automaticallyUpdateNotificationMetadata
@@ -387,7 +388,7 @@ index afa6b0f..5c1e2d7 100644
          observeEvents()
          setupForegrounding()
      }
-@@ -741,7 +746,7 @@
+@@ -741,7 +747,7 @@
  
      @MainThread
      private fun emit(event: String, data: Bundle? = null) {
@@ -396,7 +397,7 @@ index afa6b0f..5c1e2d7 100644
              ?.getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter::class.java)
              ?.emit(event, data?.let { Arguments.fromBundle(it) })
      }
-@@ -751,7 +756,7 @@
+@@ -751,7 +757,7 @@
          val payload = Arguments.createArray()
          data.forEach { payload.pushMap(Arguments.fromBundle(it)) }
  
@@ -405,7 +406,7 @@ index afa6b0f..5c1e2d7 100644
              ?.getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter::class.java)
              ?.emit(event, payload)
      }
-@@ -796,8 +801,24 @@
+@@ -796,8 +802,31 @@
          // This is empty so ReactNative doesn't kill this service
      }
  
@@ -419,6 +420,13 @@ index afa6b0f..5c1e2d7 100644
 +                .apply { isAccessible = true }
 +                .invoke(player) as ExoPlayer
 +            exoPlayer.setPreferredAudioDevice(preferredOutput)
++            // before Android 12 (a FiiO player on 10) a playing AudioTrack is not moved to the device preferred: the
++            // track made again, as a new audio session does, opened on it from the start
++            if (Build.VERSION.SDK_INT < 31 && exoPlayer.playbackState != com.google.android.exoplayer2.Player.STATE_IDLE) {
++                getSystemService(AudioManager::class.java)?.let {
++                    exoPlayer.setAudioSessionId(it.generateAudioSessionId())
++                }
++            }
 +        } catch (e: Exception) {
 +            Timber.w(e, "preferred output")
 +        }
@@ -430,7 +438,7 @@ index afa6b0f..5c1e2d7 100644
          super.onDestroy()
          if (::player.isInitialized) {
              player.destroy()
-@@ -812,6 +833,16 @@
+@@ -812,6 +841,16 @@
      }
  
      companion object {
