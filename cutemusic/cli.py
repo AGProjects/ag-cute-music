@@ -344,10 +344,11 @@ def _print_share(share, addresses):
         line += f', again every {rescan:g} min' if rescan > 0 else ', only at start'
     print(f'  tracks       {line}')
     vu = share.get('levels')
+    count = f'{share.get("levels_ready", 0):,} of {share["levels_total"]:,} ready' if share.get('levels_total') is not None else 'not counted yet'
     if vu:
-        print(f'  VU levels    {vu["done"]:,} of {vu["total"]:,} being worked out ahead (ag-cute-music --progress)')
-    elif share.get('levels_made'):
-        print(f'  VU levels    every song\'s ready, {_ago(share["levels_made"])}')
+        print(f'  VU levels    {count}, {vu["done"]:,} of {vu["total"]:,} of the rest being worked out (ag-cute-music --progress)')
+    else:
+        print(f'  VU levels    {count}' + (f', last pass {_ago(share["levels_made"])}' if share.get('levels_made') else ''))
     if share.get('clients') is None:
         print('  clients      unknown (not answering /clients: restart it on this version)')
     else:
@@ -359,10 +360,15 @@ def _progress_line(share):
     libraries = share.get('libraries') or []
     vu = share.get('levels')
     if not share.get('scanning') and vu:
-        return f'VU levels: {vu["done"]:,} of {vu["total"]:,} songs worked out ahead ({vu.get("song")})'
+        workers = f', {vu["workers"]} at a time (nice {vu.get("nice", 10)})' if vu.get('workers', 1) > 1 else ''
+        minutes = (time.time() - vu['began']) / 60 if vu.get('began') else 0
+        rate = vu['done'] / minutes if minutes > 0.1 else 0
+        speed = f', {rate:.1f} a minute, {_duration((vu["total"] - vu["done"]) / rate * 60)} left' if rate else ''
+        return f'VU levels: {vu["done"]:,} of {vu["total"]:,} songs worked out ahead{workers}{speed} ({vu.get("song")})'
     if not share.get('scanning'):
         total = sum(library.get('tracks', 0) for library in libraries)
-        return f'idle: {total:,} tracks in {len(libraries)} librar{"ies" if len(libraries) != 1 else "y"}, read {_ago(share.get("scanned"))}'
+        return (f'idle: {total:,} tracks in {len(libraries)} librar{"ies" if len(libraries) != 1 else "y"}, read '
+                f'{_ago(share.get("scanned"))}; {_vu_count(share)}')
     names = [library['name'] for library in libraries]
     current = share['scanning']
     position = f' ({names.index(current) + 1} of {len(names)})' if current in names and len(names) > 1 else ''
@@ -371,6 +377,13 @@ def _progress_line(share):
     started = share.get('started_scan')
     elapsed = f', {_duration(time.time() - started)} since the round began' if started else ''
     return f'{current}{position}: {text or "starting"}{elapsed}'
+
+
+def _vu_count(share):
+    """How many songs have their VU levels worked out (as the service last counted them)."""
+    if share.get('levels_total') is None:
+        return 'VU levels: not counted yet (after the scan)'
+    return f'VU levels: {share.get("levels_ready", 0):,} of {share["levels_total"]:,} ready'
 
 
 def _duration(seconds):

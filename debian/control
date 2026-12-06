@@ -19,6 +19,7 @@ Depends: ${misc:Depends},
          gstreamer1.0-plugins-base,
          gstreamer1.0-plugins-good
 Recommends: python3-zeroconf,
+            python3-numpy,
             python3-ifaddr,
             gstreamer1.0-libav,
             gstreamer1.0-plugins-ugly,

@@ -93,7 +93,8 @@ lintian --no-tag-display-limit "$deb" 2>/dev/null | head -20 || true
 if [ "$mode" = "install" ]; then
     # apt installs its dependencies too (python3-pyqt6, python3-mutagen, GStreamer...)
     # --reinstall: built again with the same version (no bump) it is installed all the same, apt would skip it
-    sudo apt-get install -y --reinstall "./$deb"
+    # the settings edited here kept (/etc/ag-cute-music/server.ini: the new defaults' options apply when not set)
+    sudo apt-get install -y --reinstall -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold "./$deb"
     echo
     echo "installed: $deb"
     exit 0

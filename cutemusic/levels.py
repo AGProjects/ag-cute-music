@@ -1,5 +1,6 @@
 """A song's levels worked out ahead, for the mobile app's VU meter (its player gives no levels): the file decoded
-as fast as it goes through GStreamer's level and spectrum (as the player's, player.py), the result kept in
+by GStreamer as fast as it goes, its samples worked out with numpy (_analyze_numpy: as GStreamer's level and
+spectrum would post them; without numpy, through those elements and their messages, many times slower), the result kept in
 ~/.ag-cute-music/levels/ by the file's path, size and time. Served by the library on the LAN (sharing.py,
 GET /levels?path=, gzipped); the headless service works out those of all its songs ahead, after each scan
 (headless.py), so a song's first play has them at once.
@@ -14,6 +15,9 @@ import hashlib
 import json
 import math
 import os
+import queue
+import subprocess
+import sys
 import threading
 
 from cutemusic import util
@@ -28,7 +32,7 @@ except (ImportError, ValueError):
     Gst = None
 
 
-__all__ = ['levels', 'available', 'ready']
+__all__ = ['levels', 'available', 'ready', 'work_out']
 
 
 INTERVAL = 50           # ms a frame: 20 a second (the app's meters ease between them)
@@ -36,13 +40,25 @@ FFT_BANDS = 512
 BANDS = 32
 LOW, HIGH = 30.0, 16000.0
 FLOOR, SPECTRUM_FLOOR = -60.0, -90.0
-VERSION = 1
+try:
+    import numpy
+except ImportError:
+    numpy = None
+
+# 2: worked out with numpy from the decoded samples (_analyze_numpy); 1: from GStreamer's level and spectrum messages
+VERSION = 2 if numpy is not None else 1
+RATE = 44100            # the samples analysed (numpy): resampled to it, the bands then the same for every file
+FFT = 2 * FFT_BANDS - 2         # as GStreamer's spectrum: 1022 samples an FFT, FFT_BANDS magnitudes out
 
 _lock = threading.Lock()        # one song at a time (a NAS: not every core for the phones)
 
 
 def available():
     return Gst is not None and Gst.ElementFactory.find('level') is not None
+
+
+def _numpy_ready():
+    return numpy is not None and Gst is not None and Gst.ElementFactory.find('appsink') is not None
 
 
 def _cache_path(path):
@@ -59,8 +75,31 @@ def ready(path):
         return False
 
 
+def _make(path):
+    """path's levels worked out into the cache, as JSON bytes (from the cache when there); None when it cannot be done.
+    Written through a .part of this process's own: the service's workers and a request on demand never clash."""
+    cache = _cache_path(path)
+    try:
+        with open(cache, 'rb') as f:
+            return f.read()
+    except OSError:
+        pass
+    try:
+        data = json.dumps((_analyze_numpy if _numpy_ready() else _analyze)(path), separators=(',', ':')).encode()
+    except Exception as e:
+        log.warning(f'[levels] {path}: {e}')
+        return None
+    os.makedirs(os.path.dirname(cache), exist_ok=True)
+    partial = f'{cache}.{os.getpid()}.{threading.get_ident()}.part'
+    with open(partial, 'wb') as f:
+        f.write(data)
+    os.replace(partial, cache)
+    return data
+
+
 def levels(path):
-    """The levels of path as JSON bytes (worked out once, then from the cache); None when it cannot be done."""
+    """The levels of path as JSON bytes (worked out once, then from the cache); None when it cannot be done. Asked by
+    a client: one at a time in this process (the service's own pass runs in processes of its own: work_out)."""
     if not available():
         return None
     cache = _cache_path(path)
@@ -70,21 +109,194 @@ def levels(path):
     except OSError:
         pass
     with _lock:
+        return _make(path)
+
+
+def worker(nice=10):
+    """A worker of work_out(), a process of its own (nice: 10 by default, serving and playing first): paths on stdin, a
+    line each; each one's levels worked out into the cache, then 'ok' or 'no', a tab and the path, on stdout."""
+    try:
+        if nice:
+            os.nice(nice)
+    except OSError:
+        pass
+    for line in sys.stdin:
+        path = line.rstrip('\n')
+        if not path:
+            continue
+        done = available() and _make(path) is not None
+        sys.stdout.write(('ok' if done else 'no') + '\t' + path + '\n')
+        sys.stdout.flush()
+
+
+def work_out(paths, workers=None, progress=None, nice=10):
+    """The levels of paths worked out ahead: one at a time in this process (workers 1: the default, server.ini
+    levels_workers), or in as many worker processes (workers; 0/None: one a core), each fed a path at a time.
+    progress(done, total, path) after each (from a thread). A frozen build: one at a time here. -> how many were made.
+    Several at once help only when the files are on fast storage: on one disk they read slower together."""
+    paths = list(paths)
+    if not paths or not available():
+        return 0
+    made = [0]
+    count = threading.Lock()
+
+    def one_done(ok, path):
+        with count:
+            made[0] += 1 if ok else 0
+            done = progress_done[0] = progress_done[0] + 1
+        if progress is not None:
+            progress(done, len(paths), path)
+    progress_done = [0]
+    if workers == 1 or util.self_executable() is not None:
+        # one at a time, here (as on demand: levels(), its lock): one worker, or a frozen build (no Python to run them)
+        for path in paths:
+            one_done(levels(path) is not None, path)
+        return made[0]
+    root = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+    workers = max(1, min(workers or os.cpu_count() or 1, len(paths)))
+    todo = queue.Queue()
+    for path in paths:
+        todo.put(path)
+    log.info(f'[levels] {len(paths)} songs, {workers} workers at nice {nice}')
+
+    def feed():
+        process = subprocess.Popen([sys.executable, '-c', f'import sys; sys.path.insert(0, {root!r}); '
+                                    f'from cutemusic.levels import worker; worker({int(nice)})'],
+                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1)
         try:
-            with open(cache, 'rb') as f:        # (worked out meanwhile, for another request)
-                return f.read()
-        except OSError:
-            pass
-        try:
-            data = json.dumps(_analyze(path), separators=(',', ':')).encode()
-        except Exception as e:
-            log.warning(f'[levels] {path}: {e}')
-            return None
-        os.makedirs(os.path.dirname(cache), exist_ok=True)
-        with open(cache + '.part', 'wb') as f:
-            f.write(data)
-        os.replace(cache + '.part', cache)
-        return data
+            while True:
+                try:
+                    path = todo.get_nowait()
+                except queue.Empty:
+                    break
+                process.stdin.write(path + '\n')
+                process.stdin.flush()
+                answer = process.stdout.readline()
+                if not answer:          # the worker died: its song and the rest left to the others
+                    log.warning(f'[levels] a worker stopped, at {path}')
+                    one_done(False, path)
+                    break
+                one_done(answer.startswith('ok\t'), path)
+        finally:
+            try:
+                process.stdin.close()
+                process.wait(10)
+            except (OSError, subprocess.TimeoutExpired):
+                process.kill()
+    threads = [threading.Thread(target=feed, name=f'levels {number}', daemon=True) for number in range(workers)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    return made[0]
+
+
+def _bytes(db, floor):
+    """_byte() for an array of dB (numpy): -dB x 2, between 0 and -floor x 2."""
+    db = numpy.nan_to_num(numpy.asarray(db, dtype=numpy.float64), nan=floor, neginf=floor, posinf=0.0)
+    return numpy.rint(numpy.clip(db, floor, 0.0) * -2).astype(numpy.uint8).tobytes()
+
+
+class _Frames(object):
+    """The levels of stereo float samples (RATE), INTERVAL ms a frame, worked out a block of frames at a time
+    (numpy): what GStreamer's level (rms, peak a channel) and spectrum (mono, a Hamming window, FFT of FFT samples,
+    those of a frame averaged, power / FFT^2 in dB, its floor SPECTRUM_FLOOR) would post, grouped into BANDS as
+    _analyze does."""
+
+    def __init__(self, rate=RATE):
+        self.size = int(rate * INTERVAL / 1000)         # samples a frame (2205)
+        self.ffts = max(1, self.size // FFT)            # FFTs a frame (2)
+        self.window = numpy.hamming(FFT).astype(numpy.float32)
+        self.pending = numpy.zeros((0, 2), dtype=numpy.float32)
+        self.rms, self.peak, self.spectrum = bytearray(), bytearray(), bytearray()
+        width = rate / 2 / FFT_BANDS        # Hz a magnitude
+        low, high = math.log2(LOW), math.log2(HIGH)
+        edges = [2 ** (low + (high - low) * index / BANDS) for index in range(BANDS + 1)]
+        self.plan = []          # each band: ('lerp', below, fraction) or ('max', start, end), as _analyze
+        for index in range(BANDS):
+            i0, i1 = edges[index] / width, edges[index + 1] / width
+            if i1 - i0 < 1:
+                centre = min(FFT_BANDS - 1.001, max(0.0, (i0 + i1) / 2 - 0.5))
+                self.plan.append(('lerp', int(centre), centre - int(centre)))
+            else:
+                self.plan.append(('max', int(i0), min(FFT_BANDS, int(math.ceil(i1)))))
+
+    def add(self, samples):
+        """samples: float32, interleaved stereo (n, 2)."""
+        self.pending = numpy.concatenate((self.pending, samples)) if len(self.pending) else samples
+        count = len(self.pending) // self.size
+        if count:
+            self._frames(self.pending[:count * self.size].reshape(count, self.size, 2))
+            self.pending = self.pending[count * self.size:]
+
+    def _frames(self, frames):
+        floor = 10 ** (FLOOR / 20)
+        squares = numpy.mean(frames.astype(numpy.float64) ** 2, axis=1)            # (frames, 2)
+        rms = 10 * numpy.log10(numpy.maximum(squares, floor ** 2))
+        peak = 20 * numpy.log10(numpy.maximum(numpy.max(numpy.abs(frames), axis=1), floor))
+        self.rms += _bytes(rms, FLOOR)          # L R a frame
+        self.peak += _bytes(peak, FLOOR)
+        mono = frames.mean(axis=2)          # (frames, size)
+        windows = mono[:, :self.ffts * FFT].reshape(len(frames), self.ffts, FFT) * self.window
+        power = numpy.abs(numpy.fft.rfft(windows, axis=2)) ** 2 / (FFT * FFT)         # (frames, ffts, FFT_BANDS)
+        power = power.mean(axis=1)
+        magnitudes = numpy.maximum(10 * numpy.log10(numpy.maximum(power, 1e-30)), SPECTRUM_FLOOR)
+        bands = numpy.empty((len(frames), BANDS))
+        for index, (kind, a, b) in enumerate(self.plan):
+            if kind == 'lerp':
+                bands[:, index] = magnitudes[:, a] + (magnitudes[:, a + 1] - magnitudes[:, a]) * b
+            else:
+                bands[:, index] = magnitudes[:, a:b].max(axis=1)
+        self.spectrum += _bytes(bands, SPECTRUM_FLOOR)      # BANDS a frame
+
+    def result(self):
+        frames = len(self.rms) // 2
+        return {'version': VERSION, 'interval': INTERVAL, 'frames': frames,
+                'rms': base64.b64encode(bytes(self.rms)).decode(), 'peak': base64.b64encode(bytes(self.peak)).decode(),
+                'bands': BANDS, 'low': LOW, 'high': HIGH, 'spectrum': base64.b64encode(bytes(self.spectrum)).decode()}
+
+
+def _analyze_numpy(path):
+    """path decoded by GStreamer to RATE stereo floats, pulled from an appsink and worked out with numpy (_Frames):
+    the same JSON as _analyze, from the samples rather than thousands of messages parsed as text."""
+    pipeline = Gst.parse_launch(
+        f'filesrc name=src ! decodebin ! audioconvert ! audioresample ! '
+        f'audio/x-raw,format=F32LE,layout=interleaved,channels=2,rate={RATE} ! '
+        f'appsink name=sink sync=false max-buffers=64 emit-signals=false')
+    pipeline.get_by_name('src').set_property('location', path)
+    sink = pipeline.get_by_name('sink')
+    bus = pipeline.get_bus()
+    frames = _Frames(RATE)
+    pipeline.set_state(Gst.State.PLAYING)
+    try:
+        chunks, size = [], 0
+        while True:
+            sample = sink.emit('try-pull-sample', 30 * Gst.SECOND)
+            if sample is None:
+                message = bus.pop_filtered(Gst.MessageType.ERROR)
+                if message is not None:
+                    error, debug = message.parse_error()
+                    raise RuntimeError(error.message)
+                if sink.get_property('eos'):
+                    break
+                raise TimeoutError('no samples')
+            buffer = sample.get_buffer()
+            ok, info = buffer.map(Gst.MapFlags.READ)
+            if not ok:
+                continue
+            try:
+                chunks.append(numpy.frombuffer(bytes(info.data), dtype=numpy.float32).reshape(-1, 2))
+            finally:
+                buffer.unmap(info)
+            size += len(chunks[-1])
+            if size >= frames.size * 200:          # 10 s of audio a block
+                frames.add(numpy.concatenate(chunks))
+                chunks, size = [], 0
+        if chunks:
+            frames.add(numpy.concatenate(chunks))
+    finally:
+        pipeline.set_state(Gst.State.NULL)
+    return frames.result()
 
 
 def _byte(db, floor):

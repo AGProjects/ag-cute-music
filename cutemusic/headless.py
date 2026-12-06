@@ -113,24 +113,44 @@ def main():
     working = dict(on=False)
 
     def work_levels():
-        """After a round: the VU levels of every song without them worked out ahead (levels.py; one at a time, in a
-        thread), so a song's first play on a phone has them at once (else it waits while they are made)."""
+        """After a round: the VU levels of every song without them worked out ahead (levels.py work_out: on every
+        core, in worker processes at nice 10), so a song's first play on a phone has them at once (else it waits while
+        they are made)."""
         from cutemusic import levels as vu
-        if working['on'] or not vu.available():
+        if working['on']:
+            return
+        if not vu.available():
+            util.log.warning('[headless] VU levels: not worked out ahead, GStreamer\'s level and spectrum are missing here')
             return
         working['on'] = True
         paths = [track.path for _, tracks in server.libraries.values() for track in tracks]
+        util.log.info(f'[headless] VU levels: looking at {len(paths)} songs')
+        server.note(levels=dict(done=0, total=len(paths), song='(looking for those without)', workers=1, began=time.time()))
+
+        workers = config['levels_workers'] or os.cpu_count() or 1
 
         def run():
             todo = [path for path in paths if not vu.ready(path)]
+            ready = len(paths) - len(todo)
+            util.call_in_gui_thread(server.note, levels_ready=ready, levels_total=len(paths),
+                                    levels=dict(done=0, total=len(todo), song='(the first one)', workers=workers,
+                                                nice=config['levels_nice'], began=time.time()) if todo else None)
             if todo:
                 util.log.info(f'[headless] VU levels: {len(todo)} of {len(paths)} songs to work out')
-            told = 0.0
-            for number, path in enumerate(todo, 1):
-                vu.levels(path)
-                if time.monotonic() - told > 2 or number == len(todo):
-                    told = time.monotonic()
-                    util.call_in_gui_thread(server.note, levels=dict(done=number, total=len(todo), song=os.path.basename(path)))
+            told = [0.0]
+            began = time.time()
+
+            def progress(done, total, path):
+                if time.monotonic() - told[0] > 2 or done == total:
+                    told[0] = time.monotonic()
+                    util.call_in_gui_thread(server.note, levels=dict(done=done, total=total, song=os.path.basename(path),
+                                                                     workers=workers, nice=config['levels_nice'], began=began),
+                                            levels_ready=ready + done, levels_total=len(paths))
+            # on every core (server.ini levels_workers), in processes of their own (levels_nice)
+            made = vu.work_out(todo, workers, progress, config['levels_nice'])
+            util.call_in_gui_thread(server.note, levels_ready=ready + made, levels_total=len(paths))
+            minutes = max(1e-6, (time.time() - began) / 60)
+            util.log.info(f'[headless] VU levels: {made} of {len(todo)} in {minutes:.1f} min ({len(todo) / minutes:.1f} songs a minute)')
             util.call_in_gui_thread(levels_done, len(todo))
         threading.Thread(target=run, name='levels', daemon=True).start()
 
