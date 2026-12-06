@@ -1,4 +1,6 @@
-// The desktop's palettes (cutemusic/theme.py, visuals.py): dark the default, light and System as settings (the app's menu).
+// The desktop's palettes (cutemusic/theme.py, visuals.py): dark the default, light and System as settings (Settings…).
+// The player (the visualization pane: cover, VU meter, lyrics, controls) follows the theme too; the analog meters'
+// faces and the amplifier's body stay as they are (things, not the page).
 
 import { createContext, useContext } from 'react';
 
@@ -17,16 +19,35 @@ export type Palette = {
   highlight: string;
   highlightedText: string;
   accent: string; // the amber of the Original | Negative buttons, the Web tab
-  visual: string; // the visualization pane: always dark, as on the desktop
+  visual: string; // the visualization pane (the player)
   visualText: string;
   visualDim: string;
+  visualTrack: string; // a meter's empty track, the cover's frame
+  visualHole: string; // the round cover's (a record) middle
+  visualSoft: string; // the small buttons' and the lyrics' backgrounds on it
+  visualSoftOn: string;
 };
 
 const visual = {
   visual: '#101318',
   visualText: '#e8eaf0',
   visualDim: '#8a90a0',
+  visualTrack: '#1c2029',
+  visualHole: '#06070a',
+  visualSoft: 'rgba(255,255,255,0.08)',
+  visualSoftOn: 'rgba(255,255,255,0.18)',
   accent: '#f0a030',
+};
+
+const visualLight = {
+  visual: '#f4f5f7',
+  visualText: '#1b1e25',
+  visualDim: '#5c6270',
+  visualTrack: '#dfe2e8',
+  visualHole: '#c9ccd3',
+  visualSoft: 'rgba(0,0,0,0.06)',
+  visualSoftOn: 'rgba(0,0,0,0.14)',
+  accent: '#d98a1c', // the amber, deeper on white
 };
 
 export const DARK: Palette = {
@@ -56,7 +77,7 @@ export const LIGHT: Palette = {
   line: '#d4d4d4',
   highlight: '#308cc6',
   highlightedText: '#ffffff',
-  ...visual,
+  ...visualLight,
 };
 
 // The color markers (cutemusic/colors.py): Finder's six

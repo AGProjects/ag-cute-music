@@ -11,7 +11,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   BackHandler,
-  Modal,
+  Image,
   Pressable,
   StatusBar,
   StyleSheet,
@@ -37,7 +37,7 @@ import {
   AboutHost,
   MenuButton,
   useLibrariesMenu,
-  useThemeMenu,
+  useSettingsMenu,
 } from './src/AppMenu';
 import {
   QueuedTrack,
@@ -54,6 +54,8 @@ import { QueueView } from './src/QueueView';
 import { Saved, settings } from './src/settings';
 import { DARK, LIGHT, ThemeContext, ThemeName } from './src/theme';
 import { Icon } from './src/icons';
+import { LOGO_SIZE } from './src/CuteMenu';
+import { SettingsView } from './src/CuteView';
 import { ui } from './src/log';
 import { lanFresh, useLan } from './src/network';
 import { startUpdater } from './src/updater';
@@ -160,10 +162,13 @@ function Main() {
   const lan = useLan();
   const { found, error: discoveryError } = useDiscovery(lan);
   const [library, setLibrary] = useState<Library | null>(null);
+  // of a server sharing several libraries, those chosen when not all (shown after its name: "ag-ubuntu1 · Albums")
+  const [shownParts, setShownParts] = useState<string[]>([]);
   const [connecting, setConnecting] = useState<string | undefined>();
   const [error, setError] = useState<string | null>(null);
   const [picking, setPicking] = useState(false);
   const [view, setView] = useState<'player' | 'browser'>('player');
+  const [settingsOpen, setSettingsOpen] = useState(false); // Settings… (the menu)
   const [tab, setTab] = useState<Tab>('library');
   const last = useRef<Saved | null>(null);
   const tried = useRef(new Set<string>());
@@ -211,6 +216,13 @@ function Main() {
           (local || kept ? '' : ` through ${loaded.address}`),
       );
       setLibrary(loaded);
+      setShownParts(
+        loaded.parts &&
+          loaded.parts.length > 1 &&
+          parts.length < loaded.parts.length
+          ? parts.map(part => part.name)
+          : [],
+      );
       setPicking(false);
       const lan =
         loaded.lan ||
@@ -302,7 +314,35 @@ function Main() {
   }, [found, library, connecting, connect]);
 
   useEffect(() => {
-    if (view !== 'browser') {
+    if (!settingsOpen) {
+      return;
+    }
+    const subscription = BackHandler.addEventListener(
+      'hardwareBackPress',
+      () => {
+        setSettingsOpen(false);
+        return true;
+      },
+    );
+    return () => subscription.remove();
+  }, [settingsOpen]);
+
+  useEffect(() => {
+    if (!picking || !library) {
+      return;
+    }
+    const subscription = BackHandler.addEventListener(
+      'hardwareBackPress',
+      () => {
+        setPicking(false);
+        return true;
+      },
+    );
+    return () => subscription.remove();
+  }, [picking, library]);
+
+  useEffect(() => {
+    if (view !== 'browser' || picking || settingsOpen) {
       return;
     }
     const subscription = BackHandler.addEventListener(
@@ -313,14 +353,17 @@ function Main() {
       },
     );
     return () => subscription.remove();
-  }, [view]);
+  }, [view, picking, settingsOpen]);
 
   const chooseTheme = (value: ThemeName) => {
     setTheme(value);
     settings.set('view/theme', value);
   };
-  useThemeMenu(theme, chooseTheme);
-  useLibrariesMenu(() => setPicking(true), library?.name);
+  useSettingsMenu(() => setSettingsOpen(true));
+  const libraryLabel = library
+    ? [library.name, ...shownParts].join(' · ')
+    : undefined;
+  useLibrariesMenu(() => setPicking(true), libraryLabel);
 
   const libraries = (
     <Libraries
@@ -362,6 +405,12 @@ function Main() {
   const browserSide = (
     <View style={{ flex: 1, backgroundColor: palette.window }}>
       <View style={[styles.tabs, { borderBottomColor: palette.line }]}>
+        {/* the app's logo, on the left of the bar, as in AG CutePhotos */}
+        <Image
+          source={require('./src/assets/icon.png')}
+          style={styles.logo}
+          accessibilityLabel="AG CuteMusic"
+        />
         <Pressable
           onPress={() => {
             ui('player');
@@ -425,17 +474,32 @@ function Main() {
   const player = view === 'player';
   return (
     <ThemeContext.Provider value={palette}>
-      <StatusBar
-        barStyle={palette.dark || player ? 'light-content' : 'dark-content'}
-      />
+      <StatusBar barStyle={palette.dark ? 'light-content' : 'dark-content'} />
       <SafeAreaView
         edges={['top', 'left', 'right', 'bottom']}
         style={{
           flex: 1,
-          backgroundColor: player ? palette.visual : palette.window,
+          backgroundColor:
+            player && !picking && !settingsOpen
+              ? palette.visual
+              : palette.window,
         }}
       >
-        {player ? (
+        {settingsOpen ? (
+          // Settings…: a view of its own, as Libraries
+          <SettingsView
+            p={palette}
+            theme={theme}
+            onTheme={value => {
+              ui('theme', value);
+              chooseTheme(value);
+            }}
+            onClose={() => setSettingsOpen(false)}
+          />
+        ) : picking ? (
+          // Libraries…: a view of its own, in place of the player or the browser (as in AG CutePhotos)
+          libraries
+        ) : player ? (
           landscape ? (
             <Amp
               onBrowse={() => setView('browser')}
@@ -443,7 +507,11 @@ function Main() {
               active={!picking}
             />
           ) : (
-            <Docked onBrowse={() => setView('browser')} active={!picking} />
+            <Docked
+              onBrowse={() => setView('browser')}
+              active={!picking}
+              library={libraryLabel}
+            />
           )
         ) : (
           <>
@@ -457,25 +525,6 @@ function Main() {
           </>
         )}
       </SafeAreaView>
-      <Modal
-        visible={picking}
-        animationType="slide"
-        onRequestClose={() => {
-          if (library) {
-            setPicking(false);
-          }
-        }}
-        presentationStyle="pageSheet"
-        supportedOrientations={['portrait', 'landscape']}
-      >
-        <SafeAreaProvider>
-          <ThemeContext.Provider value={palette}>
-            <SafeAreaView style={{ flex: 1, backgroundColor: palette.window }}>
-              {libraries}
-            </SafeAreaView>
-          </ThemeContext.Provider>
-        </SafeAreaProvider>
-      </Modal>
       <ActionSheetHost />
       <AboutHost />
     </ThemeContext.Provider>
@@ -492,10 +541,13 @@ export default function App() {
 
 const styles = StyleSheet.create({
   back: { paddingRight: 8, paddingVertical: 6 },
+  logo: { width: LOGO_SIZE, height: LOGO_SIZE, marginRight: 6 },
   tabs: {
     flexDirection: 'row',
     alignItems: 'center',
-    paddingHorizontal: 8,
+    height: 48,
+    paddingLeft: 12,
+    paddingRight: 4,
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
   tab: {

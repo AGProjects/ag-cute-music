@@ -16,6 +16,7 @@ import Svg, {
 import { AnalogMeter } from './AnalogFaces';
 import { FLOOR } from './levels';
 import { DB_HIGH, DB_LOW, MeterState } from './meter';
+import { usePalette } from './theme';
 
 export type VUStyle = 'bars' | 'needles' | 'leds' | 'spectrum';
 export const VU_STYLES: [VUStyle, string][] = [
@@ -25,7 +26,6 @@ export const VU_STYLES: [VUStyle, string][] = [
   ['spectrum', 'Spectrum'],
 ];
 
-const DIM = '#8a90a0';
 const ratio = (db: number) =>
   (Math.min(0, Math.max(FLOOR, db)) - FLOOR) / -FLOOR;
 const ledColor = (db: number, lit: boolean) => {
@@ -76,6 +76,7 @@ function Bars({
   m: MeterState;
   compact: boolean;
 }) {
+  const p = usePalette();
   const margin = 30;
   const bar = Math.max(8, Math.min(90, (height - 44) / 2.8));
   const total = bar * 2.8;
@@ -124,7 +125,7 @@ function Bars({
               width={w}
               height={bar}
               rx={4}
-              fill="#1c2029"
+              fill={p.visualTrack}
             />
             {compact
               ? Array.from({ length: segments }, (_, i) => (
@@ -157,7 +158,7 @@ function Bars({
                       y={y}
                       width={3}
                       height={bar}
-                      fill="#ffffff"
+                      fill={p.visualText}
                     />
                   ),
                 ]}
@@ -165,7 +166,7 @@ function Bars({
               x={margin - 14}
               y={y + bar / 2 + 4}
               fontSize={11}
-              fill={DIM}
+              fill={p.visualDim}
               textAnchor="middle"
             >
               {c ? 'R' : 'L'}
@@ -180,12 +181,12 @@ function Bars({
         const x = margin + w * ratio(db);
         return (
           <G key={db}>
-            <Line x1={x} y1={top - 6} x2={x} y2={top - 2} stroke={DIM} />
+            <Line x1={x} y1={top - 6} x2={x} y2={top - 2} stroke={p.visualDim} />
             <SvgText
               x={x}
               y={top + total + 12}
               fontSize={10}
-              fill={DIM}
+              fill={p.visualDim}
               textAnchor="middle"
             >
               {db}
@@ -206,6 +207,7 @@ function Leds({
   height: number;
   m: MeterState;
 }) {
+  const p = usePalette();
   const segments = 30;
   const margin = 10;
   const h = height - 2 * margin - 18;
@@ -249,7 +251,7 @@ function Leds({
               x={left + w / 2}
               y={margin + h + 14}
               fontSize={11}
-              fill={DIM}
+              fill={p.visualDim}
               textAnchor="middle"
             >
               {c ? 'R' : 'L'}
@@ -263,7 +265,7 @@ function Leds({
           x={centre}
           y={margin + h - ratio(db) * h + 4}
           fontSize={10}
-          fill={DIM}
+          fill={p.visualDim}
           textAnchor="middle"
         >
           {db}
@@ -282,6 +284,7 @@ function Spectrum({
   height: number;
   m: MeterState;
 }) {
+  const p = usePalette();
   const count = m.bars.length;
   const labels = height >= 100;
   const top = 6;
@@ -325,7 +328,7 @@ function Spectrum({
               y={top}
               width={step - gap}
               height={bottom - top}
-              fill="#1a1e26"
+              fill={p.visualTrack}
             />
             <Rect
               x={x}
@@ -340,7 +343,7 @@ function Spectrum({
                 y={y(m.barPeaks[i]) - 1}
                 width={step - gap}
                 height={2}
-                fill="#e8eaf0"
+                fill={p.visualText}
               />
             )}
           </G>
@@ -353,7 +356,7 @@ function Spectrum({
             x={4 + ((Math.log2(f) - lo) / (hi - lo)) * (width - 8)}
             y={height - 3}
             fontSize={10}
-            fill={DIM}
+            fill={p.visualDim}
             textAnchor="middle"
           >
             {label}

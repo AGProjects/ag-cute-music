@@ -14,7 +14,6 @@ import {
   ScrollView,
   StyleSheet,
   Text,
-  TextInput,
   View,
 } from 'react-native';
 
@@ -39,7 +38,7 @@ import { Known, ROAMING, Roaming, Saved, settings } from './settings';
 
 const bare = (url: string) => url.replace(/^https?:\/\//, '');
 import { usePalette } from './theme';
-import { IconButton, Segmented } from './ui';
+import { AddressField, Choice, ViewHeader } from './CuteView';
 import { ui } from './log';
 import {
   SAVED,
@@ -381,24 +380,23 @@ export function Libraries({
     return (
       <>
         <Text style={[styles.status, { color: p.dim }]}>{other}</Text>
-        <View style={styles.away}>
-          <Text style={{ color: p.dim, fontSize: 12, marginRight: 8 }}>
-            Roaming
-          </Text>
-          <Segmented compact items={ROAMING} value={mode} onChange={choose} />
-        </View>
+        <Choice
+          p={p}
+          label="Roaming"
+          items={ROAMING}
+          value={mode}
+          onChange={next => {
+            ui('roaming', next);
+            choose(next);
+          }}
+        />
       </>
     );
   };
 
   return (
     <View style={{ flex: 1, backgroundColor: p.window }}>
-      <View style={[styles.header, { borderBottomColor: p.line }]}>
-        <Text style={[styles.heading, { color: p.text }]}>
-          Cute Music Libraries
-        </Text>
-        {onClose && <IconButton name="close" onPress={onClose} label="Close" />}
-      </View>
+      <ViewHeader p={p} title="Cute Music Libraries" onClose={onClose} />
       <ScrollView keyboardShouldPersistTaps="handled">
         {!!error && <Text style={[styles.error]}>{error}</Text>}
         {localAvailable && (
@@ -555,29 +553,13 @@ export function Libraries({
             </React.Fragment>
           ))}
         <Text style={[styles.section, { color: p.dim }]}>BY ADDRESS</Text>
-        <View style={styles.addRow}>
-          <TextInput
-            value={text}
-            onChangeText={setText}
-            onSubmitEditing={add}
-            placeholder="host or host:port"
-            placeholderTextColor={p.placeholder}
-            autoCapitalize="none"
-            autoCorrect={false}
-            keyboardType="url"
-            returnKeyType="go"
-            style={[
-              styles.input,
-              { color: p.text, backgroundColor: p.base, borderColor: p.line },
-            ]}
-          />
-          <Pressable
-            onPress={add}
-            style={[styles.button, { backgroundColor: p.button }]}
-          >
-            <Text style={{ color: p.text }}>Connect</Text>
-          </Pressable>
-        </View>
+        <AddressField
+          p={p}
+          value={text}
+          onChange={setText}
+          onSubmit={add}
+          placeholder="host or host:port"
+        />
         {typed.map(t =>
           row(
             t.address,
@@ -605,15 +587,6 @@ export function Libraries({
 }
 
 const styles = StyleSheet.create({
-  header: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-  },
-  heading: { fontSize: 17, fontWeight: '600' },
   section: {
     fontSize: 12,
     fontWeight: '600',
@@ -633,26 +606,6 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     paddingVertical: 11,
     borderBottomWidth: StyleSheet.hairlineWidth,
-  },
-  addRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingHorizontal: 12,
-    marginBottom: 6,
-  },
-  input: {
-    flex: 1,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderRadius: 8,
-    paddingHorizontal: 10,
-    paddingVertical: 8,
-    fontSize: 15,
-  },
-  button: {
-    marginLeft: 8,
-    borderRadius: 8,
-    paddingHorizontal: 14,
-    paddingVertical: 9,
   },
   error: { color: '#ff6b5a', marginHorizontal: 12, marginTop: 12 },
   waiting: { margin: 10 },

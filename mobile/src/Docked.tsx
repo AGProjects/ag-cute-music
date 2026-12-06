@@ -3,17 +3,11 @@
 // find a song; its right one: where the music comes from.
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import {
-  Image,
-  PanResponder,
-  Pressable,
-  StyleSheet,
-  Text,
-  View,
-} from 'react-native';
+import { Image, PanResponder, Pressable, StyleSheet, View } from 'react-native';
 import { useActiveTrack } from 'react-native-track-player';
 
 import { MenuButton } from './AppMenu';
+import { AppTitle, LOGO_SIZE } from './CuteMenu';
 import { Cover } from './Cover';
 import { Icon } from './icons';
 import { useLiveLevels } from './levels';
@@ -102,9 +96,11 @@ function sourceOf(track: QueuedTrack | undefined): string | undefined {
 export function Docked({
   onBrowse,
   active,
+  library,
 }: {
   onBrowse: () => void;
   active: boolean;
+  library?: string; // its name: the bar's second line
 }) {
   const p = usePalette();
   const track = useActiveTrack() as QueuedTrack | undefined;
@@ -177,20 +173,34 @@ export function Docked({
     0,
     (stack.height - (swiping ? DOTS : 0)) / shown.length,
   );
-  const lines = Math.max(3, Math.floor((half - 50) / LINE));
+  const lines = Math.max(3, Math.floor((half - 62) / LINE));
 
   const pane = (which: Pane) => {
     if (which === 'cover') {
       return (
-        <View key="cover" style={[styles.centre, { height: half }]}>
-          <Cover
-            library={libraryOf(track)}
-            rel={track?.rel}
-            size={Math.max(0, Math.min(width, half - 8))}
-            artist={track?.source?.artist || track?.artist}
-            album={track?.source?.album}
-            radius={6}
-          />
+        <View
+          key="cover"
+          style={[styles.centre, { height: half, paddingTop: 10 }]}
+        >
+          <View>
+            <Cover
+              library={libraryOf(track)}
+              rel={track?.rel}
+              size={Math.max(0, Math.min(width, half - 18) * 0.95)}
+              artist={track?.source?.artist || track?.artist}
+              album={track?.source?.album}
+              radius={6}
+            />
+            {/* the cover off: its button in its own top left corner (on the picture: light on a shade) */}
+            <Pressable
+              accessibilityLabel="Hide the cover"
+              onPress={() => showCover(false)}
+              hitSlop={8}
+              style={[styles.coverButton, styles.onCover]}
+            >
+              <Icon name="disc" size={16} color="#ffffff" />
+            </Pressable>
+          </View>
         </View>
       );
     }
@@ -212,7 +222,7 @@ export function Docked({
             accessibilityLabel="Next VU meter style"
             onPress={nextStyle}
             hitSlop={8}
-            style={styles.styleButton}
+            style={[styles.styleButton, { backgroundColor: p.visualSoft }]}
           >
             <Icon name={style} size={16} color={p.visualDim} />
           </Pressable>
@@ -235,10 +245,15 @@ export function Docked({
 
   return (
     <View style={[styles.column, { backgroundColor: p.visual }]}>
-      {/* the top bar: the app's name, its menu (About, Check for updates) */}
+      {/* the top bar: the app's name, the library under it (as AG CutePhotos'), the menu */}
       <View style={styles.bar}>
         <Image source={require('./assets/icon.png')} style={styles.logo} />
-        <Text style={[styles.title, { color: p.visualDim }]}>AG CuteMusic</Text>
+        <AppTitle
+          name="AG CuteMusic"
+          library={library}
+          color={p.visualText}
+          dim={p.visualDim}
+        />
         <MenuButton color={p.visualDim} />
       </View>
       <View
@@ -249,21 +264,17 @@ export function Docked({
         {width > 0 && (
           <>
             {shown.map(pane)}
-            {/* the cover on and off */}
-            <Pressable
-              accessibilityLabel={
-                coverShown ? 'Hide the cover' : 'Show the cover'
-              }
-              onPress={() => showCover(!coverShown)}
-              hitSlop={8}
-              style={[styles.coverButton, coverShown && styles.coverButtonOn]}
-            >
-              <Icon
-                name="disc"
-                size={16}
-                color={coverShown ? p.visualText : p.visualDim}
-              />
-            </Pressable>
+            {/* the cover hidden: its button to show it again, at the top left (shown: inside the cover) */}
+            {!coverShown && (
+              <Pressable
+                accessibilityLabel="Show the cover"
+                onPress={() => showCover(true)}
+                hitSlop={8}
+                style={[styles.coverButton, { backgroundColor: p.visualSoft }]}
+              >
+                <Icon name="disc" size={16} color={p.visualDim} />
+              </Pressable>
+            )}
             {swiping && (
               <View style={[styles.dots, { height: DOTS }]}>
                 {PAIRS.map((_, index) => (
@@ -296,10 +307,9 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     paddingLeft: 12,
     paddingRight: 4,
-    height: 38,
+    height: 48,
   },
-  logo: { width: 22, height: 22, marginRight: 8 },
-  title: { flex: 1, fontSize: 14, fontWeight: '600', letterSpacing: 0.5 },
+  logo: { width: LOGO_SIZE, height: LOGO_SIZE, marginRight: 10 },
   flex: { flex: 1 },
   centre: { alignItems: 'center', justifyContent: 'center' },
   styleButton: {
@@ -311,7 +321,6 @@ const styles = StyleSheet.create({
     borderRadius: 15,
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: 'rgba(255,255,255,0.08)',
   },
   coverButton: {
     position: 'absolute',
@@ -322,9 +331,8 @@ const styles = StyleSheet.create({
     borderRadius: 15,
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: 'rgba(255,255,255,0.08)',
   },
-  coverButtonOn: { backgroundColor: 'rgba(255,255,255,0.18)' },
+  onCover: { top: 8, left: 8, backgroundColor: 'rgba(0,0,0,0.35)' },
   dots: {
     flexDirection: 'row',
     justifyContent: 'center',

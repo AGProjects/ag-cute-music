@@ -1,3 +1,5 @@
 <resources>
     <string name="app_name">AG CuteMusic</string>
+    <!-- the name under the icon on the home screen (Settings, About: app_name) -->
+    <string name="launcher_name">CuteMusic</string>
 </resources>

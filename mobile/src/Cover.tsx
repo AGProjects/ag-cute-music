@@ -66,13 +66,19 @@ export function Cover({
     <View
       style={[
         styles.square,
-        { width: size, height: size, borderRadius: small ? 4 : radius },
+        {
+          width: size,
+          height: size,
+          borderRadius: small ? 4 : radius,
+          backgroundColor: p.visualTrack,
+        },
       ]}
     >
       <View
         style={[
           styles.round,
           {
+            backgroundColor: p.visualHole,
             width: size * 0.72,
             height: size * 0.72,
             borderRadius: size * 0.36,
@@ -126,12 +132,10 @@ export function Cover({
 
 const styles = StyleSheet.create({
   square: {
-    backgroundColor: '#1c2029',
     alignItems: 'center',
     justifyContent: 'center',
   },
   round: {
-    backgroundColor: '#06070a',
     alignItems: 'center',
     justifyContent: 'center',
   },

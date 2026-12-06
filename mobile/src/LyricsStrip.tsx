@@ -132,21 +132,34 @@ export function LyricsStrip({
           </Text>
         );
       })}
-      <View style={styles.buttons}>
+      {/* A− | A+: one segmented control, the two glued together */}
+      <View
+        style={[
+          styles.buttons,
+          { backgroundColor: p.visualSoft, borderColor: p.visualSoftOn },
+        ]}
+      >
         {(
           [
             ['A−', 1 / STEP],
             ['A+', STEP],
           ] as [string, number][]
-        ).map(([label, factor]) => (
+        ).map(([label, factor], index) => (
           <Pressable
             key={label}
             hitSlop={4}
             onPress={() => rescale(factor)}
-            style={styles.button}
+            style={({ pressed }) => [
+              styles.button,
+              index > 0 && {
+                borderLeftWidth: StyleSheet.hairlineWidth,
+                borderLeftColor: p.visualDim,
+              },
+              pressed && { backgroundColor: p.visualSoftOn },
+            ]}
           >
             <Text
-              style={{ color: p.visualDim, fontSize: 17, fontWeight: '700' }}
+              style={{ color: p.visualDim, fontSize: 13, fontWeight: '700' }}
             >
               {label}
             </Text>
@@ -158,14 +171,16 @@ export function LyricsStrip({
 }
 
 const styles = StyleSheet.create({
-  strip: { paddingHorizontal: 12, paddingBottom: 34 },
-  buttons: { position: 'absolute', right: 8, bottom: 0, flexDirection: 'row' },
-  // big enough for a finger, apart from each other
-  button: {
-    paddingHorizontal: 12,
-    paddingVertical: 5,
-    marginLeft: 14,
+  strip: { paddingHorizontal: 12, paddingBottom: 46 }, // room for A− A+ under the lines, with space above them
+  buttons: {
+    position: 'absolute',
+    right: 8,
+    bottom: 0,
+    flexDirection: 'row',
     borderRadius: 14,
-    backgroundColor: 'rgba(255,255,255,0.08)',
+    borderWidth: StyleSheet.hairlineWidth,
+    overflow: 'hidden',
   },
+  // big enough for a finger
+  button: { paddingHorizontal: 13, paddingVertical: 4 },
 });
