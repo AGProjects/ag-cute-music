@@ -179,7 +179,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 if data is None:
                     self.send_error(404)
                     return
-                self._bytes(data, 'application/json')
+                self._bytes(data, 'application/json', compress=True)
             elif url.path == '/fileinfo':
                 from cutemusic.library import file_details
                 path = self._local(relative)
@@ -241,8 +241,16 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def _bytes(self, body, kind):
+    def _bytes(self, body, kind, compress=False):
+        """compress: gzipped when the client takes it (the levels: ~130 KB of JSON a song, a quarter gzipped)."""
+        gzipped = compress and 'gzip' in (self.headers.get('Accept-Encoding') or '')
+        if gzipped:
+            import gzip
+            body = gzip.compress(body, compresslevel=6)
         self.send_response(200)
+        if gzipped:
+            self.send_header('Content-Encoding', 'gzip')
+            self.send_header('Vary', 'Accept-Encoding')
         self.send_header('Content-Type', kind)
         self.send_header('Content-Length', str(len(body)))
         self.send_header('Cache-Control', 'max-age=3600')
@@ -758,10 +766,16 @@ def _whoami():
     return f'{user}@{computer}' if user else computer
 
 
-def fetch_library(address):
-    """(name, id, [Track], public) of the library shared at address (http://host:port); public: its addresses away
-    from home (public.py)."""
-    with _get(address, '/library') as response:
+def _urls(value):
+    return [url.rstrip('/') for url in value or [] if isinstance(url, str) and url.startswith(('http://', 'https://'))]
+
+
+def fetch_library(address, parts=None):
+    """The library shared at address (http://host:port): {name, id, tracks: [Track], public: its addresses away from
+    home (public.py), lan: its addresses on the LAN, parts: [{name, tracks}] its libraries (several: parts chooses
+    some of them, by name; None, all)}."""
+    endpoint = '/library' + (f'?libraries={",".join(urllib.parse.quote(name) for name in parts)}' if parts else '')
+    with _get(address, endpoint) as response:
         data = json.loads(response.read())
     identifier = data.get('id') or address
     cache = cache_root(identifier)
@@ -775,8 +789,35 @@ def fetch_library(address):
         track['remote'] = address
         track['path'] = os.path.join(cache, *relative.split('/'))
         tracks.append(track)
-    public = [url for url in data.get('public') or [] if isinstance(url, str) and url.startswith(('http://', 'https://'))]
-    return data.get('name') or address, identifier, tracks, public
+    libraries = [dict(name=str(part.get('name')), tracks=int(part.get('tracks') or 0)) for part in data.get('libraries') or []
+                 if isinstance(part, dict) and part.get('name')]
+    return dict(name=data.get('name') or address, id=identifier, tracks=tracks, public=_urls(data.get('public')),
+                lan=_urls(data.get('lan')), parts=libraries)
+
+
+def about(address, timeout=4):
+    """What a server tells this computer about itself now (/info): {access, libraries: [{name, tracks}]}; None: no
+    answer."""
+    try:
+        url = address.rstrip('/') + '/info'
+        headers = {'User-Agent': f'AGCuteMusic/{__version__}', CLIENT_ID_HEADER: library_id(),
+                   CLIENT_HEADER: urllib.parse.quote(_whoami()), DEVICE_HEADER: urllib.parse.quote(_device())}
+        with _opener.open(urllib.request.Request(url, headers=headers), timeout=timeout) as response:
+            data = json.loads(response.read())
+    except (OSError, ValueError):
+        return None
+    return dict(access=data.get('access'), libraries=[dict(name=str(part.get('name')), tracks=int(part.get('tracks') or 0))
+                                                     for part in data.get('libraries') or [] if isinstance(part, dict)])
+
+
+def access_of(address):
+    """This computer's access to the library at address, as it tells it (/info: answered even when refused): {state:
+    approved|allowed|pending|denied|revoked, number, message}; None: no answer, or an older one."""
+    try:
+        with _get(address, '/info') as response:
+            return json.loads(response.read()).get('access')
+    except (OSError, ValueError):
+        return None
 
 
 def known_libraries():
@@ -789,7 +830,7 @@ def known_libraries():
 
 
 def remember_library(identifier, name, address, public):
-    """A library read: its public addresses kept (forgotten when it has none any more)."""
+    """A library read: its public addresses kept, with its LAN address (forgotten when it has none any more)."""
     if not identifier:
         return
     known = known_libraries()
@@ -801,6 +842,63 @@ def remember_library(identifier, name, address, public):
     else:
         return
     util.settings().setValue('sharing/known', json.dumps(known))
+
+
+ROAMING = (('off', 'Off: on the LAN only'), ('auto', 'Auto: on the LAN, else its public address'),
+           ('always', 'Always: its public address only (the tunnel tried from home)'))
+
+
+def _by_id(key):
+    try:
+        value = json.loads(util.settings().value(key, '{}', type=str))
+        return value if isinstance(value, dict) else {}
+    except ValueError:
+        return {}
+
+
+def roaming(identifier):
+    """How a library is reached (by its id): off, auto (the default), always."""
+    mode = _by_id('sharing/roaming').get(identifier) if identifier else None
+    return mode if mode in ('off', 'always') else 'auto'
+
+
+def set_roaming(identifier, mode):
+    modes = _by_id('sharing/roaming')
+    if mode == 'auto':
+        modes.pop(identifier, None)
+    else:
+        modes[identifier] = mode
+    util.settings().setValue('sharing/roaming', json.dumps(modes))
+
+
+def chosen_parts(identifier):
+    """The libraries chosen of a server sharing several (by its id): their names; [] all of them."""
+    return list(_by_id('sharing/parts').get(identifier) or []) if identifier else []
+
+
+def set_parts(identifier, names):
+    parts = _by_id('sharing/parts')
+    if names:
+        parts[identifier] = list(names)
+    else:
+        parts.pop(identifier, None)
+    util.settings().setValue('sharing/parts', json.dumps(parts))
+
+
+def addresses_to_try(library):
+    """The addresses a library is tried at, in turn, as its roaming says: off, its LAN address only; auto, it, then
+    its public ones; always, its public ones only. Its public ones: the library's (as read last), else as kept."""
+    known = known_libraries().get(library.get('id')) or {}
+    public = [url for url in (library.get('public') or known.get('public') or []) if url]
+    lan = library.get('lan') or library['address']
+    if lan in public:
+        lan = known.get('address') or ''
+    mode = roaming(library.get('id'))
+    if mode == 'always':
+        return public
+    if mode == 'off':
+        return [lan] if lan else []
+    return ([lan] if lan else []) + [url for url in public if url != lan]
 
 
 def download(address, relative, destination):

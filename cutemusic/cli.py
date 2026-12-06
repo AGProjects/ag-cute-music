@@ -8,7 +8,8 @@
   ag-cute-music --scan [LIBRARY...]         the service's libraries read again now (all; or those named: only
                                             what changed is read), then followed as --progress
   ag-cute-music --progress                  what the service is reading now (its libraries in turn: listing the files,
-                                            reading their tags, then their lengths), every 2 s until it is done
+                                            reading their tags, then their lengths; then the VU levels of the songs
+                                            without them, for the phones), every 2 s until it is done
                                             (Ctrl+C: stop looking)
   ag-cute-music --clients                   the computers and phones known to the libraries shared here: their
                                             number, access, name, device, address; since the service started: first
@@ -342,6 +343,11 @@ def _print_share(share, addresses):
     if rescan is not None:
         line += f', again every {rescan:g} min' if rescan > 0 else ', only at start'
     print(f'  tracks       {line}')
+    vu = share.get('levels')
+    if vu:
+        print(f'  VU levels    {vu["done"]:,} of {vu["total"]:,} being worked out ahead (ag-cute-music --progress)')
+    elif share.get('levels_made'):
+        print(f'  VU levels    every song\'s ready, {_ago(share["levels_made"])}')
     if share.get('clients') is None:
         print('  clients      unknown (not answering /clients: restart it on this version)')
     else:
@@ -351,6 +357,9 @@ def _print_share(share, addresses):
 def _progress_line(share):
     """One service's scan, as a line: the library being read and what it is at, how long since the round began."""
     libraries = share.get('libraries') or []
+    vu = share.get('levels')
+    if not share.get('scanning') and vu:
+        return f'VU levels: {vu["done"]:,} of {vu["total"]:,} songs worked out ahead ({vu.get("song")})'
     if not share.get('scanning'):
         total = sum(library.get('tracks', 0) for library in libraries)
         return f'idle: {total:,} tracks in {len(libraries)} librar{"ies" if len(libraries) != 1 else "y"}, read {_ago(share.get("scanned"))}'
@@ -414,7 +423,7 @@ def _progress(as_json):
                 return 3
             line = '; '.join(_progress_line(share) for share in shares)
             print(f'\r\033[K{line[:max(20, shutil.get_terminal_size().columns - 1)]}', end='', flush=True)
-            if not any(share.get('scanning') for share in shares):
+            if not any(share.get('scanning') or share.get('levels') for share in shares):
                 print()
                 return 0
             time.sleep(2)

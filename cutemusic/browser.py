@@ -435,6 +435,7 @@ class _SourceButton(QToolButton):
 
     chosen = pyqtSignal(object)
     connect_to = pyqtSignal()
+    reread = pyqtSignal()       # the library shown's roaming or its libraries chosen changed: read again
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -494,8 +495,53 @@ class _SourceButton(QToolButton):
             action.setCheckable(True)
             action.setChecked(self.current is not None and self.current.get('address') == library['address'])
             action.setToolTip(library['address'])
+        self._library_menus()
         self.menu_.addSeparator()
-        self.menu_.addAction('Connect to a library...', self.connect_to.emit)
+        self.menu_.addAction('Cute Music Libraries...', self.connect_to.emit)
+
+    def _library_menus(self):
+        """For the library on the LAN shown: Roaming (once its public address is known: how it is reached) and
+        Libraries (a server sharing several: all of them, or some)."""
+        library = self.current
+        if not library or library.get('web') or not library.get('id'):
+            return
+        from PyQt6.QtGui import QActionGroup
+        from cutemusic.sharing import ROAMING, chosen_parts, known_libraries, roaming, set_parts, set_roaming
+        identifier = library['id']
+        public = library.get('public') or (known_libraries().get(identifier) or {}).get('public') or []
+        parts = library.get('parts') or []
+        if not public and len(parts) < 2:
+            return
+        self.menu_.addSection(library['name'].removesuffix(' (away)'))
+        if public:
+            menu = self.menu_.addMenu('Roaming')
+            menu.setToolTipsVisible(True)
+            group = QActionGroup(menu)
+            mode = roaming(identifier)
+            for key, label in ROAMING:
+                action = menu.addAction(label, lambda key=key: (set_roaming(identifier, key), self.reread.emit()))
+                action.setCheckable(True)
+                action.setChecked(key == mode)
+                group.addAction(action)
+            menu.addSeparator()
+            menu.addAction(f'Away from home: {public[0]}').setEnabled(False)
+        if len(parts) > 1:
+            menu = self.menu_.addMenu('Libraries')
+            chosen = [name for name in chosen_parts(identifier) if any(part['name'] == name for part in parts)]
+
+            def choose(names):
+                set_parts(identifier, [] if len(names) == len(parts) else names)
+                self.reread.emit()
+            action = menu.addAction(f'All ({sum(part["tracks"] for part in parts)} songs)', lambda: choose([]))
+            action.setCheckable(True)
+            action.setChecked(not chosen)
+            menu.addSeparator()
+            for part in parts:
+                on = part['name'] in chosen
+                names = [name for name in chosen if name != part['name']] if on else chosen + [part['name']]
+                action = menu.addAction(f'{part["name"]} ({part["tracks"]} songs)', lambda names=names: choose(names))
+                action.setCheckable(True)
+                action.setChecked(on)
 
 
 class _ModeButtons(QWidget):

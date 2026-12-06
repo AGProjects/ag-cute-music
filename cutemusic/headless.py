@@ -110,9 +110,40 @@ def main():
         shown['at'] = time.monotonic()
         server.note(progress=dict(library=name, text=text, at=time.time()))
 
+    working = dict(on=False)
+
+    def work_levels():
+        """After a round: the VU levels of every song without them worked out ahead (levels.py; one at a time, in a
+        thread), so a song's first play on a phone has them at once (else it waits while they are made)."""
+        from cutemusic import levels as vu
+        if working['on'] or not vu.available():
+            return
+        working['on'] = True
+        paths = [track.path for _, tracks in server.libraries.values() for track in tracks]
+
+        def run():
+            todo = [path for path in paths if not vu.ready(path)]
+            if todo:
+                util.log.info(f'[headless] VU levels: {len(todo)} of {len(paths)} songs to work out')
+            told = 0.0
+            for number, path in enumerate(todo, 1):
+                vu.levels(path)
+                if time.monotonic() - told > 2 or number == len(todo):
+                    told = time.monotonic()
+                    util.call_in_gui_thread(server.note, levels=dict(done=number, total=len(todo), song=os.path.basename(path)))
+            util.call_in_gui_thread(levels_done, len(todo))
+        threading.Thread(target=run, name='levels', daemon=True).start()
+
+    def levels_done(count):
+        working['on'] = False
+        server.note(levels=None, levels_made=time.time())
+        if count:
+            util.log.info(f'[headless] VU levels: {count} songs worked out')
+
     def next_scan():
         if not order:
             server.note(scanning=False, scanned=time.time(), progress=None)
+            work_levels()
             return
         name, folder = order[0]
         server.note(scanning=name, progress=dict(library=name, text=f'Listing {folder}', at=time.time()),

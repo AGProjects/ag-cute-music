@@ -1,7 +1,8 @@
 """A song's levels worked out ahead, for the mobile app's VU meter (its player gives no levels): the file decoded
 as fast as it goes through GStreamer's level and spectrum (as the player's, player.py), the result kept in
 ~/.ag-cute-music/levels/ by the file's path, size and time. Served by the library on the LAN (sharing.py,
-GET /levels?path=).
+GET /levels?path=, gzipped); the headless service works out those of all its songs ahead, after each scan
+(headless.py), so a song's first play has them at once.
 
 The JSON: {interval: ms a frame, frames, rms, peak: base64 of a byte a channel a frame (L R, -dB x 2: 0 is
 0 dBFS, 120 is -60 and less), bands, low, high (Hz), spectrum: base64 of a byte a band a frame (the strongest
@@ -27,7 +28,7 @@ except (ImportError, ValueError):
     Gst = None
 
 
-__all__ = ['levels', 'available']
+__all__ = ['levels', 'available', 'ready']
 
 
 INTERVAL = 50           # ms a frame: 20 a second (the app's meters ease between them)
@@ -48,6 +49,14 @@ def _cache_path(path):
     info = os.stat(path)
     key = hashlib.sha1(f'{VERSION}\0{path}\0{info.st_size}\0{info.st_mtime_ns}'.encode()).hexdigest()
     return os.path.join(util.CONFIG_DIR, 'levels', key[:2], key + '.json')
+
+
+def ready(path):
+    """Whether path's levels are worked out already (in the cache)."""
+    try:
+        return os.path.exists(_cache_path(path))
+    except OSError:
+        return False
 
 
 def levels(path):

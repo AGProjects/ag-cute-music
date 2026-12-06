@@ -316,6 +316,9 @@ class MainWindow(QMainWindow):
         from cutemusic.sharing import Discovery, Downloader, LibraryServer
         self.local_tracks = []
         self.remote = None              # the library on the LAN shown in the tree, None: this computer's
+        self._access_waiting = None     # a library refusing this computer for now: asked again (_access_look)
+        self._access_timer = QTimer(self, interval=4000)
+        self._access_timer.timeout.connect(self._access_look)
         self.library_server = LibraryServer()
         self.discovery = Discovery(self)
         self.downloader = Downloader(self)
@@ -472,7 +475,9 @@ class MainWindow(QMainWindow):
         self.browser.play_now.connect(self._play_now)
         self.browser.font_changed.connect(self._list_font_changed)
         self.browser.source.chosen.connect(self._show_library)
-        self.browser.source.connect_to.connect(self._connect_to_library)
+        self.browser.source.connect_to.connect(self._libraries_dialog)
+        self.browser.source.reread.connect(lambda: self.remote is not None and not self.remote.get('web')
+                                           and self._show_library(dict(self.remote, address=self.remote.get('lan') or self.remote['address'])))
         self.browser.copy_local.connect(self._copy_local)
         self.browser.edit_tags.connect(self.edit_tags)
         self.browser.set_colors.connect(self.set_colors)
@@ -1127,7 +1132,7 @@ class MainWindow(QMainWindow):
         self.share_action.setCheckable(True)
         self.share_action.setToolTip('Other AG CuteMusic on the LAN can browse it, play from it and copy from it')
         self.share_action.toggled.connect(self._share)
-        menu.addAction('Connect to a library...', self._connect_to_library)
+        menu.addAction('Cute Music Libraries...', self._libraries_dialog)
         menu.addSeparator()
         # served or not: not in the menu, Web libraries...' Enable (web.WebInfo)
         self.web_action = QAction('Make negatives for the LAN (web page)', self)
@@ -2076,6 +2081,15 @@ class MainWindow(QMainWindow):
 
     _connected = []
 
+    def _libraries_dialog(self):
+        """File -> Cute Music Libraries...: the servers on the LAN, those away from home, one by address
+        (librariesview.py), as the phone's Libraries view."""
+        from cutemusic.librariesview import LibrariesDialog
+        if getattr(self, '_libraries', None) is None:
+            self._libraries = LibrariesDialog(self)
+        util.bring_to_front(self._libraries, self)
+        self._libraries.show()
+
     def _connect_to_library(self):
         from PyQt6.QtWidgets import QInputDialog
         from cutemusic.sharing import PORT
@@ -2102,38 +2116,49 @@ class MainWindow(QMainWindow):
             self._show_web()
             return
         self.browser.status.setText(f'Reading the library of {library["name"]}...')
+        self._access_timer.stop()
         import threading
-        from cutemusic.sharing import fetch_library
-
-        from cutemusic.sharing import AccessRefused, known_libraries
-        public = library.get('public') or (known_libraries().get(library.get('id')) or {}).get('public') or []
+        from cutemusic.sharing import AccessRefused, addresses_to_try, chosen_parts, fetch_library, roaming
+        tried = addresses_to_try(library)
+        parts = chosen_parts(library.get('id'))
+        mode = roaming(library.get('id'))
 
         def read():
-            error = None
-            for address in [library['address']] + [url for url in public if url != library['address']]:
+            error = refused = None
+            for address in tried:
                 try:
-                    name, identifier, tracks, published = fetch_library(address)
+                    read = fetch_library(address, parts or None)
                 except AccessRefused as e:
-                    error = str(e)
+                    error = refused = str(e)
                     break
                 except (OSError, ValueError) as e:
-                    error = error or str(e)         # the LAN's error, when the public ones fail too
+                    error = error or str(e)         # the first address's error, when the others fail too
                     log.info(f'[sharing] {library["name"]} at {address}: {e}')
                     continue
-                if address != library['address']:
-                    log.info(f'[sharing] {library["name"]}: away from home, through {address}')
-                util.call_in_gui_thread(self._remote_library, dict(library, name=name, id=identifier, address=address,
-                                                                   public=published, lan=library['address']), tracks, None)
+                public = read['public']
+                # its LAN address: the one asked for when it is not a public one, else as kept, else as it tells it
+                lan = next((url for url in [library.get('lan'), library['address']] if url and url not in public), None) \
+                    or (read['lan'] or [None])[0]
+                util.call_in_gui_thread(self._remote_library, dict(library, name=read['name'], id=read['id'], address=address,
+                                                                   public=public, lan=lan or address, parts=read['parts']),
+                                        read['tracks'], None)
                 return
-            util.call_in_gui_thread(self._remote_library, library, [], error)
+            if not tried:
+                error = ('roaming always: no public address known yet (read it once on the LAN, approved)' if mode == 'always'
+                         else 'no address to try')
+            util.call_in_gui_thread(self._remote_library, library, [], error, refused is not None)
         threading.Thread(target=read, name='remote library', daemon=True).start()
 
-    def _remote_library(self, library, tracks, error):
+    def _remote_library(self, library, tracks, error, refused=False):
         if error is not None:
             log.warning(f'[sharing] {library["address"]}: {error}')
             self.browser.status.setText(f'Cannot read the library of {library["name"]}: {error}')
+            if refused:     # waiting for approval (or refused): asked again until it changes (_access_look)
+                self._access_waiting = library
+                self._access_timer.start()
             return
         from cutemusic.sharing import cache_root, remember_library
+        self._access_waiting = None
         remember_library(library['id'], library['name'].removesuffix(' (away)'), library.get('lan') or library['address'],
                          library.get('public') or [])
         if library['address'] not in [entry['address'] for entry in self.discovery.libraries.values()] and \
@@ -2145,7 +2170,57 @@ class MainWindow(QMainWindow):
         self.browser.source.set_current(library)
         self.browser.set_tracks(tracks, cache_root(library['id']))
         self._show_negatives()
-        log.info(f'[sharing] showing {library["name"]} ({len(tracks)} tracks)')
+        self._reroute(library)
+        # where it came from and what: the LAN or its public address (the tunnel), its libraries chosen
+        through = ('its public address ' if library['address'] in (library.get('public') or []) else 'the LAN ') + library['address']
+        parts = library.get('parts') or []
+        from cutemusic.sharing import chosen_parts
+        chosen = chosen_parts(library['id'])
+        shown = [part for part in parts if not chosen or part['name'] in chosen]
+        what = (' (' + ', '.join(f'{part["name"]} {part["tracks"]}' for part in shown) + ')') if len(parts) > 1 else ''
+        self.browser.status.setText(f'{library["name"]}: {len(tracks)} songs{what} through {through}')
+        log.info(f'[sharing] showing {library["name"]}: {len(tracks)} songs{what} through {through}')
+
+    def _access_look(self):
+        """While a library refuses this computer (waiting for approval): asked again every few seconds; read as soon
+        as it lets it in; refused for good (denied, revoked): no more asking."""
+        library = self._access_waiting
+        if library is None or self.remote is not None and self.remote.get('id') == library.get('id'):
+            self._access_timer.stop()
+            return
+        import threading
+        from cutemusic.sharing import access_of, addresses_to_try
+
+        def ask():
+            access = next((answer for answer in (access_of(address) for address in addresses_to_try(library)[:2]) if answer), None)
+            util.call_in_gui_thread(self._access_answer, library, access)
+        threading.Thread(target=ask, name='access', daemon=True).start()
+
+    def _access_answer(self, library, access):
+        if library is not self._access_waiting or access is None:
+            return
+        state = access.get('state')
+        if state in ('approved', 'allowed'):
+            log.info(f'[sharing] {library["name"]}: access {state}, reading it')
+            self._access_timer.stop()
+            self._show_library(library)
+        elif state in ('denied', 'revoked'):
+            self._access_timer.stop()
+            self.browser.status.setText(f'{library["name"]}: {access.get("message") or "access " + state}')
+        else:
+            self.browser.status.setText(f'{library["name"]}: {access.get("message") or "waiting for approval"}')
+
+    def _reroute(self, library):
+        """The queue's songs of this library queued at another of its addresses (its LAN one, its public ones) fetched
+        through the one it was read at now (a remote song is fetched before it plays: by its address)."""
+        others = {url for url in [library.get('lan')] + list(library.get('public') or []) if url} - {library['address']}
+        moved = 0
+        for track in self.queue.tracks:
+            if track.get('remote') in others:
+                track['remote'] = library['address']
+                moved += 1
+        if moved:
+            log.info(f'[sharing] {moved} queued songs of {library["name"]} fetched through {library["address"]} now')
 
     def _copy_local(self, tracks):
         """Tracks of a library on the LAN copied into this computer's music folder as <artist>/<album>/<file>: their
