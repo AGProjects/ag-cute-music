@@ -20,6 +20,12 @@ import android.provider.Settings
 import com.facebook.react.ReactPackage
 import com.facebook.react.bridge.NativeModule
 import com.doublesymmetry.trackplayer.service.MusicService
+import com.agprojects.usbaudio.CuteAudio
+import android.content.BroadcastReceiver
+import android.content.IntentFilter
+import android.hardware.usb.UsbDevice
+import android.hardware.usb.UsbManager
+import android.util.Log
 import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
@@ -36,9 +42,42 @@ class AudioOutputModule(context: ReactApplicationContext) : ReactContextBaseJava
     private val audio get() = reactApplicationContext.getSystemService(AudioManager::class.java)!!
     private val prefs get() = reactApplicationContext.getSharedPreferences("audio-output", Context.MODE_PRIVATE)
     private var callback: AudioDeviceCallback? = null
+    private var usbReceiver: BroadcastReceiver? = null
 
     override fun initialize() {
         super.initialize()
+        // a USB audio device driven directly (usbaudio): its events in the log and to JS; the one used last opened
+        // again when it is there (now, or once plugged in)
+        CuteAudio.listener = { event, name ->
+            Log.i("AudioOutput", "direct: $event $name")
+            val data = Arguments.createMap()
+            data.putString("event", event)
+            data.putString("name", name)
+            try {
+                reactApplicationContext
+                    .getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter::class.java)
+                    .emit("AudioOutputDirect", data)
+            } catch (e: Exception) {
+            }
+        }
+        reopenDirect(CuteAudio.devices(reactApplicationContext))
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) {
+                val device: UsbDevice? = if (Build.VERSION.SDK_INT >= 33) {
+                    intent.getParcelableExtra(UsbManager.EXTRA_DEVICE, UsbDevice::class.java)
+                } else {
+                    @Suppress("DEPRECATION") intent.getParcelableExtra(UsbManager.EXTRA_DEVICE)
+                }
+                if (device != null) reopenDirect(listOf(device))
+            }
+        }
+        val filter = IntentFilter(UsbManager.ACTION_USB_DEVICE_ATTACHED)
+        if (Build.VERSION.SDK_INT >= 33) {
+            reactApplicationContext.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            reactApplicationContext.registerReceiver(receiver, filter)
+        }
+        usbReceiver = receiver
         var initial = true  // (the callback is first called with the outputs there already: not new)
         val cb = object : AudioDeviceCallback() {
             override fun onAudioDevicesAdded(added: Array<out AudioDeviceInfo>) {
@@ -63,6 +102,13 @@ class AudioOutputModule(context: ReactApplicationContext) : ReactContextBaseJava
     override fun invalidate() {
         callback?.let { audio.unregisterAudioDeviceCallback(it) }
         callback = null
+        usbReceiver?.let {
+            try {
+                reactApplicationContext.unregisterReceiver(it)
+            } catch (e: Exception) {
+            }
+        }
+        usbReceiver = null
         super.invalidate()
     }
 
@@ -71,6 +117,19 @@ class AudioOutputModule(context: ReactApplicationContext) : ReactContextBaseJava
     }
 
     private fun key(device: AudioDeviceInfo) = "${device.type}:${device.productName}"
+
+    // a USB device driven directly: known again by its ids and name (its device name changes from plug to plug)
+    private fun directKey(device: UsbDevice) = "${device.vendorId}:${device.productId}:${device.productName}"
+
+    private fun directLabel(name: String) = "$name (direct)"
+
+    private fun reopenDirect(devices: List<UsbDevice>) {
+        val wanted = prefs.getString(DIRECT, null) ?: return
+        val device = devices.firstOrNull { directKey(it) == wanted } ?: return
+        UiThreadUtil.runOnUiThread {
+            CuteAudio.select(reactApplicationContext, device) { ok -> Log.i("AudioOutput", "direct ${device.productName} again: $ok") }
+        }
+    }
 
     private fun outputs() = audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
         .filter { it.type in MEDIA }
@@ -88,11 +147,13 @@ class AudioOutputModule(context: ReactApplicationContext) : ReactContextBaseJava
         }
     }
 
-    // The outputs to choose from, and which plays now: [{id, name, kind, current}]
+    // The outputs to choose from, and which plays now: [{id, name, kind, current}]; the USB audio devices also as
+    // driven directly (kind "direct", a negative id: minus the USB device id)
     @ReactMethod
     fun list(promise: Promise) {
         try {
-            val now = playing()?.id
+            val direct = CuteAudio.direct
+            val now = if (direct == null) playing()?.id else null
             val result = Arguments.createArray()
             for (device in outputs()) {
                 val item = Arguments.createMap()
@@ -102,15 +163,58 @@ class AudioOutputModule(context: ReactApplicationContext) : ReactContextBaseJava
                 item.putBoolean("current", device.id == now)
                 result.pushMap(item)
             }
+            for (device in CuteAudio.devices(reactApplicationContext)) {
+                val item = Arguments.createMap()
+                item.putInt("id", -device.deviceId)
+                item.putString("name", directLabel(device.productName?.takeIf { it.isNotBlank() } ?: "USB audio"))
+                item.putString("kind", "direct")
+                item.putBoolean("current", direct?.device?.deviceName == device.deviceName)
+                result.pushMap(item)
+            }
             promise.resolve(result)
         } catch (e: Exception) {
             promise.reject("output", e)
         }
     }
 
-    // One of list()'s outputs for our player (remembered), or 0: Android's choice again
+    // Every USB device the phone sees, for the log: "name vid:pid classes" (the direct outputs are those with audio)
+    @ReactMethod
+    fun usbDevices(promise: Promise) {
+        try {
+            val manager = reactApplicationContext.getSystemService(UsbManager::class.java)
+            val result = Arguments.createArray()
+            manager?.deviceList?.values?.forEach { d ->
+                val classes = (0 until d.interfaceCount).map { d.getInterface(it) }
+                    .joinToString("/") { "${it.interfaceClass}.${it.interfaceSubclass}" }
+                result.pushString("${d.productName} ${"%04x:%04x".format(d.vendorId, d.productId)} [$classes]")
+            }
+            promise.resolve(result)
+        } catch (e: Exception) {
+            promise.resolve(null)
+        }
+    }
+
+    // One of list()'s outputs for our player (remembered), or 0: Android's choice again; a negative id: a USB device
+    // driven directly (asking for the permission first, the first time)
     @ReactMethod
     fun select(id: Int, promise: Promise) {
+        if (id < 0) {
+            val usb = CuteAudio.devices(reactApplicationContext).firstOrNull { it.deviceId == -id }
+            if (usb == null) {
+                promise.resolve(false)
+                return
+            }
+            UiThreadUtil.runOnUiThread {
+                CuteAudio.select(reactApplicationContext, usb) { ok ->
+                    if (ok) prefs.edit().putString(DIRECT, directKey(usb)).apply()
+                    promise.resolve(ok)
+                }
+            }
+            return
+        }
+        // an output of Android's: the direct one let go
+        CuteAudio.release()
+        prefs.edit().remove(DIRECT).apply()
         val device = if (id == 0) null else outputs().firstOrNull { it.id == id }
         if (id != 0 && device == null) {
             promise.resolve(false)
@@ -152,10 +256,27 @@ class AudioOutputModule(context: ReactApplicationContext) : ReactContextBaseJava
         }
     }
 
+    // Where Android really sends our music now: the player's AudioTrack's routed device (MusicService), by name;
+    // null when not playing or not known. Shown beside the chosen output: a firmware that ignores the choice (a FiiO
+    // player on Android 10) shows here
+    @ReactMethod
+    fun routed(promise: Promise) {
+        try {
+            val direct = CuteAudio.routedDirect()
+            promise.resolve(direct?.let { directLabel(it) } ?: CuteAudio.routedAndroid()?.let { label(it) })
+        } catch (e: Exception) {
+            promise.resolve(null)
+        }
+    }
+
     // The output media plays on now, by name ("Phone speaker", "Headphones", a Bluetooth device's own name)
     @ReactMethod
     fun current(promise: Promise) {
         try {
+            CuteAudio.direct?.let {
+                promise.resolve(directLabel(it.name))
+                return
+            }
             promise.resolve(playing()?.let { label(it) } ?: "Phone speaker")
         } catch (e: Exception) {
             promise.resolve(null)
@@ -217,6 +338,7 @@ class AudioOutputModule(context: ReactApplicationContext) : ReactContextBaseJava
 
     companion object {
         private const val PREFERRED = "preferred"
+        private const val DIRECT = "direct"
 
         // what can play music (not the earpiece, SCO, telephony, buses)
         private val MEDIA = setOf(

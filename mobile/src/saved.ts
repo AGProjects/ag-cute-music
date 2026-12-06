@@ -17,7 +17,7 @@ import {
 } from '@dr.pogodin/react-native-fs';
 
 import { ui } from './log';
-import { fileUrl } from './protocol';
+import { fileUrl, withClient } from './protocol';
 import type { Library, Track } from './protocol';
 
 const ROOT = `${DocumentDirectoryPath}/saved`;
@@ -193,7 +193,7 @@ async function get(url: string, path: string): Promise<boolean> {
 }
 
 const query = (library: Library, endpoint: string, rel: string) =>
-  `${library.address}/${endpoint}?path=${encodeURIComponent(rel)}`;
+  withClient(`${library.address}/${endpoint}?path=${encodeURIComponent(rel)}`);
 
 async function run() {
   if (running) {

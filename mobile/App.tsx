@@ -33,6 +33,7 @@ import { LOCAL, loadLocal, localAvailable, sourceOf } from './src/local';
 import { SAVED, loadSaved, savedLibraries, savedLibrary } from './src/saved';
 import { HistoryView } from './src/HistoryView';
 import { ActionSheetHost } from './src/ActionSheet';
+import { AboutHost, MenuButton, useThemeMenu } from './src/AppMenu';
 import {
   QueuedTrack,
   registerLibrary,
@@ -204,6 +205,7 @@ function Main() {
     setTheme(value);
     settings.set('view/theme', value);
   };
+  useThemeMenu(theme, chooseTheme);
 
   const libraries = (
     <Libraries
@@ -212,8 +214,6 @@ function Main() {
       currentId={library?.id}
       connecting={connecting}
       error={error}
-      theme={theme}
-      onTheme={chooseTheme}
       onChoose={saved => connect(saved)}
       onClose={library ? () => setPicking(false) : undefined}
     />
@@ -272,6 +272,8 @@ function Main() {
             </Text>
           </Pressable>
         ))}
+        <View style={styles.flex} />
+        <MenuButton color={palette.text} />
       </View>
       {tab === 'queue' ? (
         <QueueView />
@@ -351,6 +353,7 @@ function Main() {
         </SafeAreaProvider>
       </Modal>
       <ActionSheetHost />
+      <AboutHost />
     </ThemeContext.Provider>
   );
 }
@@ -391,4 +394,5 @@ const styles = StyleSheet.create({
     borderBottomColor: 'transparent',
   },
   center: { flex: 1, alignItems: 'center', justifyContent: 'center' },
+  flex: { flex: 1 },
 });

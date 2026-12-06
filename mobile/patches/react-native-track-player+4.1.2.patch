@@ -406,7 +406,7 @@ index afa6b0f..5c1e2d7 100644
              ?.getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter::class.java)
              ?.emit(event, payload)
      }
-@@ -796,8 +802,31 @@
+@@ -796,8 +802,69 @@
          // This is empty so ReactNative doesn't kill this service
      }
  
@@ -432,13 +432,51 @@ index afa6b0f..5c1e2d7 100644
 +        }
 +    }
 +
++    // (AG CuteMusic) where the player's AudioTrack really plays (AudioTrack.getRoutedDevice), found inside ExoPlayer
++    // by the fields' types (its renderers, the audio renderer's sink, the sink's track): Android tells other apps
++    // nothing of it any more, and a firmware may ignore the preferred device (a FiiO player on Android 10)
++    private fun routedDevice(): AudioDeviceInfo? {
++        if (!::player.isInitialized) return null
++        return try {
++            val exoPlayer = BaseAudioPlayer::class.java.getDeclaredMethod("getExoPlayer")
++                .apply { isAccessible = true }
++                .invoke(player) ?: return null
++            val renderers = fieldsOf(exoPlayer)
++                .firstOrNull { it.type.isArray && com.google.android.exoplayer2.Renderer::class.java.isAssignableFrom(it.type.componentType!!) }
++                ?.get(exoPlayer) as? Array<*> ?: return null
++            for (renderer in renderers.filterNotNull()) {
++                val sink = fieldsOf(renderer)
++                    .firstOrNull { com.google.android.exoplayer2.audio.AudioSink::class.java.isAssignableFrom(it.type) }
++                    ?.get(renderer) ?: continue
++                val track = fieldsOf(sink)
++                    .firstOrNull { android.media.AudioTrack::class.java.isAssignableFrom(it.type) }
++                    ?.get(sink) as? android.media.AudioTrack ?: continue
++                return track.routedDevice
++            }
++            null
++        } catch (e: Exception) {
++            Timber.w(e, "routed output")
++            null
++        }
++    }
++
++    private fun fieldsOf(instance: Any): List<java.lang.reflect.Field> {
++        val fields = mutableListOf<java.lang.reflect.Field>()
++        var type: Class<*>? = instance.javaClass
++        while (type != null && type != Any::class.java) {
++            type.declaredFields.forEach { it.isAccessible = true; fields += it }
++            type = type.superclass
++        }
++        return fields
++    }
++
      @MainThread
      override fun onDestroy() {
 +        if (current === this) current = null
          super.onDestroy()
          if (::player.isInitialized) {
              player.destroy()
-@@ -812,6 +841,16 @@
+@@ -812,6 +879,20 @@
      }
  
      companion object {
@@ -452,6 +490,24 @@ index afa6b0f..5c1e2d7 100644
 +            }
 +        private var current: MusicService? = null
 +
++        // (AG CuteMusic) the device the music really goes to now, null when not playing or not known
++        @JvmStatic
++        fun routedOutput(): AudioDeviceInfo? = current?.routedDevice()
++
          const val EMPTY_NOTIFICATION_ID = 1
          const val STATE_KEY = "state"
          const val ERROR_KEY  = "error"
+diff --git a/node_modules/react-native-track-player/android/build.gradle b/node_modules/react-native-track-player/android/build.gradle
+index 1111111..2222222 100644
+--- a/node_modules/react-native-track-player/android/build.gradle
++++ b/node_modules/react-native-track-player/android/build.gradle
+@@ -50,7 +50,8 @@
+ }
+ 
+ dependencies {
+-    implementation 'com.github.doublesymmetry:kotlinaudio:v2.1.0'
++    // (AG CuteMusic) KotlinAudio 2.1.0 vendored in android/kotlinaudio: ExoPlayer made with our audio output
++    implementation project(':kotlinaudio')
+     // used when building against local maven
+ //    implementation "com.github.doublesymmetry:kotlin-audio:2.1.0"
+ 

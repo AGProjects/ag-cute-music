@@ -15,6 +15,8 @@
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <!-- updating itself from the download server (Updater.kt): Android asks the user to allow it the first time -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- USB direct (usbaudio): a USB audio device driven by the app; phones without USB host still install it -->
+    <uses-feature android:name="android.hardware.usb.host" android:required="false" />
 
     <application
       android:name=".MainApplication"

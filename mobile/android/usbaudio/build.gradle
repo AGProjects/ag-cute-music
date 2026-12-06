@@ -1,0 +1,36 @@
+// AG CuteMusic's USB audio driver: a USB audio device (a DAC, an S/PDIF adapter) driven by the app itself, through
+// Linux's usbfs on the file descriptor Android's UsbManager gives (no root, no libusb), bypassing Android's audio
+// (and whatever a firmware does with it): bit-perfect, at each song's own sample rate. Used by ExoPlayer through its
+// audio sink (kotlinaudio's ExoPlayer is built with CuteRenderersFactory) and by the app's Output menu (CuteAudio).
+
+apply plugin: 'com.android.library'
+apply plugin: 'org.jetbrains.kotlin.android'
+
+android {
+    namespace 'com.agprojects.usbaudio'
+    compileSdk rootProject.ext.compileSdkVersion
+    ndkVersion rootProject.ext.ndkVersion
+
+    defaultConfig {
+        minSdkVersion rootProject.ext.minSdkVersion
+        targetSdkVersion rootProject.ext.targetSdkVersion
+        externalNativeBuild {
+            cmake {
+                cFlags '-O2', '-Wall'
+            }
+        }
+    }
+    externalNativeBuild {
+        cmake {
+            path 'src/main/cpp/CMakeLists.txt'
+        }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+dependencies {
+    api 'com.google.android.exoplayer:exoplayer-core:2.19.0'
+}

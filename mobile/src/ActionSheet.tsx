@@ -157,7 +157,7 @@ const styles = StyleSheet.create({
     marginHorizontal: 16,
   },
   message: {
-    fontSize: 13,
+    fontSize: 11,
     textAlign: 'center',
     marginHorizontal: 16,
     marginTop: 2,

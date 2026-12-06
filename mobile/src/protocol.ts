@@ -6,15 +6,54 @@
 //   GET /cover?path=<rel>     its cover as the player shows it (newer ones)
 //   GET /lyrics?path=<rel>    its lyrics as the player reads them (newer ones)
 //   GET /fileinfo?path=<rel>  {codec, rate, bits, channels, bitrate, size} (newer ones)
+// Who this phone is to them (cutemusic/access.py): ?client=<id> on every URL (the players and <Image> fetch without
+// our headers), and on fetch() the headers X-AGCuteMusic-Client-Id, -Client (its name), -Device (what it is). A
+// library that refuses it answers 403 {error: 'access', message}: shown as the error.
 
 import { NativeModules, Platform } from 'react-native';
 
 import { isLocal, localLyrics, localUrl } from './local';
+import { settings } from './settings';
 import { savedCover, savedEntry, savedLyrics, savedUrl } from './saved';
 
 export const SERVICE_TYPE = 'agcutemusic'; // _agcutemusic._tcp
 export const PORT = 47100;
 const TIMEOUT = 20000;
+
+// This phone's id (made once, kept), its name and what it is
+let clientId = '';
+const ready: Promise<void> = (async () => {
+  let id = await settings.get<string>('client/id', '');
+  if (!id) {
+    id = Array.from({ length: 16 }, () =>
+      Math.floor(Math.random() * 16).toString(16),
+    ).join('');
+    settings.set('client/id', id);
+  }
+  clientId = id;
+})();
+
+const constants: any = Platform.constants || {};
+export const deviceName = (): string =>
+  Platform.OS === 'android'
+    ? `${constants.Model || 'Android phone'}`
+    : constants.interfaceIdiom === 'pad'
+    ? 'iPad'
+    : 'iPhone';
+export const deviceDescription = (): string =>
+  Platform.OS === 'android'
+    ? `AG CuteMusic mobile, ${[constants.Manufacturer, constants.Model]
+        .filter(Boolean)
+        .join(' ')}, Android ${constants.Release || Platform.Version}`
+    : `AG CuteMusic mobile, ${deviceName()}, iOS ${
+        constants.osVersion || Platform.Version
+      }`;
+
+// A library's URL with this phone's id
+export const withClient = (url: string): string =>
+  clientId && !/[?&]client=/.test(url)
+    ? `${url}${url.includes('?') ? '&' : '?'}client=${clientId}`
+    : url;
 
 export type Track = {
   rel: string; // its path in the library: the key
@@ -111,11 +150,26 @@ export function normalizeAddress(text: string): string {
 }
 
 async function request(url: string, timeout = TIMEOUT): Promise<Response> {
+  await ready;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeout);
   try {
-    const response = await fetch(url, { signal: controller.signal });
+    const response = await fetch(withClient(url), {
+      signal: controller.signal,
+      headers: {
+        'X-AGCuteMusic-Client-Id': clientId,
+        'X-AGCuteMusic-Client': encodeURIComponent(deviceName()),
+        'X-AGCuteMusic-Device': encodeURIComponent(deviceDescription()),
+      },
+    });
     if (!response.ok) {
+      if (response.status === 403) {
+        // refused (cutemusic/access.py): its reason (approve it there)
+        const refused = await response.json().catch(() => null);
+        if (refused?.message) {
+          throw new Error(refused.message);
+        }
+      }
       throw new Error(`${response.status} ${url}`);
     }
     return response;
@@ -125,8 +179,10 @@ async function request(url: string, timeout = TIMEOUT): Promise<Response> {
 }
 
 const query = (address: string, endpoint: string, rel?: string) =>
-  `${address}/${endpoint}` +
-  (rel !== undefined ? `?path=${encodeURIComponent(rel)}` : '');
+  withClient(
+    `${address}/${endpoint}` +
+      (rel !== undefined ? `?path=${encodeURIComponent(rel)}` : ''),
+  );
 
 export async function info(address: string, timeout = 5000) {
   const response = await request(`${address}/info`, timeout);
@@ -184,10 +240,12 @@ export function fileUrl(library: Library, rel: string): string {
     return saved || '';
   }
   if (library.endpoints.includes('file/')) {
-    return `${library.address}/file/${rel
-      .split('/')
-      .map(encodeURIComponent)
-      .join('/')}`;
+    return withClient(
+      `${library.address}/file/${rel
+        .split('/')
+        .map(encodeURIComponent)
+        .join('/')}`,
+    );
   }
   return query(library.address, 'file', rel);
 }

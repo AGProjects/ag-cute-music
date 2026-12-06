@@ -16,6 +16,7 @@ export type IconName =
   | 'lan'
   | 'settings'
   | 'more'
+  | 'kebab'
   | 'queue'
   | 'chevron'
   | 'disc'
@@ -112,6 +113,13 @@ export function Icon({
         <Circle cx="5" cy="12" r="1.6" fill={color} />
         <Circle cx="12" cy="12" r="1.6" fill={color} />
         <Circle cx="19" cy="12" r="1.6" fill={color} />
+      </>
+    ),
+    kebab: (
+      <>
+        <Circle cx="12" cy="5" r="1.8" fill={color} />
+        <Circle cx="12" cy="12" r="1.8" fill={color} />
+        <Circle cx="12" cy="19" r="1.8" fill={color} />
       </>
     ),
     queue: <Path d="M4 6h16M4 12h10M4 18h10M17 14v6l4-3z" {...stroke} />,

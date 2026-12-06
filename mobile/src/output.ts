@@ -2,6 +2,9 @@
 // route picker (modules/ag-audio-output). Android (AudioOutput.kt): our own menu of the outputs Android has (USB
 // DACs and S/PDIF adapters included, which its switcher leaves out), the one chosen used by our player only and
 // remembered; a USB/HDMI output plugged in offered at once; the system's switcher still there for cast devices.
+// When Android's audio will not reach a USB device (a FiiO player's firmware), the last resort: "USB direct", the
+// device driven by the app itself (android/usbaudio: bit-perfect, at each song's rate, no volume), never chosen by
+// itself; once chosen, used again whenever it is plugged in, until another output is chosen.
 
 import { useEffect, useState } from 'react';
 import {
@@ -12,6 +15,7 @@ import {
 } from 'react-native';
 
 import { showActions } from './ActionSheet';
+import { logOutput } from './service';
 import { ui } from './log';
 
 type Output = { id: number; name: string; kind: string; current: boolean };
@@ -21,6 +25,8 @@ const native = NativeModules.AudioOutput as
       showPicker(): void;
       current(): Promise<string | null>;
       list?(): Promise<Output[]>;
+      routed?(): Promise<string | null>;
+      usbDevices?(): Promise<string[] | null>;
       select?(id: number): Promise<boolean>;
     }
   | undefined;
@@ -30,26 +36,93 @@ const changed = () => listeners.forEach(read => read());
 
 function choose(output: Output | null) {
   ui('output', output ? output.name : 'automatic');
-  native?.select?.(output ? output.id : 0).then(changed, () => {});
+  native?.select?.(output ? output.id : 0).then(
+    () => {
+      changed();
+      setTimeout(logOutput, 1000); // where it really went
+    },
+    () => {},
+  );
 }
 
 // Android: the outputs as a menu, the one playing now marked
 async function showOutputMenu() {
   let outputs: Output[] = [];
+  let routed: string | null = null;
   try {
     outputs = (await native!.list!()) || [];
+    routed = (await native!.routed?.()) ?? null;
   } catch {}
-  showActions('Output', [
-    ...outputs.map(o => ({
+  const chosen = outputs.find(o => o.current)?.name;
+  const usb = (await native!.usbDevices?.().catch(() => null)) ?? null;
+  ui('output menu', { chosen, routed, usb });
+  const android = outputs.filter(o => o.kind !== 'direct');
+  const direct = outputs.filter(o => o.kind === 'direct');
+  showActions(
+    'Output',
+    [
+      ...android.map(o => ({
+        text: `${o.current ? '✓ ' : ''}${o.name}`,
+        onPress: () => choose(o),
+      })),
+      { text: 'Automatic (Android chooses)', onPress: () => choose(null) },
+      { text: 'More outputs…', onPress: () => native?.showPicker() },
+      // USB direct: the one device plugged in chosen at once; several: a menu of them; none: told so
+      ...(direct.length === 1
+        ? [
+            {
+              text: `${direct[0].current ? '✓ ' : ''}${direct[0].name}`,
+              onPress: () => choose(direct[0]),
+            },
+          ]
+        : native?.usbDevices
+        ? [
+            {
+              text: `${direct.some(o => o.current) ? '✓ ' : ''}USB direct…`,
+              onPress: () => showDirectMenu(direct),
+            },
+          ]
+        : []),
+    ],
+    // what Android really does with the music, when it is not what was chosen
+    routed && chosen && routed !== chosen
+      ? `Android using ${routed}, not ${chosen}`
+      : routed
+      ? `Android using ${routed}`
+      : 'Android using: not known (nothing playing?)',
+  );
+}
+
+// The last resort: a USB audio device driven by the app itself, bypassing Android's audio
+function showDirectMenu(direct: Output[]) {
+  ui('output direct menu', direct.length);
+  if (!direct.length) {
+    showActions(
+      'USB direct',
+      [{ text: 'OK', onPress: () => {} }],
+      'No USB audio device is connected',
+    );
+    return;
+  }
+  showActions(
+    'USB direct',
+    direct.map(o => ({
       text: `${o.current ? '✓ ' : ''}${o.name}`,
       onPress: () => choose(o),
     })),
-    { text: 'Automatic (Android chooses)', onPress: () => choose(null) },
-    { text: 'More outputs…', onPress: () => native?.showPicker() },
-  ]);
+    "Bypasses Android's audio when it does not reach the device: bit-perfect, at each song's own rate, volume on the amplifier",
+  );
 }
 
 if (Platform.OS === 'android' && native?.list) {
+  // the direct output opened, closed (unplugged, another output chosen), failed or not allowed
+  DeviceEventEmitter.addListener(
+    'AudioOutputDirect',
+    (e: { event: string; name: string }) => {
+      console.log(`[player] usb direct ${e.event}: ${e.name}`);
+      changed();
+    },
+  );
   DeviceEventEmitter.addListener(
     'AudioOutputAdded',
     (o: { id: number; name: string }) => {

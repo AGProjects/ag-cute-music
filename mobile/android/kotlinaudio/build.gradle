@@ -1,0 +1,31 @@
+// KotlinAudio 2.1.0 (github.com/doublesymmetry/KotlinAudio, tag v2.1.0, commit bf71120), vendored: react-native-track-
+// player's player, built here instead of from jitpack (its patch points it at this module) so that ExoPlayer is
+// made with AG CuteMusic's audio output (usbaudio: Android's audio or a USB device driven directly). Changes from
+// upstream are marked "(AG CuteMusic)". License: Apache 2.0 (LICENSE).
+
+apply plugin: 'com.android.library'
+apply plugin: 'org.jetbrains.kotlin.android'
+
+android {
+    namespace 'com.doublesymmetry.kotlinaudio'
+    compileSdk rootProject.ext.compileSdkVersion
+
+    defaultConfig {
+        minSdkVersion rootProject.ext.minSdkVersion
+        targetSdkVersion rootProject.ext.targetSdkVersion
+        consumerProguardFiles 'proguard-rules.pro'
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+dependencies {
+    implementation 'io.coil-kt:coil:2.2.0'
+    implementation 'androidx.media:media:1.6.0'
+    api 'com.google.android.exoplayer:exoplayer:2.19.0'
+    api 'com.google.android.exoplayer:extension-mediasession:2.19.0'
+    api 'com.jakewharton.timber:timber:5.0.1'
+    api project(':usbaudio')
+}

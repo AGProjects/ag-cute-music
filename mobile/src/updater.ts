@@ -4,7 +4,7 @@
 // Install / Skip this version / Later; Install: the APK downloaded and checked against the feed's sha256, then
 // handed to Android's installer (Updater.kt), which asks to confirm. Not in development builds, not on iOS.
 //
-// The feed: {"version": "1.4.0", "build": 10400, "url": "https://download.ag-projects.com/Cute/AG-CuteMusic-1.4.0.apk",
+// The feed: {"version": "1.4.0", "build": 10400, "url": "https://download.ag-projects.com/Cute/AG-CuteMusic.apk?v=10400",
 //            "sha256": "...", "size": 72652913, "notes": "..."}
 
 import {
@@ -156,6 +156,10 @@ async function install(feed: Feed) {
     busy = false;
   }
 }
+
+// Whether this build can update itself: the menu's Check for updates (Android, not a development build)
+export const updatesAvailable = () =>
+  Platform.OS === 'android' && !!native && !__DEV__;
 
 // Started once, by the app: the checks, at start and daily
 export function startUpdater(): () => void {

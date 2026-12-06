@@ -1,4 +1,4 @@
-// The desktop's palettes (cutemusic/theme.py, visuals.py): dark the default, light and Follow system as settings.
+// The desktop's palettes (cutemusic/theme.py, visuals.py): dark the default, light and System as settings (the app's menu).
 
 import { createContext, useContext } from 'react';
 

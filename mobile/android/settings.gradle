@@ -3,4 +3,6 @@ plugins { id("com.facebook.react.settings") }
 extensions.configure(com.facebook.react.ReactSettingsExtension){ ex -> ex.autolinkLibrariesFromCommand() }
 rootProject.name = 'AGCuteMusic'
 include ':app'
+// (AG CuteMusic) the player library, vendored (react-native-track-player's patch uses it), and the USB audio driver
+include ':kotlinaudio', ':usbaudio'
 includeBuild('../node_modules/@react-native/gradle-plugin')

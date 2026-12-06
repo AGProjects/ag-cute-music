@@ -1,5 +1,6 @@
 // Where the music comes from: this phone (a folder of its music, Music/ at first: the default), or a library on
-// the LAN, found (Bonjour) or typed (host or host:port) as the desktop's "Connect to a library..."; and the theme.
+// the LAN, found (Bonjour) or typed (host or host:port) as the desktop's "Connect to a library...". (The theme: in the
+// app's menu, AppMenu.tsx.)
 
 import React, { useEffect, useState } from 'react';
 import {
@@ -25,8 +26,8 @@ import {
 } from './local';
 import { normalizeAddress } from './protocol';
 import { Saved, settings } from './settings';
-import { ThemeName, usePalette } from './theme';
-import { IconButton, Segmented } from './ui';
+import { usePalette } from './theme';
+import { IconButton } from './ui';
 import { ui } from './log';
 import {
   SAVED,
@@ -36,20 +37,12 @@ import {
   useSaved,
 } from './saved';
 
-const THEMES: [ThemeName, string][] = [
-  ['system', 'Follow system'],
-  ['light', 'Light'],
-  ['dark', 'Dark'],
-];
-
 export function Libraries({
   found,
   discoveryError,
   currentId,
   connecting,
   error,
-  theme,
-  onTheme,
   onChoose,
   onClose,
 }: {
@@ -58,8 +51,6 @@ export function Libraries({
   currentId?: string;
   connecting?: string;
   error?: string | null;
-  theme: ThemeName;
-  onTheme: (theme: ThemeName) => void;
   onChoose: (library: Saved) => void;
   onClose?: () => void;
 }) {
@@ -313,13 +304,6 @@ export function Libraries({
               ]),
           ),
         )}
-        <Text style={[styles.section, { color: p.dim }]}>THEME</Text>
-        <Segmented
-          items={THEMES}
-          value={theme}
-          onChange={onTheme}
-          style={{ marginHorizontal: 12 }}
-        />
       </ScrollView>
     </View>
   );

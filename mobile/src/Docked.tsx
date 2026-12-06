@@ -3,9 +3,17 @@
 // find a song; its right one: where the music comes from.
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { PanResponder, Pressable, StyleSheet, View } from 'react-native';
+import {
+  Image,
+  PanResponder,
+  Pressable,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
 import { useActiveTrack } from 'react-native-track-player';
 
+import { MenuButton } from './AppMenu';
 import { Cover } from './Cover';
 import { Icon } from './icons';
 import { useLiveLevels } from './levels';
@@ -206,6 +214,12 @@ export function Docked({
 
   return (
     <View style={[styles.column, { backgroundColor: p.visual }]}>
+      {/* the top bar: the app's name, its menu (About, Check for updates) */}
+      <View style={styles.bar}>
+        <Image source={require('./assets/icon.png')} style={styles.logo} />
+        <Text style={[styles.title, { color: p.visualDim }]}>AG CuteMusic</Text>
+        <MenuButton color={p.visualDim} />
+      </View>
       <View
         style={styles.flex}
         onLayout={e => setStack(e.nativeEvent.layout)}
@@ -256,6 +270,15 @@ export function Docked({
 
 const styles = StyleSheet.create({
   column: { flex: 1 },
+  bar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingLeft: 12,
+    paddingRight: 4,
+    height: 38,
+  },
+  logo: { width: 22, height: 22, marginRight: 8 },
+  title: { flex: 1, fontSize: 14, fontWeight: '600', letterSpacing: 0.5 },
   flex: { flex: 1 },
   centre: { alignItems: 'center', justifyContent: 'center' },
   styleButton: {

@@ -10,6 +10,7 @@ import TrackPlayer, {
 import { isLocal, localLevels } from './local';
 import { savedEntry, savedLevels } from './saved';
 import { QueuedTrack, libraryOf } from './player';
+import { withClient } from './protocol';
 
 export type Levels = {
   interval: number; // ms a frame
@@ -71,7 +72,11 @@ export function fetchLevels(track: QueuedTrack): Promise<Levels | null> {
       : savedEntry(savedFrom, track.rel) || library.kind === 'saved'
       ? savedLevels(savedFrom, track.rel).then(toLevels)
       : library && library.endpoints.includes('levels')
-      ? fetch(`${library.address}/levels?path=${encodeURIComponent(track.rel)}`)
+      ? fetch(
+          withClient(
+            `${library.address}/levels?path=${encodeURIComponent(track.rel)}`,
+          ),
+        )
           .then(r => (r.ok ? r.json() : null))
           .then(toLevels)
           .catch(() => null)
