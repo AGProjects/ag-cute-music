@@ -1,6 +1,8 @@
 // A library shared on the LAN by AG CuteMusic (cutemusic/sharing.py), over HTTP:
 //   GET /info                 {name, id, app, version, tracks, endpoints?, public?}
 //   GET /library              {name, id, public?, tracks: [{tags..., path: relative to its music folder}]}
+//   GET /library?libraries=a,b  only those of its libraries (a server sharing several: /info libraries; their tracks'
+//                             paths then <library>/<path>)
 //                             public: its addresses away from home (App.tsx tries them when it is not on the LAN)
 //   GET /file?path=<rel>      a file (ranges served); /file/<rel> on newer ones (AVPlayer goes by the extension)
 //   GET /extras?path=<rel>    the .lrc/.txt of the same name and the images of its folder
@@ -91,6 +93,7 @@ export type Library = {
   public?: string[]; // its addresses away from home
   lan?: string; // reached through a public address: its address on the LAN
   lanUrls?: string[]; // its addresses on the LAN, as it tells them (once this phone is allowed)
+  parts?: Part[]; // the libraries the server shares (several: chosen in Libraries; settings parts)
   savedFrom?: string; // a saved library: the id of the LAN library its songs come from
 };
 
@@ -209,8 +212,23 @@ export async function info(address: string, timeout = 5000) {
     public?: string[];
     lan?: string[];
     access?: Access;
+    libraries?: Part[];
   };
 }
+
+// One of the libraries a server shares (server.ini: several, the phone choosing all or some)
+export type Part = { name: string; tracks: number };
+
+// What a server tells this phone about itself now: its access, its libraries (undefined: no answer)
+export const aboutOf = (
+  address: string,
+): Promise<{ access?: Access; libraries: Part[] } | undefined> =>
+  info(address, 4000)
+    .then(about => ({
+      access: about.access,
+      libraries: Array.isArray(about.libraries) ? about.libraries : [],
+    }))
+    .catch(() => undefined);
 
 // This phone's access to a library, as it tells it (cutemusic/sharing.py /info): approved, allowed (approval off),
 // pending (waiting for ag-cute-music --approve number there), denied, revoked; undefined: an older one, or no answer
@@ -253,9 +271,19 @@ function toTrack(entry: any): Track | null {
   };
 }
 
-export async function fetchLibrary(address: string): Promise<Library> {
+// A server's library: all it shares, or those of its libraries chosen (parts: their names)
+export async function fetchLibrary(
+  address: string,
+  parts?: string[],
+): Promise<Library> {
   const about = await info(address).catch(() => null);
-  const response = await request(`${address}/library`, 60000);
+  const response = await request(
+    `${address}/library` +
+      (parts?.length
+        ? `?libraries=${parts.map(encodeURIComponent).join(',')}`
+        : ''),
+    60000,
+  );
   const data = await response.json();
   const tracks = (data.tracks || []).map(toTrack).filter(Boolean) as Track[];
   return {
@@ -265,6 +293,7 @@ export async function fetchLibrary(address: string): Promise<Library> {
     endpoints: about?.endpoints || [],
     public: publicUrls(data.public || about?.public),
     lanUrls: publicUrls(data.lan || about?.lan),
+    parts: Array.isArray(data.libraries) ? data.libraries : about?.libraries,
     tracks,
   };
 }

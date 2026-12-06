@@ -12,18 +12,27 @@ export function Segmented<T extends string>({
   value,
   onChange,
   dark,
+  compact,
   style,
 }: {
   items: [T, string][];
   value: T;
   onChange: (value: T) => void;
   dark?: boolean; // on the visualization pane
+  compact?: boolean; // small, its segments as wide as their labels (a setting inside a row)
   style?: ViewStyle;
 }) {
   const p = usePalette();
   const border = dark ? p.visualDim : p.line;
   return (
-    <View style={[styles.segmented, { borderColor: border }, style]}>
+    <View
+      style={[
+        styles.segmented,
+        compact && styles.compact,
+        { borderColor: border },
+        style,
+      ]}
+    >
       {items.map(([key, label], index) => {
         const on = key === value;
         return (
@@ -33,8 +42,10 @@ export function Segmented<T extends string>({
               ui('select', label);
               onChange(key);
             }}
+            hitSlop={compact ? 6 : undefined}
             style={[
               styles.segment,
+              compact && styles.compactSegment,
               index > 0 && {
                 borderLeftWidth: StyleSheet.hairlineWidth,
                 borderLeftColor: border,
@@ -61,7 +72,7 @@ export function Segmented<T extends string>({
                   ? p.visualDim
                   : p.text,
                 fontWeight: on && dark ? '700' : '500',
-                fontSize: 13,
+                fontSize: compact ? 12 : 13,
               }}
             >
               {label}
@@ -163,6 +174,8 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
+  compact: { alignSelf: 'flex-start', borderRadius: 6 },
+  compactSegment: { flex: 0, paddingVertical: 3, paddingHorizontal: 10 },
   iconButton: { padding: 6, alignItems: 'center', justifyContent: 'center' },
   dots: { flexDirection: 'row', alignItems: 'center', marginLeft: 4 },
 });

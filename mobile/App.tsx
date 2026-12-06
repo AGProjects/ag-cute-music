@@ -42,6 +42,7 @@ import {
 import {
   QueuedTrack,
   registerLibrary,
+  reroute,
   restoreQueue,
   setupPlayer,
   useKeepPlayback,
@@ -53,6 +54,7 @@ import { Saved, settings } from './src/settings';
 import { DARK, LIGHT, ThemeContext, ThemeName } from './src/theme';
 import { Icon } from './src/icons';
 import { ui } from './src/log';
+import { lanFresh, useLan } from './src/network';
 import { startUpdater } from './src/updater';
 
 type Tab = 'library' | 'queue' | 'history';
@@ -62,24 +64,43 @@ const TABS: [Tab, string][] = [
   ['history', 'History'],
 ];
 
-// A LAN library: at its address, else (away from home) through its public ones (the saved ones, else those it
-// told before, once approved: settings' known); refused (access) or reached: no other tried.
-// Roaming on for it (Libraries: Enable roaming): only through the public ones, even on the LAN (the tunnel tried
-// from home). Through a public one: its address on the LAN kept as lan.
+// A LAN library, as its roaming mode says (Libraries; settings: roaming): off, at its LAN address only; auto (the
+// default), there, else (away from home) through its public ones (the saved ones, else those it told before, once
+// approved: settings' known); always, through its public ones only, even on the LAN (the tunnel tried from home).
+// Refused (access) or reached: no other tried. Through a public one: its address on the LAN kept as lan.
 async function reach(saved: Saved): Promise<Library> {
   const known = saved.id ? (await settings.known())[saved.id] : undefined;
-  const roaming = !!saved.id && !!(await settings.roaming())[saved.id];
+  const mode = (saved.id && (await settings.roaming())[saved.id]) || 'auto';
+  // of a server sharing several libraries, those chosen (Libraries); none: all
+  const chosen = saved.id ? (await settings.parts())[saved.id] : undefined;
   const publics = saved.public?.length ? saved.public : known?.public || [];
   const others = publics.filter(url => url !== saved.address);
-  if (roaming && !others.length) {
+  if (mode === 'always' && !others.length) {
     throw new Error(
-      'roaming: no public address known yet (connect once with roaming off)',
+      'roaming always: no public address known yet (connect once on the LAN, approved)',
     );
   }
   let first: any = null;
-  for (const address of roaming ? others : [saved.address, ...others]) {
+  // off any LAN (mobile data alone): its LAN address not even tried
+  const lan = await lanFresh();
+  const isPublic = publics.includes(saved.address);
+  if (!lan && mode === 'off' && !isPublic) {
+    throw new Error('roaming off: not on a LAN (no Wi-Fi)');
+  }
+  if (!lan && !isPublic && !others.length) {
+    throw new Error(
+      'not on a LAN (no Wi-Fi), and no public address known (connect once at home, approved)',
+    );
+  }
+  const tried =
+    mode === 'always' || (!lan && !isPublic)
+      ? others
+      : mode === 'off' && !isPublic
+      ? [saved.address]
+      : [saved.address, ...others];
+  for (const address of tried) {
     try {
-      const loaded = await fetchLibrary(address);
+      const loaded = await fetchLibrary(address, chosen);
       if (address !== saved.address) {
         ui('library away', `${saved.name} through ${address}`);
         // its LAN address: as kept, else the one asked for when it was not a public one, else as it tells it
@@ -135,7 +156,8 @@ function Main() {
     [landscape],
   );
 
-  const { found, error: discoveryError } = useDiscovery();
+  const lan = useLan();
+  const { found, error: discoveryError } = useDiscovery(lan);
   const [library, setLibrary] = useState<Library | null>(null);
   const [connecting, setConnecting] = useState<string | undefined>();
   const [error, setError] = useState<string | null>(null);
@@ -166,6 +188,9 @@ function Main() {
         ? (await loadSaved(), savedLibrary(saved.address))
         : await reach(saved);
       registerLibrary(loaded);
+      if (!local && !kept) {
+        reroute(loaded); // its songs queued at another of its addresses: through this one now
+      }
       setLibrary(loaded);
       setPicking(false);
       const lan =
@@ -284,9 +309,21 @@ function Main() {
       discoveryError={discoveryError}
       currentId={library?.id}
       currentAddress={library?.address}
-      onRoaming={(id, on) => {
-        // the library shown: connected again, through its public address or back on the LAN
-        ui('roaming', `${id} ${on ? 'on' : 'off'}`);
+      lan={lan}
+      onRoaming={(id, mode) => {
+        // the library shown: connected again as the mode says (its queued songs moved there: player.ts reroute)
+        ui('roaming', `${id} ${mode}`);
+        if (library?.id === id) {
+          connect({
+            id,
+            name: library.name,
+            address: library.lan || library.address,
+            public: library.public,
+          });
+        }
+      }}
+      onParts={id => {
+        // its libraries chosen again: the one shown read again with them
         if (library?.id === id) {
           connect({
             id,

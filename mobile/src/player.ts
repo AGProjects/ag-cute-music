@@ -5,6 +5,7 @@ import TrackPlayer, {
   AppKilledPlaybackBehavior,
   Capability,
   RepeatMode,
+  State,
   Track as PlayerTrack,
   useActiveTrack,
   useIsPlaying,
@@ -262,6 +263,76 @@ export function useLocalArtwork() {
 // The libraries the queue's songs come from: known as they load (App), so a queue restored at start, or a song
 // played from the history, has its covers, lyrics and levels
 let current: Library | null = null; // the library shown: Play with nothing queued plays it
+
+const originOf = (url: any): string | undefined =>
+  typeof url === 'string' ? url.match(/^https?:\/\/[^/?#]+/)?.[0] : undefined;
+
+// A library reached (again): its songs in the queue queued at another of its addresses (its LAN one, its public
+// ones) moved to the one reached, as roaming chose (App.tsx reach): the queue rebuilt as it was (the song playing
+// where it was, playing or not). None at another address: nothing done.
+export async function reroute(library: Library) {
+  const here = originOf(library.address);
+  if (!here) {
+    return;
+  }
+  const others = new Set(
+    [library.lan, ...(library.public || []), ...(library.lanUrls || [])]
+      .map(originOf)
+      .filter((origin): origin is string => !!origin && origin !== here),
+  );
+  if (!others.size) {
+    return;
+  }
+  try {
+    const queue = (await TrackPlayer.getQueue()) as QueuedTrack[];
+    let moved = 0;
+    const move = (url: any) => {
+      const origin = originOf(url);
+      return origin && others.has(origin)
+        ? here + (url as string).slice(origin.length)
+        : url;
+    };
+    const items = queue.map(item => {
+      const url = move(item.url);
+      if (url === item.url) {
+        return item;
+      }
+      moved += 1;
+      libraries.set(library.address, library);
+      return {
+        ...item,
+        url,
+        artwork: move(item.artwork),
+        library: library.address,
+      };
+    });
+    if (!moved) {
+      return;
+    }
+    const index = (await TrackPlayer.getActiveTrackIndex()) ?? 0;
+    const { position } = await TrackPlayer.getProgress();
+    const { state } = await TrackPlayer.getPlaybackState();
+    const playing = state === State.Playing || state === State.Buffering;
+    console.log(
+      `[player] ${moved} of ${
+        queue.length
+      } queued moved to ${here}, at ${index} ${Math.round(position)}s`,
+    );
+    await TrackPlayer.reset();
+    await TrackPlayer.add(items);
+    if (index > 0) {
+      await TrackPlayer.skip(index);
+    }
+    if (position > 1) {
+      await TrackPlayer.seekTo(position);
+    }
+    if (playing) {
+      await TrackPlayer.play();
+    }
+  } catch (e: any) {
+    console.warn(`[player] reroute: ${e?.message || e}`);
+  }
+}
 
 export function registerLibrary(library: Library) {
   libraries.set(library.address, library);

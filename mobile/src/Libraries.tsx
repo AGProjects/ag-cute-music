@@ -2,8 +2,9 @@
 // the LAN, found (Bonjour) or typed (host or host:port) as the desktop's "Connect to a library..."; away from home,
 // those that told their public addresses and are not found on the LAN (reached through them). A LAN library with a
 // public address shows it under its own ("Away from home: ...": learned once connected, so only when this phone is
-// allowed: the library tells it to no other), with Enable roaming: that library reached only
-// through it, even on the LAN (the tunnel tried from home; App.tsx reach). (The theme: in the app's menu, AppMenu.tsx.)
+// allowed: the library tells it to no other), with its roaming mode: Off (the LAN only), Auto (the LAN when it
+// answers, else the public address), Always (the public address only, even on the LAN: the tunnel tried from home;
+// App.tsx reach). (The theme: in the app's menu, AppMenu.tsx.)
 
 import React, { useEffect, useRef, useState } from 'react';
 import {
@@ -27,12 +28,18 @@ import {
   permitted,
   sourceAddress,
 } from './local';
-import { Access, accessAllowed, accessOf, normalizeAddress } from './protocol';
-import { Known, Saved, settings } from './settings';
+import {
+  Access,
+  Part,
+  aboutOf,
+  accessAllowed,
+  normalizeAddress,
+} from './protocol';
+import { Known, ROAMING, Roaming, Saved, settings } from './settings';
 
 const bare = (url: string) => url.replace(/^https?:\/\//, '');
 import { usePalette } from './theme';
-import { IconButton } from './ui';
+import { IconButton, Segmented } from './ui';
 import { ui } from './log';
 import {
   SAVED,
@@ -47,7 +54,9 @@ export function Libraries({
   discoveryError,
   currentId,
   currentAddress,
+  lan = true,
   onRoaming,
+  onParts,
   connecting,
   error,
   onChoose,
@@ -57,7 +66,9 @@ export function Libraries({
   discoveryError: string | null;
   currentId?: string;
   currentAddress?: string; // where the library shown was reached (its public address: roaming, or away)
-  onRoaming: (id: string, on: boolean) => void;
+  lan?: boolean; // on a LAN now (Wi-Fi); off it, nothing looked for there (network.ts)
+  onRoaming: (id: string, mode: Roaming) => void;
+  onParts: (id: string) => void; // its libraries chosen (settings parts): the one shown read again
   connecting?: string;
   error?: string | null;
   onChoose: (library: Saved) => void;
@@ -66,42 +77,73 @@ export function Libraries({
   const p = usePalette();
   const [typed, setTyped] = useState<Saved[]>([]);
   const [known, setKnown] = useState<Known>({});
-  const [roaming, setRoaming] = useState<Record<string, boolean>>({});
+  const [roaming, setRoaming] = useState<Record<string, Roaming>>({});
+  // the libraries each server shares (as it tells them, with the access) and those chosen (none: all)
+  const [shared, setShared] = useState<Record<string, Part[]>>({});
+  const [chosen, setChosen] = useState<Record<string, string[]>>({});
   // this phone's access to each library found on the LAN, asked again every few seconds while one waits for
   // approval (every 30 s else); one approved while this view is open: connected to at once
   const [access, setAccess] = useState<Record<string, Access | undefined>>({});
   const asked = useRef<Record<string, Access | undefined>>({});
-  const foundNow = useRef(found);
-  foundNow.current = found;
+  // asked: the libraries found on the LAN (at their LAN address), and those known not found (at their public one)
+  const targets = (): {
+    id: string;
+    name: string;
+    address: string;
+    saved: Saved;
+  }[] => [
+    ...found.map(f => ({
+      id: f.id,
+      name: f.name,
+      address: f.address,
+      saved: { id: f.id, name: f.name, address: f.address },
+    })),
+    ...Object.entries(known)
+      .filter(([id, k]) => !found.some(f => f.id === id) && k.public?.length)
+      .map(([id, k]) => ({
+        id,
+        name: k.name,
+        address: k.public[0],
+        saved: { id, name: k.name, address: k.address, public: k.public },
+      })),
+  ];
+  const targetsNow = useRef(targets);
+  targetsNow.current = targets;
+  const foundKey = found.map(f => f.id + f.address).join(' ');
+  const knownKey = Object.keys(known).join(' ');
   useEffect(() => {
     let live = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const look = async () => {
       const answers: Record<string, Access | undefined> = {};
+      const libraries: Record<string, Part[]> = {};
       await Promise.all(
-        foundNow.current.map(async f => {
-          answers[f.id] = await accessOf(f.address);
+        targetsNow.current().map(async t => {
+          const about = await aboutOf(t.address);
+          answers[t.id] = about?.access;
+          libraries[t.id] = about?.libraries || [];
         }),
       );
       if (!live) {
         return;
       }
-      for (const f of foundNow.current) {
-        const before = asked.current[f.id]?.state;
-        const now = answers[f.id]?.state;
+      for (const t of targetsNow.current()) {
+        const before = asked.current[t.id]?.state;
+        const now = answers[t.id]?.state;
         if (before !== now) {
-          ui('access', `${f.name}: ${now || 'unknown'}`);
+          ui('access', `${t.name}: ${now || 'unknown'}`);
         }
         if (
           before === 'pending' &&
-          accessAllowed(answers[f.id]) &&
-          answers[f.id]
+          accessAllowed(answers[t.id]) &&
+          answers[t.id]
         ) {
-          onChoose({ id: f.id, name: f.name, address: f.address }); // approved meanwhile: connected
+          onChoose(t.saved); // approved meanwhile: connected
         }
       }
       asked.current = answers;
       setAccess(answers);
+      setShared(libraries);
       const waiting = Object.values(answers).some(a => a?.state === 'pending');
       timer = setTimeout(look, waiting ? 4000 : 30000);
     };
@@ -112,9 +154,9 @@ export function Libraries({
         clearTimeout(timer);
       }
     };
-    // asked again when the libraries found change
+    // asked again when the libraries found or known change (the rest read through refs)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [found.map(f => f.id + f.address).join(' ')]);
+  }, [foundKey, knownKey]);
   const [text, setText] = useState('');
   const [counts, setCounts] = useState<Record<Source, number> | null>(null);
   const [allowed, setAllowed] = useState(true);
@@ -128,6 +170,7 @@ export function Libraries({
   useEffect(() => {
     settings.typed().then(setTyped);
     settings.roaming().then(setRoaming);
+    settings.parts().then(setChosen);
     if (localAvailable) {
       refreshCounts();
     }
@@ -218,10 +261,9 @@ export function Libraries({
     </Pressable>
   );
 
-  // A LAN library's address away from home (told once this phone is allowed), and its roaming switch
-  // Under a LAN library: this phone's access to it, then its address away from home and the roaming switch (offered
-  // once access is allowed; while on, always, to turn it off)
-  const status = (id: string, lan: string) => {
+  // Under a library: this phone's access to it when waiting or refused (approved: nothing), then its other address (the public one on the LAN, the LAN one
+  // away: notHere) and the roaming switch, whenever its public address is known (told only once allowed)
+  const status = (id: string, lanAddress: string, notHere = false) => {
     const state = access[id];
     const line =
       state?.state === 'pending' ? (
@@ -232,17 +274,13 @@ export function Libraries({
         <Text style={[styles.status, styles.refused]}>
           {state.message || `Access ${state.state}`}
         </Text>
-      ) : state?.state === 'approved' ? (
-        <Text style={[styles.status, { color: p.dim }]}>
-          Access approved{state.number ? ` (client ${state.number})` : ''}
-        </Text>
-      ) : null;
-    const allowed = accessAllowed(state) && !!state;
-    // its public address only once allowed (or roaming on: to turn it off)
-    const roam = allowed || roaming[id] ? away(id, allowed, lan) : undefined;
-    return line || roam ? (
+      ) : null; // approved or allowed: nothing to say
+    const roam = away(id, lanAddress, notHere);
+    const parts = partsOf(id);
+    return line || roam || parts ? (
       <>
         {line}
+        {parts}
         {roam}
       </>
     ) : undefined;
@@ -259,56 +297,99 @@ export function Libraries({
 
   // Its second line: the other address (topology): reached on the LAN, its public one ("Away from home"); reached
   // through the tunnel, its LAN one ("On the LAN"); with the roaming switch where the LAN is there (roamable)
-  const away = (id: string, allowed: boolean, lan: string, roamable = true) => {
+  // A server sharing several libraries: All, or each of them (several may be chosen), as toggles
+  const partsOf = (id: string) => {
+    const parts = shared[id] || [];
+    if (parts.length < 2) {
+      return undefined;
+    }
+    const picked = (chosen[id] || []).filter(name =>
+      parts.some(part => part.name === name),
+    );
+    const save = (next: string[]) => {
+      const all = { ...chosen };
+      if (!next.length || next.length === parts.length) {
+        delete all[id]; // all of them: nothing kept
+      } else {
+        all[id] = next;
+      }
+      ui('libraries chosen', `${id}: ${next.join(', ') || 'all'}`);
+      setChosen(all);
+      settings.setParts(all);
+      onParts(id);
+    };
+    const chip = (label: string, on: boolean, press: () => void) => (
+      <Pressable
+        key={label}
+        onPress={press}
+        hitSlop={4}
+        style={[
+          styles.chip,
+          { borderColor: p.line, backgroundColor: on ? p.highlight : p.button },
+        ]}
+      >
+        <Text style={{ color: on ? p.highlightedText : p.text, fontSize: 12 }}>
+          {label}
+        </Text>
+      </Pressable>
+    );
+    return (
+      <View style={[styles.away, styles.chips]}>
+        {chip('All', !picked.length, () => save([]))}
+        {parts.map(part =>
+          chip(`${part.name} ${part.tracks}`, picked.includes(part.name), () =>
+            save(
+              picked.includes(part.name)
+                ? picked.filter(name => name !== part.name)
+                : [...picked, part.name],
+            ),
+          ),
+        )}
+      </View>
+    );
+  };
+
+  const away = (id: string, lanAddress: string, notHere = false) => {
     const url = known[id]?.public?.[0];
     if (!url) {
       return undefined;
     }
-    const on = !!roaming[id];
+    const mode: Roaming = roaming[id] || 'auto';
     const other =
-      throughPublic(id) || !roamable
-        ? `On the LAN: ${bare(lan)}`
+      throughPublic(id) || notHere
+        ? `On the LAN: ${bare(lanAddress)}`
         : `Away from home: ${bare(url)}`;
-    const toggle = () => {
-      const next = { ...roaming, [id]: !on };
-      if (on) {
-        delete next[id];
+    const choose = (next: Roaming) => {
+      if (next === mode) {
+        return;
       }
-      setRoaming(next);
-      settings.setRoaming(next);
-      onRoaming(id, !on);
+      const all = { ...roaming, [id]: next };
+      if (next === 'auto') {
+        delete all[id]; // the default
+      }
+      setRoaming(all);
+      settings.setRoaming(all);
+      onRoaming(id, next);
     };
     return (
-      <View style={styles.away}>
-        <Text style={{ color: p.dim, fontSize: 12, flex: 1 }}>{other}</Text>
-        {roamable && (allowed || on) && (
-          <Pressable
-            onPress={toggle}
-            hitSlop={6}
-            style={[
-              styles.roaming,
-              { backgroundColor: on ? p.accent : p.button },
-            ]}
-          >
-            <Text
-              style={{
-                color: on ? '#000' : p.text,
-                fontSize: 12,
-                fontWeight: '600',
-              }}
-            >
-              {on ? 'Roaming on' : 'Enable roaming'}
-            </Text>
-          </Pressable>
-        )}
-      </View>
+      <>
+        <Text style={[styles.status, { color: p.dim }]}>{other}</Text>
+        <View style={styles.away}>
+          <Text style={{ color: p.dim, fontSize: 12, marginRight: 8 }}>
+            Roaming
+          </Text>
+          <Segmented compact items={ROAMING} value={mode} onChange={choose} />
+        </View>
+      </>
     );
   };
 
   return (
     <View style={{ flex: 1, backgroundColor: p.window }}>
       <View style={[styles.header, { borderBottomColor: p.line }]}>
-        <Text style={[styles.heading, { color: p.text }]}>Libraries</Text>
+        <Text style={[styles.heading, { color: p.text }]}>
+          Cute Music Libraries
+        </Text>
         {onClose && <IconButton name="close" onPress={onClose} label="Close" />}
       </View>
       <ScrollView keyboardShouldPersistTaps="handled">
@@ -389,9 +470,17 @@ export function Libraries({
           </>
         )}
         <Text style={[styles.section, { color: p.dim }]}>
-          ON THE LAN · FOUND
+          CUTE MUSIC SERVERS ON LAN
         </Text>
-        {found.length === 0 && (
+        {!lan && (
+          <View style={styles.looking}>
+            <Text style={{ color: p.dim, flex: 1 }}>
+              No Wi-Fi: not on a LAN, nothing looked for there. Libraries are
+              reached through their public addresses (Away from home, below).
+            </Text>
+          </View>
+        )}
+        {lan && found.length === 0 && (
           <View style={styles.looking}>
             <ActivityIndicator color={p.dim} />
             <Text style={{ color: p.dim, marginLeft: 10, flex: 1 }}>
@@ -454,7 +543,7 @@ export function Libraries({
                     { text: 'Cancel', style: 'cancel' },
                   ]),
                 0,
-                away(id, true, k.address, false),
+                status(id, k.address, true),
               )}
             </React.Fragment>
           ))}
@@ -562,11 +651,14 @@ const styles = StyleSheet.create({
   waiting: { margin: 10 },
   away: { flexDirection: 'row', alignItems: 'center', marginTop: 6 },
   status: { fontSize: 12, marginTop: 4 },
-  refused: { color: '#ff6b5a' },
-  roaming: {
+  chips: { flexWrap: 'wrap' },
+  chip: {
+    borderWidth: StyleSheet.hairlineWidth,
     borderRadius: 12,
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-    marginLeft: 8,
+    paddingHorizontal: 9,
+    paddingVertical: 3,
+    marginRight: 6,
+    marginBottom: 4,
   },
+  refused: { color: '#ff6b5a' },
 });

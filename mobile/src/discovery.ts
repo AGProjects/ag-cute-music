@@ -42,10 +42,19 @@ async function reachable(service: Service): Promise<string | null> {
   return null;
 }
 
-export function useDiscovery(): { found: Found[]; error: string | null } {
+// lan: on a LAN now (network.ts); off it (mobile data alone), no scan and nothing found
+export function useDiscovery(lan = true): {
+  found: Found[];
+  error: string | null;
+} {
   const [found, setFound] = useState<Record<string, Found>>({});
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
+    if (!lan) {
+      setFound({});
+      setError(null);
+      return;
+    }
     let zeroconf: Zeroconf;
     try {
       zeroconf = new Zeroconf();
@@ -87,7 +96,7 @@ export function useDiscovery(): { found: Found[]; error: string | null } {
       zeroconf.stop();
       zeroconf.removeDeviceListeners();
     };
-  }, []);
+  }, [lan]);
   return {
     found: Object.values(found).sort((a, b) => a.name.localeCompare(b.name)),
     error,

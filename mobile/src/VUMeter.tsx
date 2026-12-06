@@ -371,6 +371,7 @@ export function VUMeter({
   onPress,
   compact = false,
   caption,
+  caption2,
   captionColor,
 }: {
   style: VUStyle;
@@ -380,21 +381,35 @@ export function VUMeter({
   onPress?: () => void;
   compact?: boolean; // the amplifier's window: bars as a row of LEDs
   caption?: string; // a discreet line right under the meters (the file's codec, sample rate...)
+  caption2?: string; // a second one under it (where the song comes from)
   captionColor?: string;
 }) {
   const frame = compact ? 0 : Math.max(10, width * 0.04);
-  const room = caption !== undefined ? CAPTION : 0; // the caption's line, taken from the meters
+  const captions = (caption !== undefined ? 1 : 0) + (caption2 ? 1 : 0);
+  const room = captions * CAPTION; // the captions' lines, taken from the meters
   const w = width - 2 * frame;
   const h = height - 2 * frame - room;
-  const line =
-    caption !== undefined ? (
-      <Text
-        numberOfLines={1}
-        style={[styles.caption, { color: captionColor, width }]}
-      >
-        {caption}
-      </Text>
-    ) : null;
+  const line = captions ? (
+    <>
+      {caption !== undefined && (
+        <Text
+          numberOfLines={1}
+          style={[styles.caption, { color: captionColor, width }]}
+        >
+          {caption}
+        </Text>
+      )}
+      {!!caption2 && (
+        <Text
+          numberOfLines={1}
+          ellipsizeMode="middle"
+          style={[styles.caption, { color: captionColor, width }]}
+        >
+          {caption2}
+        </Text>
+      )}
+    </>
+  ) : null;
   let content: React.ReactNode = null;
   if (w > 20 && h > 20) {
     if (style === 'needles') {

@@ -20,6 +20,7 @@ import { useLiveLevels } from './levels';
 import { useMeter } from './meter';
 import { QueuedTrack, libraryOf } from './player';
 import { LyricsStrip, useLyrics } from './LyricsStrip';
+import { isLocal } from './local';
 import { extension, fileInfo, formatFileInfo } from './protocol';
 import { settings } from './settings';
 import { usePalette } from './theme';
@@ -77,6 +78,25 @@ function useFileInfo(track: QueuedTrack | undefined): string {
     };
   }, [library, rel]);
   return line;
+}
+
+// Where the song playing comes from, by its own URL (a queue restored keeps the one it was queued with): this phone,
+// saved on it, or its library on the LAN or through its public address (the tunnel)
+function sourceOf(track: QueuedTrack | undefined): string | undefined {
+  if (!track) {
+    return undefined;
+  }
+  const library = libraryOf(track);
+  const url = typeof track.url === 'string' ? track.url : '';
+  const origin = url.match(/^https?:\/\/[^/?#]+/)?.[0];
+  if (!origin) {
+    return isLocal(library) || !library ? 'This phone' : 'Saved on this phone';
+  }
+  const tunnel = !!library?.public?.includes(origin);
+  const where = origin.replace(/^https?:\/\//, '');
+  return `${library?.name ? `${library.name} · ` : ''}${
+    tunnel ? 'tunnel' : 'LAN'
+  } ${where}`;
 }
 
 export function Docked({
@@ -184,6 +204,7 @@ export function Docked({
             meter={meter}
             onPress={nextStyle}
             caption={info}
+            caption2={sourceOf(track)}
             captionColor={p.visualDim}
           />
           {/* its style: the next one (as a tap on the meter) */}
