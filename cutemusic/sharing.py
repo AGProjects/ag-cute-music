@@ -17,6 +17,8 @@ artists, albums or songs into their own music folder.
                                 artist's picture): the image; 404 when none (for the mobile app, which has no tags)
     GET /lyrics?path=<relative> a song's lyrics as the player reads them (.lrc/.txt, in the tags, online): text/plain
     GET /levels?path=<relative> a song's levels and spectrum, worked out ahead (levels.py): the app's VU meter
+    GET /scan?libraries=a,b     its libraries read again now (all: none named); this computer only, as /clients;
+                                {ok, libraries, message} (ag-cute-music --scan)
     GET /clients                the computers and phones that fetched from it, since it started (this computer
                                 only: 127.0.0.1 and header X-AGCuteMusic-Local: the secret in its status file;
                                 ag-cute-music --clients)
@@ -116,14 +118,16 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def _local(self, relative):
-        """The file a relative path names, when under the music folder and of a kind served; else None."""
-        root = self.server.library.root
-        if not root or not relative:
-            return None
-        path = os.path.realpath(os.path.join(root, relative))
-        if not path.startswith(os.path.realpath(root) + os.sep) or os.path.splitext(path)[1].lower() not in SERVED:
-            return None
-        return path if os.path.isfile(path) else None
+        """The file a relative path names, when under its library's folder and of a kind served; else None."""
+        for root, rest in self.server.library.resolve(relative):
+            if not root or not rest:
+                continue
+            path = os.path.realpath(os.path.join(root, rest))
+            if not path.startswith(os.path.realpath(root) + os.sep) or os.path.splitext(path)[1].lower() not in SERVED:
+                continue
+            if os.path.isfile(path):
+                return path
+        return None
 
     def do_GET(self):
         url = urllib.parse.urlsplit(self.path)
@@ -133,11 +137,15 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             url, relative = url._replace(path='/file'), urllib.parse.unquote(url.path[len('/file/'):])
         library = self.server.library
         address = self.client_address[0]
-        if url.path == '/clients':
+        if url.path in ('/clients', '/scan'):
             if address not in LOOPBACK or self.headers.get('X-AGCuteMusic-Local', '') != library.secret:
                 self.send_error(403)
                 return
-            self._json(library.clients())
+            if url.path == '/clients':
+                self._json(library.clients())
+            else:
+                names = [name for name in (query.get('libraries') or [''])[0].split(',') if name]
+                self._json(library.scan(names))
             return
         identifier = self.headers.get(CLIENT_ID_HEADER, '') or (query.get('client') or [''])[0]
         self._key = f'id:{identifier[:64]}' if identifier else f'address:{address}'
@@ -151,11 +159,13 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             if url.path == '/info':
                 self._json({'name': library.name, 'id': library.id, 'app': APP_NAME, 'version': __version__,
                             'tracks': len(library.tracks), 'endpoints': ENDPOINTS,
+                            'libraries': library.parts() if refused is None else [],
                             'public': library.public if refused is None else [], 'lan': self._lan(refused),
                             'access': self._access(refused)})
             elif url.path == '/library':
+                chosen = [name for name in (query.get('libraries') or [''])[0].split(',') if name] or None
                 self._json({'name': library.name, 'id': library.id, 'public': library.public, 'lan': self._lan(None),
-                            'tracks': library.shared_tracks()})
+                            'libraries': library.parts(), 'tracks': library.shared_tracks(chosen)})
             elif url.path == '/extras':
                 path = self._local(relative)
                 if path is None:
@@ -317,8 +327,7 @@ class LibraryServer(object):
     """The music folder shared on the LAN, and announced (Bonjour) when python3-zeroconf is there."""
 
     def __init__(self):
-        self.root = ''
-        self.tracks = []
+        self.libraries = {}         # name -> (folder, [Track]): one (the window's, a --music) or several (server.ini)
         self.name = library_name()
         self.id = library_id()
         self.port = None
@@ -334,17 +343,77 @@ class LibraryServer(object):
         self._started = None
         self.public = []                # its public addresses (public.py), told to the clients
         self.trust_loopback = True      # False while tunnelled: the visitors from the Internet come from 127.0.0.1
-        self.secret = uuid.uuid4().hex      # /clients: only who can read the status file (cli.py)
+        self.secret = uuid.uuid4().hex      # /clients, /scan: only who can read the status file (cli.py)
+        self.on_scan = None         # the headless service's: its libraries read again (names; none: all) -> message
 
     def set_public(self, urls, tunnelled):
         if list(urls) != self.public or self.trust_loopback == tunnelled:
             self.public, self.trust_loopback = list(urls), not tunnelled
             self._write_status()
 
-    def set_library(self, tracks, root):
+    def set_library(self, tracks, root, name=None):
+        """A library's tracks: without a name, the only one (the window's music folder: any other dropped); with one,
+        that library of several (the headless service, server.ini). With one library alone the paths told are
+        relative to its folder (as ever); with several, <library name>/<path>, each track with its library."""
         with self._lock:
-            self.tracks, self.root, self._shared, self._by_path = list(tracks), root, None, None
+            if name is None:
+                self.libraries = {}
+                name = os.path.basename(root.rstrip(os.sep)) or 'Music'
+            self.libraries[name] = (root, list(tracks))
+            self._shared, self._by_path = None, None
         self._write_status()
+
+    def set_libraries(self, names):
+        """Only these libraries (the others dropped)."""
+        with self._lock:
+            self.libraries = {name: self.libraries.get(name, (folder, [])) for name, folder in names}
+            self._shared, self._by_path = None, None
+        self._write_status()
+
+    @property
+    def tracks(self):
+        return [track for _, tracks in self.libraries.values() for track in tracks]
+
+    @property
+    def root(self):
+        """The first library's folder ('' none): the window's one."""
+        return next(iter(self.libraries.values()))[0] if self.libraries else ''
+
+    def scan(self, names):
+        """/scan: the libraries named (none: all) read again now, by the service (in its thread); {ok, message}."""
+        unknown = [name for name in names if name not in self.libraries]
+        if unknown:
+            return dict(ok=False, message=f'no library {", ".join(unknown)} (they are: {", ".join(self.libraries)})')
+        if self.on_scan is None:
+            return dict(ok=False, message='only the headless service reads its libraries on request')
+        done = threading.Event()
+        answer = {}
+
+        def ask():
+            answer.update(self.on_scan(names))
+            done.set()
+        util.call_in_gui_thread(ask)
+        if not done.wait(10):
+            return dict(ok=False, message='the service did not answer')
+        return answer
+
+    def parts(self):
+        """The libraries as told (to a client allowed only): [{name, tracks}] (not their folders here)."""
+        with self._lock:
+            return [dict(name=name, tracks=len(tracks)) for name, (_, tracks) in self.libraries.items()]
+
+    def resolve(self, relative):
+        """[(folder, path in it)] a path as told may name, tried in turn: <library>/<path> with several, the path
+        alone with one; with several, a path whose first part is no library's (told before there were several: a
+        client's queue, its saved songs) looked for in each library's folder."""
+        with self._lock:
+            folders = [folder for folder, _ in self.libraries.values()]
+            if len(folders) == 1:
+                return [(folders[0], relative)]
+            name, _, rest = (relative or '').partition('/')
+            if name in self.libraries:
+                return [(self.libraries[name][0], rest)]
+            return [(folder, relative) for folder in folders]
 
     def note(self, **state):
         """What the status file tells besides the port and the folder (headless, scanning, scanned, rescan...)."""
@@ -357,7 +426,8 @@ class LibraryServer(object):
     def _write_status(self):
         if self._server is None:
             return
-        status = dict(self._state, pid=os.getpid(), port=self.port, root=self.root, name=self.name, id=self.id,
+        libraries = [dict(name=name, root=folder, tracks=len(tracks)) for name, (folder, tracks) in self.libraries.items()]
+        status = dict(self._state, pid=os.getpid(), port=self.port, root=self.root, name=self.name, id=self.id, libraries=libraries,
                       version=__version__, started=self._started, tracks=len(self.tracks), public=self.public,
                       trust_loopback=self.trust_loopback, secret=self.secret)
         try:
@@ -387,25 +457,46 @@ class LibraryServer(object):
                 except OSError as e:
                     log.warning(f'[sharing] cannot record client {key}: {e}')
                 data = access.load()
+        # how it came: through the tunnel (ag-cute-tunnels' client connects from here), on the LAN, or from here
+        route = 'this computer' if local else 'the tunnel' if address in LOOPBACK else f'the LAN ({address})'
+        refused = entry is not None and not access.allowed(data, entry)
+        said = []
         with self._clients_lock:
             client = self._clients.get(key)
             if client is None:
                 client = self._clients[key] = dict(key=key, address=address, name='', device='', agent='', first=now, requests=0,
-                                                   files=0, bytes=0, file=None, file_at=None, refused=0)
+                                                   files=0, bytes=0, file=None, file_at=None, refused=0, route=None, told=0.0)
             client['last'] = now
             client['requests'] += 1
             client['address'] = address
             client['agent'] = agent or client['agent']
             client['name'] = name or client['name']
             client['device'] = device or client['device']
-            if entry is not None and not access.allowed(data, entry):
+            who = client['name'] or (entry or {}).get('name') or address
+            number = f' (client {entry["number"]})' if entry and entry.get('number') else ''
+            if refused:
                 client['refused'] += 1
-                return entry
-            if endpoint == '/file' and relative and os.path.splitext(relative)[1].lower() in AUDIO_EXTENSIONS:
-                if relative != client['file']:
-                    client['files'] += 1
-                client['file'], client['file_at'] = relative, now
-        return None
+                if now - client['told'] > 60:       # at most a line a minute for one refused
+                    client['told'] = now
+                    said.append(f'{who}{number} refused ({entry.get("state")}), through {route}')
+                return_value = entry
+            else:
+                if client['route'] != route:        # connected (first time since the service started, or another way)
+                    state = 'approved' if entry and entry.get('state') == 'approved' else 'allowed'
+                    said.append(f'{who}{number} connected through {route}, {state}' +
+                                (f' ({client["device"]})' if client['device'] else ''))
+                    client['route'] = route
+                if endpoint == '/library':
+                    said.append(f'{who}{number} reads the library ({len(self.tracks)} tracks) through {route}')
+                if endpoint == '/file' and relative and os.path.splitext(relative)[1].lower() in AUDIO_EXTENSIONS:
+                    if relative != client['file']:
+                        client['files'] += 1
+                        said.append(f'{who}{number} plays {os.path.splitext(os.path.basename(relative))[0]} through {route}')
+                    client['file'], client['file_at'] = relative, now
+                return_value = None
+        for line in said:
+            log.info(f'[sharing] {line}')
+        return return_value
 
     def sent(self, key, count):
         with self._clients_lock:
@@ -421,16 +512,21 @@ class LibraryServer(object):
         """The library's Track of path (its tags, for what is looked up online), else one with the path alone."""
         with self._lock:
             if self._by_path is None:
-                self._by_path = {os.path.realpath(track.path): track for track in self.tracks}
+                self._by_path = {os.path.realpath(track.path): track for _, tracks in self.libraries.values() for track in tracks}
             return self._by_path.get(path) or Track(path=path)
 
-    def shared_tracks(self):
+    def shared_tracks(self, chosen=None):
+        """The tracks as told (chosen: of these libraries only; None, all)."""
         with self._lock:
             if self._shared is None:
-                prefix = self.root + os.sep
-                self._shared = [dict(track, path=track.path[len(prefix):]) for track in self.tracks
-                                if track.path.startswith(prefix)]
-            return self._shared
+                several = len(self.libraries) > 1
+                self._shared = []
+                for name, (folder, tracks) in self.libraries.items():
+                    prefix = folder.rstrip(os.sep) + os.sep
+                    self._shared += [dict(track, path=(f'{name}/' if several else '') + track.path[len(prefix):], library=name)
+                                     for track in tracks if track.path.startswith(prefix)]
+            shared = self._shared
+        return shared if not chosen else [track for track in shared if track.get('library') in chosen]
 
     def extras(self, path):
         folder, base = os.path.dirname(path), os.path.splitext(path)[0]
@@ -440,18 +536,22 @@ class LibraryServer(object):
                       if name.lower().endswith(IMAGE_EXTENSIONS) and not name.startswith('.')]
         except OSError:
             pass
-        return [os.path.relpath(item, self.root) for item in found]
+        with self._lock:
+            several = len(self.libraries) > 1
+            name, folder = next(((name, folder) for name, (folder, _) in self.libraries.items()
+                                 if path.startswith(folder.rstrip(os.sep) + os.sep)), ('', self.root))
+        return [(f'{name}/' if several else '') + os.path.relpath(item, folder) for item in found]
 
     @property
     def running(self):
         return self._server is not None
 
-    def start(self, port=PORT):
+    def start(self, port=PORT, listen=''):
         if self._server is not None:
             return True
         for candidate in (port, 0):         # taken: any free one (it is announced)
             try:
-                self._server = _Server(('', candidate), _Handler)
+                self._server = _Server((listen, candidate), _Handler)
                 break
             except OSError as e:
                 log.warning(f'[sharing] port {candidate}: {e}')
@@ -466,7 +566,8 @@ class LibraryServer(object):
             log.warning(f'[sharing] public addresses: {e!r}')
         self._started = time.time()
         threading.Thread(target=self._server.serve_forever, name='sharing', daemon=True).start()
-        log.info(f'[sharing] {self.root} shared as {self.name!r} on port {self.port}')
+        log.info(f'[sharing] {", ".join(folder for folder, _ in self.libraries.values())} shared as {self.name!r} on '
+                 f'{listen or "every address"}, port {self.port}')
         self._write_status()
         self._announce()
         return True

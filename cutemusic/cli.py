@@ -5,6 +5,11 @@
                                             service, the window's), the port each listens on and its addresses,
                                             the tracks, the last scan, the clients; the web page (--show-config:
                                             the same)
+  ag-cute-music --scan [LIBRARY...]         the service's libraries read again now (all; or those named: only
+                                            what changed is read), then followed as --progress
+  ag-cute-music --progress                  what the service is reading now (its libraries in turn: listing the files,
+                                            reading their tags, then their lengths), every 2 s until it is done
+                                            (Ctrl+C: stop looking)
   ag-cute-music --clients                   the computers and phones known to the libraries shared here: their
                                             number, access, name, device, address; since the service started: first
                                             and last seen, requests, songs, bytes sent, the song fetched last
@@ -27,10 +32,12 @@
   ag-cute-music --no-tunnel                 the tunnel given up (at the tunnels server too)
                                             (either turned on: approval too, --approval: anyone on the Internet
                                             could reach the library otherwise)
-  ag-cute-music --headless [--music FOLDER] [--name NAME] [--port PORT] [--rescan MINUTES]
-                                            the service: the music folder shared on the LAN with no window
-                                            (cutemusic.headless; port 47100 by default, another free one when
-                                            taken; rescanned every 60 minutes, 0: only at start)
+  ag-cute-music --headless [--config FILE] [--music FOLDER] [--name NAME] [--listen ADDRESS] [--port PORT]
+                           [--rescan MINUTES]
+                                            the service: music folders shared on the LAN with no window
+                                            (cutemusic.headless); its settings and libraries (name = folder, the
+                                            clients choosing all or some) in /etc/ag-cute-music/server.ini, the
+                                            options winning over it (--music FOLDER: that one folder alone)
 
 Access is checked by the running service at each request: no restart needed. This computer is never refused.
 --json: --status, --clients and --requests as JSON. Exit status of --status: 0 when a library is shared here, 3 when none.
@@ -45,13 +52,14 @@ import socket
 import subprocess
 import sys
 import time
+import urllib.parse
 import urllib.request
 
 
 __all__ = ['main', 'wants_cli', 'OPTIONS']
 
 
-OPTIONS = ('--status', '--show-config', '--clients', '--json', '--approval', '--requests', '--approve', '--deny', '--revoke',
+OPTIONS = ('--status', '--show-config', '--scan', '--progress', '--clients', '--json', '--approval', '--requests', '--approve', '--deny', '--revoke',
            '--forget', '--public-url', '--tunnel', '--no-tunnel', '--public-tunnel', '--no-public-tunnel')
 UNIT = 'ag-cute-music-share'        # systemd/ag-cute-music-share.service
 WEB_PORT = 47101        # cutemusic.web.PORT
@@ -313,10 +321,19 @@ def _print_tunnel(tunnel, off, port):
 
 def _print_share(share, addresses):
     print(f'  pid          {share["pid"]}, since {_ago(share.get("started"))}, version {share.get("version")}')
-    print(f'  folder       {share.get("root")}')
+    if share.get('config'):
+        print(f'  settings     {share["config"]}')
+    libraries = share.get('libraries') or [dict(name='', root=share.get('root'), tracks=share.get('tracks', 0))]
+    width = max(len(library['name']) for library in libraries)
+    for number, library in enumerate(libraries):
+        progress = share.get('progress') or {}
+        reading = (f'  (being read now: {progress.get("text")})' if progress.get('library') == library['name'] and progress.get('text')
+                   else '  (being read now)') if share.get('scanning') == library['name'] else ''
+        print(f'  {"libraries" if number == 0 else "":<12} ' + (f'{library["name"]:<{width}}  ' if library['name'] else '')
+              + f'{library["root"]}  {library["tracks"]:,} tracks{reading}')
     print(f'  listening    port {share["port"]}' + (f': {_urls(addresses, share["port"])}' if share['listening'] else ': NOT ANSWERING'))
     scanned = share.get('scanned')
-    line = f'{share.get("tracks", 0):,}'
+    line = f'{share.get("tracks", 0):,}' + (f' in {len(libraries)} libraries' if len(libraries) > 1 else '')
     if share.get('scanning'):
         line += ', being read now'
     elif share.get('headless'):
@@ -329,6 +346,81 @@ def _print_share(share, addresses):
         print('  clients      unknown (not answering /clients: restart it on this version)')
     else:
         print(f'  clients      {share["clients"]} seen, {share["active"]} in the last {ACTIVE // 60} min (--clients)')
+
+
+def _progress_line(share):
+    """One service's scan, as a line: the library being read and what it is at, how long since the round began."""
+    libraries = share.get('libraries') or []
+    if not share.get('scanning'):
+        total = sum(library.get('tracks', 0) for library in libraries)
+        return f'idle: {total:,} tracks in {len(libraries)} librar{"ies" if len(libraries) != 1 else "y"}, read {_ago(share.get("scanned"))}'
+    names = [library['name'] for library in libraries]
+    current = share['scanning']
+    position = f' ({names.index(current) + 1} of {len(names)})' if current in names and len(names) > 1 else ''
+    progress = share.get('progress') or {}
+    text = progress.get('text') if progress.get('library') == current else ''
+    started = share.get('started_scan')
+    elapsed = f', {_duration(time.time() - started)} since the round began' if started else ''
+    return f'{current}{position}: {text or "starting"}{elapsed}'
+
+
+def _duration(seconds):
+    seconds = int(seconds)
+    return f'{seconds} s' if seconds < 120 else f'{seconds // 60} min' if seconds < 7200 else f'{seconds // 3600} h {seconds % 3600 // 60} min'
+
+
+def _scan(names, as_json):
+    """--scan: the headless service asked to read its libraries again (names: those), then followed (--progress)."""
+    shares = [share for share in _shares() if share.get('headless')]
+    if not shares:
+        print('the service is not running (ag-cute-music --status)', file=sys.stderr)
+        return 3
+    failed = 0
+    for share in shares:
+        answer = _local(share, '/scan' + (f'?libraries={",".join(urllib.parse.quote(name) for name in names)}' if names else ''))
+        if answer is None:
+            print(f'the service (pid {share["pid"]}) does not answer /scan: restart it on this version', file=sys.stderr)
+            failed = 1
+        elif not answer.get('ok'):
+            print(answer.get('message') or 'refused', file=sys.stderr)
+            failed = 1
+        else:
+            print(f'reading {", ".join(answer.get("libraries") or [])}')
+    if failed:
+        return failed
+    time.sleep(1)       # its status file written
+    return _progress(as_json)
+
+
+def _progress(as_json):
+    """--progress: the headless service's scan, every 2 s until done (not a terminal, or --json: once)."""
+    shares = [share for share in _shares() if share.get('headless')]
+    if not shares:
+        print('the service is not running (ag-cute-music --status)')
+        return 3
+    if as_json or not sys.stdout.isatty():
+        if as_json:
+            print(json.dumps([dict(pid=share['pid'], scanning=share.get('scanning'), progress=share.get('progress'),
+                                   libraries=share.get('libraries'), scanned=share.get('scanned')) for share in shares], indent=1))
+        else:
+            for share in shares:
+                print(_progress_line(share))
+        return 0
+    try:
+        while True:
+            shares = [share for share in _shares() if share.get('headless')]
+            if not shares:
+                print('\r\033[Kthe service stopped')
+                return 3
+            line = '; '.join(_progress_line(share) for share in shares)
+            print(f'\r\033[K{line[:max(20, shutil.get_terminal_size().columns - 1)]}', end='', flush=True)
+            if not any(share.get('scanning') for share in shares):
+                print()
+                return 0
+            time.sleep(2)
+    except KeyboardInterrupt:
+        print()
+        return 0
 
 
 def _device(agent):
@@ -560,10 +652,12 @@ def main(arguments=None):
     arguments = sys.argv[1:] if arguments is None else arguments
     parser = argparse.ArgumentParser(prog='ag-cute-music', description=__doc__.split('\n', 1)[0],
                                      epilog=__doc__.split('\n', 1)[1], formatter_class=argparse.RawDescriptionHelpFormatter,
-                                     usage='ag-cute-music [FILE...] | --status | --clients | --requests | --approval [on|off] | '
+                                     usage='ag-cute-music [FILE...] | --status | --scan [LIBRARY...] | --progress | --clients | --requests | --approval [on|off] | '
                                            '--approve N | --deny N | --revoke N | --headless [...]  [--json]')
     parser.add_argument('--status', '--show-config', dest='status', action='store_true', help=argparse.SUPPRESS)
     parser.add_argument('--clients', action='store_true', help=argparse.SUPPRESS)
+    parser.add_argument('--progress', action='store_true', help=argparse.SUPPRESS)
+    parser.add_argument('--scan', nargs='*', metavar='LIBRARY', help=argparse.SUPPRESS)
     parser.add_argument('--json', action='store_true', help=argparse.SUPPRESS)
     parser.add_argument('--approval', nargs='?', const='show', choices=('on', 'off', 'show'), help=argparse.SUPPRESS)
     parser.add_argument('--requests', action='store_true', help=argparse.SUPPRESS)
@@ -588,6 +682,10 @@ def main(arguments=None):
         if options.clients:
             _clients(options.json)
         return failed
+    if options.scan is not None:
+        return _scan(options.scan, options.json)
+    if options.progress:
+        return _progress(options.json)
     if options.requests:
         return _requests(options.json)
     if options.clients:

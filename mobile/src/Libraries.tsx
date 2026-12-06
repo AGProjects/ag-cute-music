@@ -313,7 +313,14 @@ export function Libraries({
       } else {
         all[id] = next;
       }
-      ui('libraries chosen', `${id}: ${next.join(', ') || 'all'}`);
+      const count = (names: string[]) =>
+        parts
+          .filter(part => !names.length || names.includes(part.name))
+          .reduce((sum, part) => sum + part.tracks, 0);
+      ui(
+        'libraries chosen',
+        `${id}: ${next.join(', ') || 'all'}, ${count(next)} songs`,
+      );
       setChosen(all);
       settings.setParts(all);
       onParts(id);

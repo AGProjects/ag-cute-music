@@ -374,13 +374,16 @@ class Scanner(QObject):
         stopped = lambda: generation != self._generation
         cache, cached_tags = self._load_cache(root)
         retag = mutagen is not None and not cached_tags         # mutagen installed since: the tags at last
-        paths = []
+        paths, shown = [], time.monotonic()
         for directory, folders, names in os.walk(root, followlinks=True):
             if stopped():
                 return
             folders[:] = sorted(folder for folder in folders if not folder.startswith('.'))
             paths += [os.path.join(directory, name) for name in sorted(names)
                       if os.path.splitext(name)[1].lower() in AUDIO_EXTENSIONS and not name.startswith('.')]
+            if time.monotonic() - shown > self.UPDATE:      # a big tree (a NAS) takes a while to list
+                shown = time.monotonic()
+                self.progress.emit(f'Listing {root}: {len(paths)} files found')
         files, read, shown = {}, 0, time.monotonic()
 
         def current():

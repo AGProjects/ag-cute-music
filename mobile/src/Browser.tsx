@@ -1,7 +1,7 @@
 // The library: by Year, Artist, Album or Folder, the desktop's tree (a group opened in place, the others still
 // there), with a filter, the genres and the color markers. A song: its group played from it; long press: Play, Play next, Add to queue, Save to or Remove from this phone.
 
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   FlatList,
   Platform,
@@ -24,7 +24,7 @@ import {
   uniqueTracks,
 } from './library';
 import { enqueue, isShuffle, playTracks } from './player';
-import { Library, Track, playable } from './protocol';
+import { Library, Track, commonFolder, playable } from './protocol';
 import { settings } from './settings';
 import { MARKERS, usePalette } from './theme';
 import { Dots, IconButton, Segmented } from './ui';
@@ -47,6 +47,8 @@ function actions(title: string, choices: [string, () => void][]) {
 }
 
 type Row = { node: Node; depth: number; id: string; open: boolean };
+
+const LOGGED = 40; // the groups named when a grouping is chosen (the logs: what the view shows)
 
 export function Browser({
   library,
@@ -87,6 +89,29 @@ export function Browser({
     [tracks, text, genres, colors],
   );
   const roots = useMemo(() => buildTree(shown, mode), [shown, mode]);
+  // a grouping chosen (Artists, Years...): what it shows, in the logs (its groups, the first LOGGED, with their songs)
+  const logView = useRef(false);
+  useEffect(() => {
+    if (!logView.current) {
+      return;
+    }
+    logView.current = false;
+    const listed = roots
+      .slice(0, LOGGED)
+      .map(node => `${node.name.trim() || '?'} (${node.tracks.length})`)
+      .join(', ');
+    ui(
+      'view',
+      `${mode}: ${roots.length} groups, ${shown.length} songs shown of ${
+        library.tracks.length
+      } in ${library.name}${
+        tracks.length !== library.tracks.length
+          ? ` (${tracks.length} once each)`
+          : ''
+      }: ${listed}` +
+        (roots.length > LOGGED ? `, … ${roots.length - LOGGED} more` : ''),
+    );
+  }, [roots, mode, shown.length, tracks.length, library]);
   // the tree as the desktop's: every group in the list, opened in place (a tap), its albums and songs under it;
   // filtering opens the way down to what matches (when it is not too much), but not below a group matched by its
   // own name: an artist found shows its albums, closed; any group can still be opened or closed by a tap
@@ -134,6 +159,7 @@ export function Browser({
   };
 
   const chooseMode = (m: Mode) => {
+    logView.current = m !== mode; // (the same again: nothing rebuilt, nothing to log)
     setMode(m);
     setExpanded(new Set());
     settings.set('browser/mode', m);
@@ -149,7 +175,7 @@ export function Browser({
   };
 
   const menu = (node: Node) => {
-    ui('menu', node.name.trim());
+    ui('menu', node.name.trim() + where(node));
     const tracks: Track[] = node.track ? [node.track] : node.tracks;
     actions(node.name.trim(), [
       ['Play', () => playTracks(library, tracks, 0)],
@@ -195,11 +221,23 @@ export function Browser({
     ]);
   };
 
+  // Where an item is in the library (the logs): a song, its path; a group, the folder its songs share (with several
+  // libraries on the server, the library's name first)
+  const where = (node: Node) => {
+    if (library.kind === 'local' || library.kind === 'saved') {
+      return '';
+    }
+    const path = node.track
+      ? node.track.rel
+      : commonFolder(node.tracks.map(t => t.rel));
+    return path ? ` — ${path}` : '';
+  };
+
   const press = (row: Row) => {
     const node = row.node;
     ui(
       node.children ? (row.open ? 'close' : 'open') : 'play song',
-      node.name.trim(),
+      node.name.trim() + where(node),
     );
     if (node.children) {
       flip(row.id);
@@ -289,7 +327,7 @@ export function Browser({
               accessibilityLabel={`Play ${item.name}`}
               hitSlop={8}
               onPress={() => {
-                ui('play group', item.name.trim());
+                ui('play group', item.name.trim() + where(item));
                 playTracks(library, item.tracks, 0);
               }}
               style={({ pressed }) => [

@@ -191,6 +191,23 @@ function Main() {
       if (!local && !kept) {
         reroute(loaded); // its songs queued at another of its addresses: through this one now
       }
+      // how many songs: of the libraries chosen of a server sharing several (their counts as it tells them)
+      const chosenParts = saved.id
+        ? (await settings.parts())[saved.id]
+        : undefined;
+      const parts = (loaded.parts || []).filter(
+        part => !chosenParts?.length || chosenParts.includes(part.name),
+      );
+      ui(
+        'library loaded',
+        `${loaded.name}: ${loaded.tracks.length} songs` +
+          (loaded.parts && loaded.parts.length > 1
+            ? ` (${parts
+                .map(part => `${part.name} ${part.tracks}`)
+                .join(', ')})`
+            : '') +
+          (local || kept ? '' : ` through ${loaded.address}`),
+      );
       setLibrary(loaded);
       setPicking(false);
       const lan =

@@ -92,7 +92,8 @@ lintian --no-tag-display-limit "$deb" 2>/dev/null | head -20 || true
 
 if [ "$mode" = "install" ]; then
     # apt installs its dependencies too (python3-pyqt6, python3-mutagen, GStreamer...)
-    sudo apt-get install -y "./$deb"
+    # --reinstall: built again with the same version (no bump) it is installed all the same, apt would skip it
+    sudo apt-get install -y --reinstall "./$deb"
     echo
     echo "installed: $deb"
     exit 0

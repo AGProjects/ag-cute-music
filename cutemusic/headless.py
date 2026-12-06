@@ -1,16 +1,21 @@
-"""bin/ag-cute-music --headless: the music folder shared on the LAN (sharing.py), with no window and no display:
-for a NAS or a server. The folder is read (and read again every --rescan minutes, only what changed), shared on
---port and announced (Bonjour) for the AG CuteMusic instances on the LAN to browse, play and copy from.
+"""bin/ag-cute-music --headless: music folders shared on the LAN (sharing.py), with no window and no display: for a NAS
+or a server. Its settings: /etc/ag-cute-music/server.ini (serverconfig.py: listen, port, name, rescan, and the
+libraries, name = folder, as many as wanted: the clients choose all of them or some). Each folder is read (and read
+again every rescan minutes, only what changed; one after the other), shared on the port and announced (Bonjour) for
+the AG CuteMusic instances on the LAN to browse, play and copy from.
 
-  bin/ag-cute-music --headless [--music <folder>] [--name <name>] [--port <port>] [--rescan <minutes>]
+  bin/ag-cute-music --headless [--config FILE] [--music FOLDER] [--name NAME] [--listen ADDRESS] [--port PORT]
+                               [--rescan MINUTES]
 
-  --music    the music folder (default: the one set in the application, else ~/Music)
-  --name     the name it is listed by (default: the host's name)
-  --port     default 47100 (another free one when taken)
-  --rescan   minutes between two reads of the folder (default 60; 0: only at start)
+  --config   another settings file than /etc/ag-cute-music/server.ini
+  --music    one folder alone, instead of server.ini's libraries (none there: the application's, else ~/Music)
+  --name     the name it is listed by (default: server.ini's, else the host's name)
+  --listen   the address listened on (default: server.ini's, else all)
+  --port     default: server.ini's, else 47100 (another free one when taken)
+  --rescan   minutes between two reads of the folders (default: server.ini's, else 60; 0: only at start)
 
 As a systemd user service: systemd/ag-cute-music-share.service. While it runs: ag-cute-music --status (its port,
-folder, tracks, scans), ag-cute-music --clients (who uses it), --approval on|off, --approve N, --deny N,
+libraries, tracks, scans), ag-cute-music --clients (who uses it), --approval on|off, --approve N, --deny N,
 --revoke N (who may: access.py). Away from home: --public-url URL, --tunnel (public.py), looked at again
 every 30 s (the address given) and every 10 minutes (the tunnel, asked of ag-cute-tunnels).
 """
@@ -43,52 +48,108 @@ def main():
     application.setApplicationName(APP_NAME)
     util.init()
     from cutemusic.library import Scanner, music_folder
+    from cutemusic.serverconfig import ConfigError, load
     from cutemusic.sharing import LibraryServer, PORT
-    root = os.path.abspath(os.path.expanduser(_option('--music') or music_folder()))
-    if not os.path.isdir(root):
-        util.log.error(f'[headless] {root} is not a folder: --music <folder>')
-        return 1
-    if _option('--name'):
-        util.settings().setValue('sharing/name', _option('--name'))
     try:
-        port = int(_option('--port', PORT))
-        rescan = float(_option('--rescan', 60))
+        config = load(_option('--config'))
+    except ConfigError as e:
+        util.log.error(f'[headless] {e}')
+        return 2
+    if config['file']:
+        util.log.info(f'[headless] settings: {config["file"]}')
+    if _option('--music'):
+        folder = os.path.abspath(os.path.expanduser(_option('--music')))
+        wanted = [(os.path.basename(folder.rstrip(os.sep)) or 'Music', folder)]
+    elif config['libraries']:
+        wanted = config['libraries']
+    else:
+        folder = os.path.abspath(os.path.expanduser(music_folder()))
+        wanted = [(os.path.basename(folder.rstrip(os.sep)) or 'Music', folder)]
+    libraries = []
+    for name, folder in wanted:
+        if os.path.isdir(folder):
+            libraries.append((name, folder))
+        else:
+            util.log.warning(f'[headless] library {name}: {folder} is not a folder: left out')
+    if not libraries:
+        util.log.error('[headless] no library to share (server.ini [libraries], or --music FOLDER)')
+        return 1
+    try:
+        port = int(_option('--port') or config['port'] or PORT)
+        rescan = float(_option('--rescan') if _option('--rescan') is not None else
+                       config['rescan'] if config['rescan'] is not None else 60)
     except ValueError:
         util.log.error('[headless] --port and --rescan take numbers')
         return 2
+    listen = _option('--listen', config['listen'])
     server = LibraryServer()
-    scanner = Scanner()
-    cached = scanner.cached(root)
-    server.set_library(cached, root)
+    if _option('--name') or config['name']:
+        server.name = _option('--name') or config['name']
+    scanners = {}
+    for name, folder in libraries:
+        scanner = scanners[name] = Scanner()
+        server.set_library(scanner.cached(folder), folder, name)
+    server.set_libraries(libraries)
+    order = []      # the libraries left to read, in turn (one scan at a time: the disks read one by one)
 
-    def scanned(tracks):
-        server.set_library(tracks, root)
-        server.note(scanning=False, scanned=time.time())
-        util.log.info(f'[headless] {len(tracks)} tracks shared')
+    def scanned(name, folder, tracks):
+        """A library read (its scanner tells it twice: its tags read, then the lengths GStreamer found): shared; the
+        next one read once this one's tags are (the second time: only shared again)."""
+        server.set_library(tracks, folder, name)
+        util.log.info(f'[headless] {name}: {len(tracks)} tracks shared ({folder})')
+        if order and order[0][0] == name:
+            order.pop(0)
+            next_scan()
 
-    def scan():
-        server.note(scanning=True)
-        scanner.scan(root)
-    scanner.finished.connect(scanned)
-    scanner.progress.connect(lambda text: None)
-    server.note(headless=True, rescan=rescan, scanning=False, scanned=None)
-    if not server.start(port):
+    shown = dict(at=0.0)
+
+    def progressed(name, text):
+        """What a scan is doing, in the status file (ag-cute-music --progress), at most every 2 s."""
+        if time.monotonic() - shown['at'] < 2:
+            return
+        shown['at'] = time.monotonic()
+        server.note(progress=dict(library=name, text=text, at=time.time()))
+
+    def next_scan():
+        if not order:
+            server.note(scanning=False, scanned=time.time(), progress=None)
+            return
+        name, folder = order[0]
+        server.note(scanning=name, progress=dict(library=name, text=f'Listing {folder}', at=time.time()),
+                    started_scan=server._state.get('started_scan') or time.time())
+        scanners[name].scan(folder)
+
+    def scan(names=None):
+        """A round: the libraries (names: those; none, all) read in turn. -> {ok, libraries, message}."""
+        chosen = [(name, folder) for name, folder in libraries if not names or name in names]
+        if order:           # still reading the previous round
+            return dict(ok=False, libraries=[name for name, _ in order],
+                        message=f'already reading {order[0][0]} (ag-cute-music --progress)')
+        server.note(started_scan=time.time())
+        order.extend(chosen)
+        util.log.info(f'[headless] reading {", ".join(name for name, _ in chosen)}')
+        next_scan()
+        return dict(ok=True, libraries=[name for name, _ in chosen], message='')
+    server.on_scan = lambda names: scan(names or None)
+
+    for name, folder in libraries:
+        scanners[name].finished.connect(lambda tracks, name=name, folder=folder: scanned(name, folder, tracks))
+        # the tracks read so far shared as they come (a first read of a big library: the clients see it fill)
+        scanners[name].updated.connect(lambda tracks, name=name, folder=folder: server.set_library(tracks, folder, name))
+        scanners[name].progress.connect(lambda text, name=name: progressed(name, text))
+    server.note(headless=True, rescan=rescan, scanning=False, scanned=None, config=config['file'])
+    if not server.start(port, listen):
         util.log.error('[headless] cannot listen: see above')
         return 1
-    util.log.info(f'[headless] pid {os.getpid()}: {root} ({len(cached)} tracks known), rescanned '
-                  + (f'every {rescan:g} minutes' if rescan > 0 else 'only now'))
+    util.log.info(f'[headless] pid {os.getpid()}: ' + ', '.join(f'{name} ({folder}, {len(server.libraries[name][1])} tracks known)'
+                                                                 for name, folder in libraries)
+                  + ', rescanned ' + (f'every {rescan:g} minutes' if rescan > 0 else 'only now'))
     scan()
     if rescan > 0:
         timer = QTimer(application)
-        timer.timeout.connect(scan)
+        timer.timeout.connect(lambda: scan())
         timer.start(int(rescan * 60 * 1000))
 
-    def stop(*args):
-        util.log.info('[headless] stopping')
-        server.stop()
-        application.quit()
-    signal.signal(signal.SIGINT, stop)
-    signal.signal(signal.SIGTERM, stop)
     from cutemusic import public
     looked = dict(tunnel=0.0, busy=False)
 

@@ -219,6 +219,30 @@ export async function info(address: string, timeout = 5000) {
 // One of the libraries a server shares (server.ini: several, the phone choosing all or some)
 export type Part = { name: string; tracks: number };
 
+// The folder a set of songs shares (the deepest one), as a path in the library
+export function commonFolder(rels: string[]): string {
+  if (!rels.length) {
+    return '';
+  }
+  let common = rels[0].split('/').slice(0, -1);
+  for (const rel of rels.slice(1)) {
+    const folders = rel.split('/').slice(0, -1);
+    let i = 0;
+    while (
+      i < common.length &&
+      i < folders.length &&
+      common[i] === folders[i]
+    ) {
+      i++;
+    }
+    common = common.slice(0, i);
+    if (!common.length) {
+      break;
+    }
+  }
+  return common.join('/');
+}
+
 // What a server tells this phone about itself now: its access, its libraries (undefined: no answer)
 export const aboutOf = (
   address: string,

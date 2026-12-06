@@ -2,7 +2,8 @@
 #
 #   mkdir -p ~/.config/systemd/user
 #   cp systemd/ag-cute-music-share.service ~/.config/systemd/user/
-#   (edit ExecStart: where the repository is, --music <folder>, --name <name>)
+#   (edit ExecStart: where the repository is; the libraries, name, port: /etc/ag-cute-music/server.ini, or
+#   --config FILE; --music <folder> here: that one folder alone, server.ini's libraries ignored)
 #   systemctl --user daemon-reload
 #   systemctl --user enable --now ag-cute-music-share
 #   sudo loginctl enable-linger $USER      # runs without being logged in, and from boot
@@ -22,7 +23,7 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-ExecStart=%h/work/ag-cute-music/bin/ag-cute-music --headless --music %h/Music
+ExecStart=%h/work/ag-cute-music/bin/ag-cute-music --headless
 Restart=on-failure
 RestartSec=10
 

@@ -16,6 +16,8 @@ override_dh_auto_install:
 	install -D -m 644 ag-cute-music.desktop $(PKG)/usr/share/applications/ag-cute-music.desktop
 	install -D -m 644 icons/ag-cute-music.svg $(PKG)/usr/share/icons/hicolor/scalable/apps/ag-cute-music.svg
 	install -D -m 644 README $(PKG)/usr/share/doc/ag-cute-music/README
+	# the headless service's settings (cutemusic/serverconfig.py): a conffile, kept as edited across upgrades
+	install -D -m 644 debian/server.ini $(PKG)/etc/ag-cute-music/server.ini
 	# the mixer as one ALSA device, for Blink (cutemusic/share.py)
 	install -D -m 644 alsa/60-ag-cute-music.conf $(PKG)/etc/alsa/conf.d/60-ag-cute-music.conf
 	# the mixer's PipeWire nodes, always there (v2: Blink's microphone and the call)
