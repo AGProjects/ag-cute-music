@@ -124,6 +124,20 @@ def set_state(number, state, allowed_from=None):
     return change(update)
 
 
+def forget(number):
+    """Client number forgotten (a stale entry), or 'all' of them (pairing again from scratch: the numbers from 1):
+    a new number, and the state approval gives a new client, when it comes back. The entries forgotten."""
+    def update(data):
+        if str(number) == 'all':
+            gone = list(data['clients'].values())
+            data.update(clients={}, next=1)
+            return gone
+        key, client = by_number(data, number)
+        del data['clients'][key]
+        return [dict(client)]
+    return change(update)
+
+
 def set_approval(on):
     """Approval on or off; on: the clients seen so far approved. The ones approved that way."""
     def update(data):

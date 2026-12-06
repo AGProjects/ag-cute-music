@@ -1,187 +1,141 @@
-"""The web page (web.py) on a public port: a shootback reverse TCP tunnel (../shootback, its slaver) to a master on
-the Internet, as run by hand:
+"""The web page (web.py) on a public port: a tunnel of ag-cute-tunnels (public.py, its "web" kind: application
+"music", device "web", TLS ended at the tunnels server), as the library's (ag-cute-music --tunnel).
 
-    python3 shootback/slaver.py -m rtunnels.dns-hosting.info:20049 -t 127.0.0.1:47101 -k <password>
-
-File -> Web libraries..., "Public address (shootback tunnel)" (settings web/tunnel/...): on, the master
-(host:port), its password, and the page's public address there (shown, and in the emails). The slaver runs in a
-process of its own while the page is served (shootback has no way to stop it but that): this python running
-../shootback/slaver.py with those arguments, or, in a standalone build, the application itself with --tunnel
-(main() here, run by app.main). Started again when it ends on its own (RETRY s later); its output in the log.
+File -> Web libraries..., "Public address (ag-cute-tunnels)": on (settings web/tunnel/on), the port asked for (again)
+whenever the page starts serving (its target follows the page's port), then looked at every CHECK s (every PENDING s
+while the operator of the tunnels server has not accepted it). Off: given up at the tunnels server. The tunnel carries
+visitors only while ag-cute-tunnels' own client runs on this computer (ag-cute-tunnels --enable).
 """
 
-import os
-import runpy
-import sys
-
-import subprocess
 import threading
 
 from PyQt6.QtCore import QObject, QTimer, pyqtSignal
 
-from cutemusic import util
+from cutemusic import public, util
 from cutemusic.util import log
 
 
-__all__ = ['Tunnel', 'tunnel_settings', 'set_tunnel_settings', 'SLAVER', 'main']
+__all__ = ['Tunnel', 'tunnel_on']
 
 
-SLAVER = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), 'shootback', 'slaver.py')
-RETRY = 5000        # ms
-# the slaver keeps 5 spare connections to the master, each used by one visitor: connected again and again with no
-# visitors (CHURN of them in CHURN_WINDOW s) is the master closing them at the handshake, the password not its own
-CHURN, CHURN_WINDOW = 20, 10.0
+PENDING = 60        # s between two looks while the request waits for the operator
 
 
-def tunnel_settings():
-    settings = util.settings()
-    return {'on': settings.value('web/tunnel/on', False, type=bool), 'master': settings.value('web/tunnel/master', '', type=str),
-            'password': settings.value('web/tunnel/password', '', type=str), 'public': settings.value('web/tunnel/public', '', type=str)}
-
-
-def set_tunnel_settings(values):
-    settings = util.settings()
-    for key, value in values.items():
-        settings.setValue(f'web/tunnel/{key}', value)
-
-
-def _master_ok(master):
-    host, _, port = master.rpartition(':')
-    return bool(host) and port.isdigit() and 0 < int(port) < 65536
+def tunnel_on():
+    return public.tunnel_on('web')
 
 
 class Tunnel(QObject):
-    """The slaver's process. changed(): its state (state: 'off', 'starting', 'connected', 'failed'; message)."""
+    """The page's tunnel. changed(): its state (state: 'off', 'starting', 'pending', 'connected', 'failed'; message;
+    url: its public address, once accepted)."""
 
     changed = pyqtSignal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.process = None
-        self.target = None          # the local port tunnelled to
+        self.target = None          # the page's port
         self.state, self.message = 'off', ''
-        self._retry = QTimer(self, singleShot=True, interval=RETRY)
-        self._retry.timeout.connect(self._launch)
-        self._connects = []         # when the slaver connected to the master lately (time.monotonic())
-        self._used = 0.0            # when a visitor was last tunnelled (a handshake)
-        self._refused = False
-        from PyQt6.QtWidgets import QApplication
-        if QApplication.instance() is not None:
-            QApplication.instance().aboutToQuit.connect(self.stop)
+        settings = util.settings()
+        for key in ('master', 'password', 'public'):       # the shootback tunnel's, before 2.0.0: gone
+            settings.remove(f'web/tunnel/{key}')
+        self.url = public.tunnel_url('web')
+        self._busy = False
+        self._timer = QTimer(self, singleShot=True)
+        self._timer.timeout.connect(self._look)
 
     def _set(self, state, message=''):
         if (state, message) != (self.state, self.message):
             self.state, self.message = state, message
-            self.changed.emit()
+            log.info(f'[tunnel] web page: {state}' + (f': {message}' if message else ''))
+        self.changed.emit()
 
     def start(self, port):
-        """Tunnelled to this computer's port (the page's), when on in the settings; again with them as they are now."""
-        self.stop()
-        settings = tunnel_settings()
-        if not settings['on']:
-            return
-        if not _master_ok(settings['master']):
-            self._set('failed', 'set the server as host:port')
-            return
-        if not getattr(sys, 'frozen', False) and not os.path.isfile(SLAVER):
-            self._set('failed', f'shootback is not there ({SLAVER})')
-            return
+        """The page served on port: its tunnel asked for (again), when on."""
         self.target = port
-        self._launch()
-
-    def _launch(self):
-        settings = tunnel_settings()
-        if self.target is None or not settings['on']:
+        self._timer.stop()
+        if not tunnel_on():
+            self._set('off')
             return
-        arguments = ['-m', settings['master'], '-t', f'127.0.0.1:{self.target}'] + (['-k', settings['password']] if settings['password'] else [])
-        if util.self_executable():       # a standalone build: itself, as the slaver
-            program, arguments = util.self_executable(), ['--tunnel'] + arguments
-        else:
-            program, arguments = sys.executable, ['-u', SLAVER] + arguments
-        # a plain subprocess read by a thread of its own, not a QProcess: stopped while its output was coming, a
-        # QProcess's socket notifiers could be called once deleted (macOS: a crash on quitting)
-        self._set('starting', f'connecting to {settings["master"]}')
-        log.info(f'[tunnel] to {settings["master"]}, for 127.0.0.1:{self.target}')
-        try:
-            process = self.process = subprocess.Popen([program] + arguments, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                                      stderr=subprocess.STDOUT, bufsize=1, text=True, errors='replace')
-        except OSError as e:
-            self.process = None
-            self._finished(None, f'not started: {e}')
-            return
-
-        def read():
-            for line in process.stdout:
-                util.call_in_gui_thread(self._output, process, line)
-            code = process.wait()
-            util.call_in_gui_thread(self._finished, process, code)
-        threading.Thread(target=read, name='tunnel', daemon=True).start()
-
-    def _output(self, process, line):
-        """(The GUI thread) a line of the slaver's output: its state from it; not every line in the log (a line a
-        connection to the master, several a second when refused): the others, and the changes."""
-        import time
-        if process is not self.process:
-            return
-        for line in [line]:
-            line = line.strip()
-            if not line:
-                continue
-            now = time.monotonic()
-            if 'connected to master' in line:
-                self._connects = [when for when in self._connects if now - when < CHURN_WINDOW] + [now]
-                refused = len(self._connects) >= CHURN and now - self._used > CHURN_WINDOW
-                if refused and not self._refused:
-                    log.warning(f'[tunnel] the master closes every connection at the handshake: its -k is not this '
-                                f'password ({len(self._connects)} connections in {CHURN_WINDOW:.0f} s)')
-                elif not refused and self._refused:
-                    log.info('[tunnel] the master takes the connections again')
-                self._refused = refused
-                if refused:
-                    self._set('failed', 'the server refuses this password (its -k)')
-                else:
-                    if self.state != 'connected':
-                        log.info(f'[tunnel] {line}')
-                    self._set('connected', '')
-            elif 'Success master handshake' in line:
-                self._used = now                # a visitor: the connections used, not refused
-            elif 'unable to connect master' in line:
-                if self.state != 'starting':
-                    log.info(f'[tunnel] {line}')
-                self._set('starting', line.split('unable to connect master', 1)[1].strip() or 'the server is not answering')
-            else:
-                log.info(f'[tunnel] {line}')
-
-    def _finished(self, process, code):
-        if process is not self.process and process is not None:
-            return
-        self.process = None
-        log.warning(f'[tunnel] ended ({code}): started again in {RETRY // 1000} s')
-        self._set('failed', f'the tunnel ended ({code}): trying again')
-        self._retry.start()
+        self._set('starting')
+        self._in_thread(lambda: public.request_tunnel(port, 'web'), self._requested)
 
     def stop(self):
-        self._retry.stop()
+        """The page no longer served (the tunnel stays at the tunnels server: its visitors find nothing)."""
         self.target = None
-        process, self.process = self.process, None
-        if process is not None:         # (its reader then ends: what it hands on is for a process no longer ours)
-            process.terminate()
-            try:
-                process.wait(2)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                try:
-                    process.wait(1)
-                except subprocess.TimeoutExpired:
-                    pass
-            log.info('[tunnel] stopped')
+        self._timer.stop()
         self._set('off')
 
+    def set_on(self, on):
+        """From the dialog: on, the tunnel asked for (while the page is served); off, given up at the tunnels server."""
+        self._timer.stop()
+        if on:
+            util.settings().setValue('web/tunnel/on', True)
+            if self.target is not None:
+                self.start(self.target)
+            else:
+                self._set('off', 'asked for when the page is served')
+            return
+        public.forget('web')
+        self.url = ''
+        self._set('off')
+        self._in_thread(lambda: public.release_tunnel('web'), lambda result, error: error and log.warning(
+            f'[tunnel] web page: not given up at the tunnels server: {error}'))
 
-def main(arguments):
-    """ag-cute-music --tunnel -m host:port -t host:port [-k password] (a standalone build): the slaver, as
-    ../shootback/slaver.py run by hand."""
-    folder = os.path.dirname(SLAVER)
-    sys.path.insert(0, folder)
-    sys.argv = [SLAVER] + arguments
-    runpy.run_path(SLAVER, run_name='__main__')
+    def _in_thread(self, work, done):
+        """work() in a thread (ag-cute-tunnels asks its server), done(result, error) back in this one."""
+        if self._busy:
+            return
+        self._busy = True
+
+        def run():
+            try:
+                result, error = work(), None
+            except Exception as e:
+                result, error = None, str(e)
+            util.call_in_gui_thread(self._done, done, result, error)
+        threading.Thread(target=run, name='web tunnel', daemon=True).start()
+
+    def _done(self, done, result, error):
+        self._busy = False
+        done(result, error)
+
+    def _requested(self, answer, error):
+        if error:
+            self._set('failed', error)
+            return
+        state = public.registered(answer, self.target, 'web')
+        self._show(state)
+        if state.get('status') == 'accepted':
+            self._look()        # whether ag-cute-tunnels' client is connected
+
+    def _look(self):
+        if self.target is None or not tunnel_on():
+            return
+        self._in_thread(lambda: public.query_tunnel('web'), self._looked)
+
+    def _looked(self, state, error):
+        if error:
+            state = dict(error=error)
+        self._show(public.remember(state, 'web'))
+
+    def _show(self, state):
+        self.url = state.get('url') or public.tunnel_url('web')
+        status = state.get('status')
+        if state.get('error'):
+            self._set('failed', state['error'])
+        elif status == 'pending':
+            self._set('pending', 'waiting for the operator of the tunnels server to accept it')
+        elif status == 'accepted' and state.get('online') is None:     # registered: whether its client runs, next
+            self._set('starting', f'accepted: {self.url}')
+        elif status == 'accepted' and state.get('online') is False:
+            self._set('failed', 'ag-cute-tunnels does not run on this computer (ag-cute-tunnels --enable)')
+        elif status == 'accepted':
+            self._set('connected', self.url)
+        elif status == 'missing':
+            self._set('failed', state.get('message') or 'gone from the tunnels server')
+        else:
+            self._set('failed', state.get('message') or f'{status} by the operator of the tunnels server')
+        if state.get('target') and self.target and state['target'] != self.target:
+            log.warning(f'[tunnel] web page: the tunnel goes to port {state["target"]}, the page is on {self.target}')
+        if self.target is not None and tunnel_on():
+            self._timer.start(1000 * (PENDING if self.state in ('pending', 'failed') else public.CHECK))

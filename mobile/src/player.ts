@@ -18,10 +18,12 @@ import {
   Library,
   Track,
   albumArtist,
+  clientReady,
   coverUrl,
   displayTitle,
   fileUrl,
   playable,
+  withClient,
 } from './protocol';
 import { playOrder } from './library';
 import { settings } from './settings';
@@ -96,6 +98,19 @@ function toPlayer(library: Library, t: Track): QueuedTrack {
     library: library.address,
     source: t,
   };
+}
+
+// Songs kept from before (the queue, the history): their library's URLs with this phone's id, those kept before
+// 2.0.0 having none (the library would see an unknown client at this phone's address)
+async function identified(items: QueuedTrack[]): Promise<QueuedTrack[]> {
+  await clientReady();
+  const lan = (url: any) =>
+    typeof url === 'string' && /^https?:\/\//.test(url) ? withClient(url) : url;
+  return items.map(item => ({
+    ...item,
+    url: lan(item.url),
+    artwork: lan(item.artwork),
+  }));
 }
 
 function mixed<T>(items: T[]): T[] {
@@ -250,6 +265,9 @@ let current: Library | null = null; // the library shown: Play with nothing queu
 
 export function registerLibrary(library: Library) {
   libraries.set(library.address, library);
+  if (library.lan) {
+    libraries.set(library.lan, library); // songs queued at home: found again away
+  }
   current = library;
 }
 
@@ -264,7 +282,7 @@ export async function playItems(items: QueuedTrack[], index = 0) {
       `[player] play ${items.length} kept from ${index}: ${items[index]?.url}`,
     );
     await TrackPlayer.reset();
-    await TrackPlayer.add(items);
+    await TrackPlayer.add(await identified(items));
     if (index > 0) {
       await TrackPlayer.skip(index);
     }
@@ -284,7 +302,7 @@ export async function enqueueItems(items: QueuedTrack[], next: boolean) {
   }
   const active = await TrackPlayer.getActiveTrackIndex();
   await TrackPlayer.add(
-    items,
+    await identified(items),
     next && active !== undefined ? active + 1 : undefined,
   );
 }
@@ -371,7 +389,7 @@ export async function restoreQueue() {
       kept.position,
     )}s`,
   );
-  await TrackPlayer.add(kept.items);
+  await TrackPlayer.add(await identified(kept.items));
   if (index > 0) {
     await TrackPlayer.skip(index);
   }

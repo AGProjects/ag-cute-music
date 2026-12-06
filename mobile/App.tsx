@@ -33,7 +33,12 @@ import { LOCAL, loadLocal, localAvailable, sourceOf } from './src/local';
 import { SAVED, loadSaved, savedLibraries, savedLibrary } from './src/saved';
 import { HistoryView } from './src/HistoryView';
 import { ActionSheetHost } from './src/ActionSheet';
-import { AboutHost, MenuButton, useThemeMenu } from './src/AppMenu';
+import {
+  AboutHost,
+  MenuButton,
+  useLibrariesMenu,
+  useThemeMenu,
+} from './src/AppMenu';
 import {
   QueuedTrack,
   registerLibrary,
@@ -56,6 +61,61 @@ const TABS: [Tab, string][] = [
   ['queue', 'Queue'],
   ['history', 'History'],
 ];
+
+// A LAN library: at its address, else (away from home) through its public ones (the saved ones, else those it
+// told before, once approved: settings' known); refused (access) or reached: no other tried.
+// Roaming on for it (Libraries: Enable roaming): only through the public ones, even on the LAN (the tunnel tried
+// from home). Through a public one: its address on the LAN kept as lan.
+async function reach(saved: Saved): Promise<Library> {
+  const known = saved.id ? (await settings.known())[saved.id] : undefined;
+  const roaming = !!saved.id && !!(await settings.roaming())[saved.id];
+  const publics = saved.public?.length ? saved.public : known?.public || [];
+  const others = publics.filter(url => url !== saved.address);
+  if (roaming && !others.length) {
+    throw new Error(
+      'roaming: no public address known yet (connect once with roaming off)',
+    );
+  }
+  let first: any = null;
+  for (const address of roaming ? others : [saved.address, ...others]) {
+    try {
+      const loaded = await fetchLibrary(address);
+      if (address !== saved.address) {
+        ui('library away', `${saved.name} through ${address}`);
+        // its LAN address: as kept, else the one asked for when it was not a public one, else as it tells it
+        loaded.lan =
+          known?.address ||
+          (!publics.includes(saved.address) ? saved.address : undefined) ||
+          loaded.lanUrls?.[0];
+      }
+      return loaded;
+    } catch (e: any) {
+      if (e?.name === 'AccessRefused') {
+        throw e;
+      }
+      first = first || e;
+    }
+  }
+  throw first;
+}
+
+// Its public addresses kept (forgotten when it has none any more)
+async function rememberPublic(
+  id: string,
+  name: string,
+  address: string,
+  urls: string[],
+) {
+  const known = await settings.known();
+  if (urls.length) {
+    known[id] = { name, address, public: urls };
+  } else if (known[id] && !known[id].public.includes(address)) {
+    delete known[id];
+  } else {
+    return;
+  }
+  settings.setKnown(known);
+}
 
 function Main() {
   const system = useColorScheme();
@@ -104,17 +164,27 @@ function Main() {
         ? await loadLocal(saved.address)
         : kept
         ? (await loadSaved(), savedLibrary(saved.address))
-        : await fetchLibrary(saved.address);
+        : await reach(saved);
       registerLibrary(loaded);
       setLibrary(loaded);
       setPicking(false);
+      const lan =
+        loaded.lan ||
+        (loaded.public?.includes(saved.address)
+          ? loaded.lanUrls?.[0]
+          : undefined) ||
+        saved.address;
       last.current = {
         id: loaded.id,
         name: loaded.name,
-        address: saved.address,
+        address: lan,
         folder: saved.folder,
+        public: loaded.public?.length ? loaded.public : saved.public,
       };
       settings.setLastLibrary(last.current);
+      if (!local && !kept) {
+        rememberPublic(loaded.id, loaded.name, lan, loaded.public || []);
+      }
     } catch (e: any) {
       if (!quiet || local) {
         setError(
@@ -206,12 +276,26 @@ function Main() {
     settings.set('view/theme', value);
   };
   useThemeMenu(theme, chooseTheme);
+  useLibrariesMenu(() => setPicking(true), library?.name);
 
   const libraries = (
     <Libraries
       found={found}
       discoveryError={discoveryError}
       currentId={library?.id}
+      currentAddress={library?.address}
+      onRoaming={(id, on) => {
+        // the library shown: connected again, through its public address or back on the LAN
+        ui('roaming', `${id} ${on ? 'on' : 'off'}`);
+        if (library?.id === id) {
+          connect({
+            id,
+            name: library.name,
+            address: library.lan || library.address,
+            public: library.public,
+          });
+        }
+      }}
       connecting={connecting}
       error={error}
       onChoose={saved => connect(saved)}
@@ -232,22 +316,6 @@ function Main() {
           accessibilityLabel="Player"
         >
           <Icon name="back" size={20} color={palette.text} />
-        </Pressable>
-        <Pressable
-          onPress={() => {
-            ui('libraries');
-            setPicking(true);
-          }}
-          style={[styles.source, { backgroundColor: palette.button }]}
-        >
-          <Icon name="lan" size={16} color={palette.text} />
-          <Text
-            numberOfLines={1}
-            style={[styles.sourceText, { color: palette.text }]}
-          >
-            {library?.name || 'Libraries'}
-          </Text>
-          <Text style={{ color: palette.dim, fontSize: 11 }}>▾</Text>
         </Pressable>
         {TABS.map(([key, label]) => (
           <Pressable
@@ -374,18 +442,6 @@ const styles = StyleSheet.create({
     paddingHorizontal: 8,
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
-  source: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    borderRadius: 14,
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    marginRight: 4,
-    maxWidth: 170,
-    flexShrink: 1, // the library's name gives way: the tabs always fit
-    minWidth: 0,
-  },
-  sourceText: { fontSize: 13, marginHorizontal: 5, flexShrink: 1 },
   tab: {
     flexShrink: 0,
     paddingHorizontal: 9,

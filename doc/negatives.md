@@ -137,13 +137,14 @@ of 5 digits of their choosing. Rules (as decided):
 - **Forgot your token?** (the first screen): the tokens made with the email address typed are emailed to it
   (`POST /api/recover`; the page gets the same answer whether there are any or not, so it learns nothing; once
   every 10 minutes an address and a client, `RECOVER_EVERY`; needs the email notifications set up).
-- **Public address** (File -> Web libraries..., "Public address (shootback tunnel)"; settings `web/tunnel/...`:
-  the master's host:port, its password, the page's public address there): while the page is served, shootback's
-  slaver (`shootback/slaver.py`, as run by hand: `-m <master> -t 127.0.0.1:<port> -k <password>`) runs in a
-  process of its own (`cutemusic/tunnel.py`; a standalone build runs itself with `--tunnel`), started again 5 s
-  after it ends, its output in the log; Connected once it reaches the master. The public address is listed first
-  in the dialog and in the emails. The password is the master's `-k` (shootback/master.py and slaver.py set
-  it where the handshake reads it: before, both ignored `-k` and used the default key).
+- **Public address** (File -> Web libraries..., "Public address (ag-cute-tunnels)"; settings `web/tunnel/...`): a
+  public port of ag-cute-tunnels for the page (`cutemusic/tunnel.py` over `cutemusic/public.py`: application
+  `music`, device `web`, its TLS ended at the tunnels server, so the address is https), asked for (again) whenever
+  the page starts serving, its target following the page's port, then looked at every 10 minutes (every minute
+  while the operator has not accepted it); turned off: given up at the tunnels server. It carries visitors only
+  while ag-cute-tunnels' own client runs on this computer (`ag-cute-tunnels --enable`). The public address is
+  listed first in the dialog and in the emails; `ag-cute-music --status` shows the tunnel's state. The library
+  shared on the LAN has one of its own the same way (`ag-cute-music --tunnel`).
 - **Request download** (the page's player bar, at its right, for a song not downloadable: only its middle half
   played): asks for it to be allowed (`POST /api/request`, marked `requested`); in the Web tab its row bold with a
   bell, its Download column "requested" (amber; tooltip: when), the window alerted. Allow download clears it and

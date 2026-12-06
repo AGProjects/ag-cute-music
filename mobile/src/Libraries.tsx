@@ -1,8 +1,11 @@
 // Where the music comes from: this phone (a folder of its music, Music/ at first: the default), or a library on
-// the LAN, found (Bonjour) or typed (host or host:port) as the desktop's "Connect to a library...". (The theme: in the
-// app's menu, AppMenu.tsx.)
+// the LAN, found (Bonjour) or typed (host or host:port) as the desktop's "Connect to a library..."; away from home,
+// those that told their public addresses and are not found on the LAN (reached through them). A LAN library with a
+// public address shows it under its own ("Away from home: ...": learned once connected, so only when this phone is
+// allowed: the library tells it to no other), with Enable roaming: that library reached only
+// through it, even on the LAN (the tunnel tried from home; App.tsx reach). (The theme: in the app's menu, AppMenu.tsx.)
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -24,8 +27,10 @@ import {
   permitted,
   sourceAddress,
 } from './local';
-import { normalizeAddress } from './protocol';
-import { Saved, settings } from './settings';
+import { Access, accessAllowed, accessOf, normalizeAddress } from './protocol';
+import { Known, Saved, settings } from './settings';
+
+const bare = (url: string) => url.replace(/^https?:\/\//, '');
 import { usePalette } from './theme';
 import { IconButton } from './ui';
 import { ui } from './log';
@@ -41,6 +46,8 @@ export function Libraries({
   found,
   discoveryError,
   currentId,
+  currentAddress,
+  onRoaming,
   connecting,
   error,
   onChoose,
@@ -49,6 +56,8 @@ export function Libraries({
   found: Found[];
   discoveryError: string | null;
   currentId?: string;
+  currentAddress?: string; // where the library shown was reached (its public address: roaming, or away)
+  onRoaming: (id: string, on: boolean) => void;
   connecting?: string;
   error?: string | null;
   onChoose: (library: Saved) => void;
@@ -56,6 +65,56 @@ export function Libraries({
 }) {
   const p = usePalette();
   const [typed, setTyped] = useState<Saved[]>([]);
+  const [known, setKnown] = useState<Known>({});
+  const [roaming, setRoaming] = useState<Record<string, boolean>>({});
+  // this phone's access to each library found on the LAN, asked again every few seconds while one waits for
+  // approval (every 30 s else); one approved while this view is open: connected to at once
+  const [access, setAccess] = useState<Record<string, Access | undefined>>({});
+  const asked = useRef<Record<string, Access | undefined>>({});
+  const foundNow = useRef(found);
+  foundNow.current = found;
+  useEffect(() => {
+    let live = true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const look = async () => {
+      const answers: Record<string, Access | undefined> = {};
+      await Promise.all(
+        foundNow.current.map(async f => {
+          answers[f.id] = await accessOf(f.address);
+        }),
+      );
+      if (!live) {
+        return;
+      }
+      for (const f of foundNow.current) {
+        const before = asked.current[f.id]?.state;
+        const now = answers[f.id]?.state;
+        if (before !== now) {
+          ui('access', `${f.name}: ${now || 'unknown'}`);
+        }
+        if (
+          before === 'pending' &&
+          accessAllowed(answers[f.id]) &&
+          answers[f.id]
+        ) {
+          onChoose({ id: f.id, name: f.name, address: f.address }); // approved meanwhile: connected
+        }
+      }
+      asked.current = answers;
+      setAccess(answers);
+      const waiting = Object.values(answers).some(a => a?.state === 'pending');
+      timer = setTimeout(look, waiting ? 4000 : 30000);
+    };
+    look();
+    return () => {
+      live = false;
+      if (timer) {
+        clearTimeout(timer);
+      }
+    };
+    // asked again when the libraries found change
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [found.map(f => f.id + f.address).join(' ')]);
   const [text, setText] = useState('');
   const [counts, setCounts] = useState<Record<Source, number> | null>(null);
   const [allowed, setAllowed] = useState(true);
@@ -68,10 +127,16 @@ export function Libraries({
   };
   useEffect(() => {
     settings.typed().then(setTyped);
+    settings.roaming().then(setRoaming);
     if (localAvailable) {
       refreshCounts();
     }
   }, []);
+  useEffect(() => {
+    // the public addresses as kept now: learned at each connection (App.tsx rememberPublic)
+    const timer = setTimeout(() => settings.known().then(setKnown), 300);
+    return () => clearTimeout(timer);
+  }, [currentId, currentAddress]);
   const chooseSource = (source: Source) => {
     ui('library', `this phone: ${source}`);
     const address = sourceAddress(source);
@@ -117,6 +182,7 @@ export function Libraries({
     current: boolean,
     onLongPress?: () => void,
     indent = 0,
+    extra?: React.ReactNode,
   ) => (
     <Pressable
       key={key}
@@ -143,13 +209,101 @@ export function Libraries({
         <Text style={{ color: p.dim, fontSize: 12, marginTop: 2 }}>
           {subtitle}
         </Text>
+        {extra}
       </View>
-      {(connecting === subtitle ||
+      {((!!connecting && bare(connecting) === subtitle) ||
         (connecting?.startsWith(LOCAL) && current)) && (
         <ActivityIndicator color={p.dim} />
       )}
     </Pressable>
   );
+
+  // A LAN library's address away from home (told once this phone is allowed), and its roaming switch
+  // Under a LAN library: this phone's access to it, then its address away from home and the roaming switch (offered
+  // once access is allowed; while on, always, to turn it off)
+  const status = (id: string, lan: string) => {
+    const state = access[id];
+    const line =
+      state?.state === 'pending' ? (
+        <Text style={[styles.status, { color: p.accent }]}>
+          {state.message || 'Waiting for approval'}
+        </Text>
+      ) : state?.state === 'denied' || state?.state === 'revoked' ? (
+        <Text style={[styles.status, styles.refused]}>
+          {state.message || `Access ${state.state}`}
+        </Text>
+      ) : state?.state === 'approved' ? (
+        <Text style={[styles.status, { color: p.dim }]}>
+          Access approved{state.number ? ` (client ${state.number})` : ''}
+        </Text>
+      ) : null;
+    const allowed = accessAllowed(state) && !!state;
+    // its public address only once allowed (or roaming on: to turn it off)
+    const roam = allowed || roaming[id] ? away(id, allowed, lan) : undefined;
+    return line || roam ? (
+      <>
+        {line}
+        {roam}
+      </>
+    ) : undefined;
+  };
+
+  // Whether the library shown was reached through its public address (the tunnel), not its LAN one
+  const throughPublic = (id: string) =>
+    id === currentId &&
+    !!currentAddress &&
+    !!known[id]?.public?.includes(currentAddress);
+  // A library's first line: the address it is reached at (the one connected to, for the library shown)
+  const reachedAt = (id: string, usual: string) =>
+    bare(id === currentId && currentAddress ? currentAddress : usual);
+
+  // Its second line: the other address (topology): reached on the LAN, its public one ("Away from home"); reached
+  // through the tunnel, its LAN one ("On the LAN"); with the roaming switch where the LAN is there (roamable)
+  const away = (id: string, allowed: boolean, lan: string, roamable = true) => {
+    const url = known[id]?.public?.[0];
+    if (!url) {
+      return undefined;
+    }
+    const on = !!roaming[id];
+    const other =
+      throughPublic(id) || !roamable
+        ? `On the LAN: ${bare(lan)}`
+        : `Away from home: ${bare(url)}`;
+    const toggle = () => {
+      const next = { ...roaming, [id]: !on };
+      if (on) {
+        delete next[id];
+      }
+      setRoaming(next);
+      settings.setRoaming(next);
+      onRoaming(id, !on);
+    };
+    return (
+      <View style={styles.away}>
+        <Text style={{ color: p.dim, fontSize: 12, flex: 1 }}>{other}</Text>
+        {roamable && (allowed || on) && (
+          <Pressable
+            onPress={toggle}
+            hitSlop={6}
+            style={[
+              styles.roaming,
+              { backgroundColor: on ? p.accent : p.button },
+            ]}
+          >
+            <Text
+              style={{
+                color: on ? '#000' : p.text,
+                fontSize: 12,
+                fontWeight: '600',
+              }}
+            >
+              {on ? 'Roaming on' : 'Enable roaming'}
+            </Text>
+          </Pressable>
+        )}
+      </View>
+    );
+  };
 
   return (
     <View style={{ flex: 1, backgroundColor: p.window }}>
@@ -251,14 +405,59 @@ export function Libraries({
           row(
             f.key,
             f.name,
-            f.address,
+            reachedAt(f.id, f.address),
             () => {
               ui('library', `${f.name} ${f.address}`);
               onChoose({ id: f.id, name: f.name, address: f.address });
             },
             f.id === currentId,
+            undefined,
+            0,
+            status(f.id, f.address),
           ),
         )}
+        {Object.entries(known)
+          .filter(([id]) => !found.some(f => f.id === id))
+          .map(([id, k], index) => (
+            <React.Fragment key={`away:${id}`}>
+              {index === 0 && (
+                <Text style={[styles.section, { color: p.dim }]}>
+                  AWAY FROM HOME
+                </Text>
+              )}
+              {row(
+                `away:${id}`,
+                k.name,
+                reachedAt(id, k.public[0]),
+                () => {
+                  ui('library', `${k.name} away`);
+                  onChoose({
+                    id,
+                    name: k.name,
+                    address: k.address,
+                    public: k.public,
+                  });
+                },
+                id === currentId,
+                () =>
+                  Alert.alert(k.name, k.public.join('\n'), [
+                    {
+                      text: 'Forget',
+                      style: 'destructive',
+                      onPress: () => {
+                        const rest = { ...known };
+                        delete rest[id];
+                        setKnown(rest);
+                        settings.setKnown(rest);
+                      },
+                    },
+                    { text: 'Cancel', style: 'cancel' },
+                  ]),
+                0,
+                away(id, true, k.address, false),
+              )}
+            </React.Fragment>
+          ))}
         <Text style={[styles.section, { color: p.dim }]}>BY ADDRESS</Text>
         <View style={styles.addRow}>
           <TextInput
@@ -361,4 +560,13 @@ const styles = StyleSheet.create({
   },
   error: { color: '#ff6b5a', marginHorizontal: 12, marginTop: 12 },
   waiting: { margin: 10 },
+  away: { flexDirection: 'row', alignItems: 'center', marginTop: 6 },
+  status: { fontSize: 12, marginTop: 4 },
+  refused: { color: '#ff6b5a' },
+  roaming: {
+    borderRadius: 12,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    marginLeft: 8,
+  },
 });

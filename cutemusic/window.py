@@ -2065,7 +2065,14 @@ class MainWindow(QMainWindow):
             self.library_server.stop()
 
     def _libraries_found(self, libraries):
-        self.browser.source.set_libraries(libraries + self._connected + self.web.sources())
+        """The libraries on the LAN, those connected by address, and those seen with public addresses that are not
+        on the LAN now (away from home: "<name> (away)", read through them)."""
+        from cutemusic.sharing import known_libraries
+        here = {entry.get('id') for entry in libraries + self._connected}
+        away = [dict(name=f'{entry["name"]} (away)', id=identifier, address=entry.get('address') or entry['public'][0],
+                     public=entry['public']) for identifier, entry in known_libraries().items()
+                if identifier not in here and entry.get('public')]
+        self.browser.source.set_libraries(libraries + self._connected + away + self.web.sources())
 
     _connected = []
 
@@ -2098,12 +2105,27 @@ class MainWindow(QMainWindow):
         import threading
         from cutemusic.sharing import fetch_library
 
+        from cutemusic.sharing import AccessRefused, known_libraries
+        public = library.get('public') or (known_libraries().get(library.get('id')) or {}).get('public') or []
+
         def read():
-            try:
-                name, identifier, tracks = fetch_library(library['address'])
-                util.call_in_gui_thread(self._remote_library, dict(library, name=name, id=identifier), tracks, None)
-            except (OSError, ValueError) as e:
-                util.call_in_gui_thread(self._remote_library, library, [], str(e))
+            error = None
+            for address in [library['address']] + [url for url in public if url != library['address']]:
+                try:
+                    name, identifier, tracks, published = fetch_library(address)
+                except AccessRefused as e:
+                    error = str(e)
+                    break
+                except (OSError, ValueError) as e:
+                    error = error or str(e)         # the LAN's error, when the public ones fail too
+                    log.info(f'[sharing] {library["name"]} at {address}: {e}')
+                    continue
+                if address != library['address']:
+                    log.info(f'[sharing] {library["name"]}: away from home, through {address}')
+                util.call_in_gui_thread(self._remote_library, dict(library, name=name, id=identifier, address=address,
+                                                                   public=published, lan=library['address']), tracks, None)
+                return
+            util.call_in_gui_thread(self._remote_library, library, [], error)
         threading.Thread(target=read, name='remote library', daemon=True).start()
 
     def _remote_library(self, library, tracks, error):
@@ -2111,11 +2133,14 @@ class MainWindow(QMainWindow):
             log.warning(f'[sharing] {library["address"]}: {error}')
             self.browser.status.setText(f'Cannot read the library of {library["name"]}: {error}')
             return
-        from cutemusic.sharing import cache_root
+        from cutemusic.sharing import cache_root, remember_library
+        remember_library(library['id'], library['name'].removesuffix(' (away)'), library.get('lan') or library['address'],
+                         library.get('public') or [])
         if library['address'] not in [entry['address'] for entry in self.discovery.libraries.values()] and \
-                library['address'] not in [entry['address'] for entry in self._connected]:
+                library['address'] not in [entry['address'] for entry in self._connected] and \
+                library['address'] not in library.get('public', []):     # (through a public address: "(away)" already)
             self._connected = self._connected + [library]       # connected by address: kept in the list
-            self._libraries_found(list(self.discovery.libraries.values()))
+        self._libraries_found(list(self.discovery.libraries.values()))
         self.remote = library
         self.browser.source.set_current(library)
         self.browser.set_tracks(tracks, cache_root(library['id']))

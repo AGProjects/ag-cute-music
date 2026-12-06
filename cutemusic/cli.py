@@ -14,6 +14,19 @@
   ag-cute-music --requests                  the clients waiting for approval (approval on)
   ag-cute-music --approve N | --deny N      a client's request answered (N: its number, --requests, --clients)
   ag-cute-music --revoke N                  client N refused from now on, approval on or off (--approve N: back)
+  ag-cute-music --forget N|all              client N's entry removed (stale: an old app at a phone's address), or
+                                            all of them (pairing again from scratch, numbered from 1); back, each is
+                                            a new client (approval on: waiting for --approve)
+  ag-cute-music --public-url URL            the address the library is reached at from the Internet (a port forwarded
+                                            on the router: http(s)://host[:port]); told to the clients on the LAN,
+                                            which try it when away from home; --public-url none: none
+  ag-cute-music --tunnel [PORT]             a public port registered with ag-cute-tunnels (installed, this computer one of its
+                                            clients, its service up: ag-cute-tunnels --enable) tunnelled to the
+                                            service's port (PORT, else the running service's, else 47100), https at
+                                            the tunnels' server; its address remembered and told to the clients
+  ag-cute-music --no-tunnel                 the tunnel given up (at the tunnels server too)
+                                            (either turned on: approval too, --approval: anyone on the Internet
+                                            could reach the library otherwise)
   ag-cute-music --headless [--music FOLDER] [--name NAME] [--port PORT] [--rescan MINUTES]
                                             the service: the music folder shared on the LAN with no window
                                             (cutemusic.headless; port 47100 by default, another free one when
@@ -38,7 +51,8 @@ import urllib.request
 __all__ = ['main', 'wants_cli', 'OPTIONS']
 
 
-OPTIONS = ('--status', '--show-config', '--clients', '--json', '--approval', '--requests', '--approve', '--deny', '--revoke')
+OPTIONS = ('--status', '--show-config', '--clients', '--json', '--approval', '--requests', '--approve', '--deny', '--revoke',
+           '--forget', '--public-url', '--tunnel', '--no-tunnel', '--public-tunnel', '--no-public-tunnel')
 UNIT = 'ag-cute-music-share'        # systemd/ag-cute-music-share.service
 WEB_PORT = 47101        # cutemusic.web.PORT
 ACTIVE = 120        # a client seen in the last 2 minutes: active
@@ -95,11 +109,13 @@ def _listening(port):
         return False
 
 
-def _local(port, endpoint, timeout=5):
-    """GET http://127.0.0.1:port/endpoint (no proxy): its JSON, None when it does not answer it."""
+def _local(share, endpoint, timeout=5):
+    """GET http://127.0.0.1:<its port>/endpoint (no proxy; its secret): its JSON, None when it does not answer it."""
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    request = urllib.request.Request(f'http://127.0.0.1:{share["port"]}{endpoint}',
+                                     headers={'X-AGCuteMusic-Local': share.get('secret') or ''})
     try:
-        with opener.open(f'http://127.0.0.1:{port}{endpoint}', timeout=timeout) as answer:
+        with opener.open(request, timeout=timeout) as answer:
             return json.loads(answer.read())
     except (OSError, ValueError):
         return None
@@ -159,7 +175,7 @@ def _config():
         user = getpass.getuser()
     shares = _shares()
     for share in shares:
-        clients = _local(share['port'], '/clients') if share['listening'] else None
+        clients = _local(share, '/clients') if share['listening'] else None
         share['clients'] = None if clients is None else len(clients)
         share['active'] = None if clients is None else sum(1 for client in clients if time.time() - client['last'] < ACTIVE)
     web_port = util.settings().value('web/port', WEB_PORT, type=int)       # web.port(), without its widgets
@@ -172,9 +188,29 @@ def _config():
         name=sharing.library_name(), id=sharing.library_id(), addresses=sharing._addresses(),
         zeroconf=sharing.zeroconf is not None, default_port=sharing.PORT,
         shares=shares, systemd=_systemd(),
-        web=dict(on=util.settings().value('web/on', False, type=bool), port=web_port, listening=_listening(web_port)),
+        web=dict(on=util.settings().value('web/on', False, type=bool), port=web_port, listening=_listening(web_port),
+                 tunnel=_web_tunnel()),
         window_sharing=util.settings().value('sharing/on', False, type=bool),
-        access=_access_summary())
+        access=_access_summary(), away=_away(shares))
+
+
+def _web_tunnel():
+    """The web page's tunnel (tunnel.py), as ag-cute-tunnels has it now; None: off."""
+    from cutemusic import public
+    return public.tunnel_status('web')
+
+
+def _away(shares):
+    """Away from home: the address given, the tunnel (asked of ag-cute-tunnels now), what the services tell."""
+    from cutemusic import public
+    settings = public._settings()
+    tunnel = None
+    if public.tunnel_on():
+        tunnel = public.tunnel_status()
+    return dict(public_url=settings.value('sharing/public_url', '', type=str), tunnel=tunnel,
+                tunnels_installed=public.tunnels_command() is not None, tunnels_client=public._registered(),
+                told=sorted({url for share in shares for url in share.get('public') or []}),
+                urls=public.public_urls())
 
 
 def _access_summary():
@@ -225,11 +261,54 @@ def _status(as_json):
     print(f'Access: approval {"on (only the clients approved)" if approval["approval"] else "off (anyone on the LAN)"}; '
           f'{approval["known"]} clients known, {approval["pending"]} waiting'
           + (' (--requests)' if approval['pending'] else '') + (f', {approval["refused"]} refused' if approval['refused'] else ''))
+    _print_away(config)
     web = config['web']
     print()
     print(f'Web page (File -> Web libraries...): {"on" if web["on"] else "off"}, port {web["port"]}, '
           + (f'listening: {_urls(config["addresses"], web["port"])}' if web['listening'] else 'not listening (the window serves it)'))
+    _print_tunnel(web['tunnel'], 'off (Web libraries...: Public address)', web['port'] if web['listening'] else None)
     return 0 if config['shares'] else 3
+
+
+def _print_away(config):
+    away = config['away']
+    service_port = next((share['port'] for share in config['shares'] if share.get('headless')), None)
+    print()
+    print('Away from home (told to the clients on the LAN, tried when they are away):')
+    print(f'  public URL   {away["public_url"] or "none (--public-url URL)"}')
+    installed = ('ag-cute-tunnels ' + (f'client {away["tunnels_client"]}' if away['tunnels_client'] else 'installed, '
+                 'this computer not a client yet')) if away['tunnels_installed'] else 'ag-cute-tunnels not installed'
+    _print_tunnel(away['tunnel'], f'off (--tunnel; {installed})', service_port)
+    if config['shares']:
+        told = away['told']
+        print(f'  told         {", ".join(told) if told else "nothing"}' +
+              ('' if set(told) == set(away['urls']) else f'  (the service tells {", ".join(away["urls"]) or "nothing"} within 30 s)'))
+    if away['urls'] and not config['access']['approval']:
+        print('  WARNING      approval is off: anyone reaching the public address can use the library (--approval on)')
+
+
+def _print_tunnel(tunnel, off, port):
+    """A tunnel of ag-cute-tunnels (public.py): its state, address, whether its client runs here, its target (port:
+    what it should be)."""
+    if tunnel is None:
+        print(f'  tunnel       {off}')
+        return
+    status = tunnel.get('status') or 'unknown'
+    line = {'accepted': 'accepted', 'pending': 'waiting for the operator of the tunnels server to accept it',
+            'rejected': 'rejected by the operator of the tunnels server',
+            'missing': 'gone from the tunnels server (ask again: --tunnel, or the dialog)'}.get(status, status)
+    print(f'  tunnel       {line}' + (f', via ag-cute-tunnels client {tunnel["client"]}' if tunnel.get('client') else ''))
+    if tunnel.get('url'):
+        print(f'  address      {tunnel["url"]}' + ('' if tunnel.get('tls_ended') or tunnel.get('tls') == 'terminate' else ' (no TLS)'))
+    if tunnel.get('online') is not None and not tunnel.get('error'):
+        print('  connected    ' + ('yes: the tunnel is up' + (f', {tunnel["visitors"]} visitors now' if tunnel.get('visitors') else '')
+                                  if tunnel['online'] else 'NO: ag-cute-tunnels does not run here (ag-cute-tunnels --enable; '
+                                  'ag-cute-tunnels --status)'))
+    if tunnel.get('target'):
+        mismatch = port is not None and tunnel['target'] != port
+        print(f'  target       127.0.0.1:{tunnel["target"]}' + (f'  NOT THE PORT LISTENING ({port}): ask again' if mismatch else ''))
+    if tunnel.get('error'):
+        print(f'  checked      {_ago(tunnel.get("checked"))}; now: {tunnel["error"]}')
 
 
 def _print_share(share, addresses):
@@ -274,9 +353,10 @@ def _known():
     clients = {key: dict(entry, key=key, requests=0, files=0, bytes=0, refused=0, last=None, file=None, file_at=None, agent='',
                          seen_by=[]) for key, entry in data['clients'].items()}
     for share in _shares():
-        live = _local(share['port'], '/clients') if share['listening'] else None
+        live = _local(share, '/clients') if share['listening'] else None
         for item in live or []:
-            client = clients.setdefault(item['key'], dict(key=item['key'], number=None, state='local', name='', device='', address='',
+            local = item.get('address') in ('127.0.0.1', '::1', '::ffff:127.0.0.1') and not item['key'].startswith('id:')
+            client = clients.setdefault(item['key'], dict(key=item['key'], number=None, state='local' if local else 'unknown', name='', device='', address='',
                                                           first=item['first'], requests=0, files=0, bytes=0, refused=0, last=None,
                                                           file=None, file_at=None, agent='', seen_by=[]))
             for what in ('requests', 'files', 'bytes', 'refused'):
@@ -309,10 +389,22 @@ def _clients(as_json):
     return 0
 
 
+def _device_text(client):
+    """What the client is, without its name repeated (phones before 2.0.0 told their model in both)."""
+    device, name = client.get('device') or _device(client.get('agent')), (client.get('name') or '').strip()
+    if name and device:
+        parts = [part.strip() for part in device.split(',')]
+        kept = [part for part in parts if name.lower() not in part.lower()]
+        device = ', '.join(kept or parts)
+    return device
+
+
 def _access(client, approval):
     state = client['state']
     if state == 'local':
         return 'this computer'
+    if state == 'unknown':
+        return 'not known'      # forgotten, not back since
     if state == 'seen':
         return 'allowed' if not approval else 'not approved'
     return state
@@ -324,7 +416,7 @@ def _clients_table(clients, approval):
         last = (_ago(client['last']) + (' *' if time.time() - client['last'] < ACTIVE else '')) if client['last'] else ''
         song = os.path.splitext(os.path.basename(client['file']))[0] if client.get('file') else ''
         rows.append((str(client['number']) if client.get('number') else '-', _access(client, approval), client['name'] or '',
-                     client['device'] or _device(client['agent']), client['address'] or '', _ago(client['first']), last,
+                     _device_text(client), client['address'] or '', _ago(client['first']), last,
                      f'{client["requests"]:,}' if client['seen_by'] else '', f'{client["files"]:,}' if client['seen_by'] else '',
                      _size(client['bytes']) if client['seen_by'] else '', song))
     headers = ('#', 'Access', 'Name', 'Device', 'Address', 'First seen', 'Last seen', 'Requests', 'Songs', 'Sent', 'Last song')
@@ -340,7 +432,7 @@ def _clients_table(clients, approval):
     for row in rows:
         print(line(row))
     print(f'\n  * active: seen in the last {ACTIVE // 60} min. Last seen and the counts: since the service started.')
-    print('  --approve N   --deny N   --revoke N')
+    print('  --approve N   --deny N   --revoke N   --forget N')
 
 
 def _requests(as_json):
@@ -363,6 +455,66 @@ def _requests(as_json):
 
 def _who(entry):
     return f'{entry["number"]} ({entry["name"] or entry["address"]})'
+
+
+def _approval_for_public():
+    from cutemusic import access
+    if access.load()['approval']:
+        return
+    approved = access.set_approval(True)
+    print('approval on: with a public address only the clients approved may use the library (--approval off: anyone)')
+    for entry in approved:
+        print(f'  {_who(entry)}: approved (seen before)')
+
+
+def _public(options):
+    """--public-url, --tunnel, --no-tunnel; 1 when one failed."""
+    from cutemusic import public
+    failed = 0
+    if options.public_url is not None:
+        settings = public._settings()
+        if options.public_url.lower() in ('', 'none', 'off'):
+            settings.remove('sharing/public_url')
+            print('no public URL')
+        else:
+            url = public.normalized(options.public_url)
+            if not url:
+                print(f'{options.public_url}: not an address (http(s)://host[:port])', file=sys.stderr)
+                return 1
+            settings.setValue('sharing/public_url', url)
+            print(f'public URL: {url}')
+            _approval_for_public()
+        settings.sync()
+    if options.no_public_tunnel:
+        try:
+            print('tunnel given up' if public.release() else 'tunnel off')
+        except RuntimeError as e:
+            print(f'tunnel off here; at the tunnels server: {e}', file=sys.stderr)
+            failed = 1
+    elif options.public_tunnel is not None:
+        port = options.public_tunnel or next((share['port'] for share in _shares() if share.get('headless')), None)
+        if port is None:
+            from cutemusic.sharing import PORT
+            port = PORT
+        try:
+            state = public.register(int(port))
+        except (RuntimeError, ValueError) as e:
+            print(str(e), file=sys.stderr)
+            return 1
+        if state.get('status') == 'accepted':
+            print(f'tunnel accepted: {state["url"]} -> 127.0.0.1:{port}')
+        elif state.get('status') == 'pending':
+            print('tunnel requested: waiting for the operator of the tunnels server to accept it (the service learns its '
+                  'address when accepted; ag-cute-music --status)')
+        else:
+            print(f'tunnel {state.get("status")}: {state.get("message") or ""}'.rstrip(': '), file=sys.stderr)
+            failed = 1
+        if state.get('status') in ('accepted', 'pending'):
+            _approval_for_public()
+    if options.public_url is not None or options.public_tunnel is not None or options.no_public_tunnel:
+        if any(share.get('headless') for share in _shares()):
+            print('the service tells its clients within 30 s')
+    return failed
 
 
 def _answer(options):
@@ -389,6 +541,18 @@ def _answer(options):
         except access.AccessError as e:
             print(str(e), file=sys.stderr)
             failed = 1
+    if options.forget is not None:
+        try:
+            gone = access.forget(options.forget)
+            for entry in gone:
+                print(f'{_who(entry)}: forgotten')
+            if str(options.forget) == 'all':
+                on = access.load()['approval']
+                print(f'{len(gone)} clients forgotten; ' + ('approval is on: each one asks again (--requests, --approve N)'
+                                                            if on else 'approval is off: each one is let in again (--approval on)'))
+        except access.AccessError as e:
+            print(str(e), file=sys.stderr)
+            failed = 1
     return failed
 
 
@@ -406,8 +570,18 @@ def main(arguments=None):
     parser.add_argument('--approve', metavar='N', help=argparse.SUPPRESS)
     parser.add_argument('--deny', metavar='N', help=argparse.SUPPRESS)
     parser.add_argument('--revoke', metavar='N', help=argparse.SUPPRESS)
+    parser.add_argument('--forget', metavar='N', help=argparse.SUPPRESS)
+    parser.add_argument('--public-url', metavar='URL', help=argparse.SUPPRESS)
+    parser.add_argument('--tunnel', '--public-tunnel', dest='public_tunnel', nargs='?', const=0, type=int, metavar='PORT',
+                        help=argparse.SUPPRESS)
+    parser.add_argument('--no-tunnel', '--no-public-tunnel', dest='no_public_tunnel', action='store_true', help=argparse.SUPPRESS)
     options = parser.parse_args(arguments)
-    if any(value is not None for value in (options.approval, options.approve, options.deny, options.revoke)):
+    if options.public_url is not None or options.public_tunnel is not None or options.no_public_tunnel:
+        failed = _public(options)
+        if options.status:
+            _status(options.json)
+        return failed
+    if any(value is not None for value in (options.approval, options.approve, options.deny, options.revoke, options.forget)):
         failed = _answer(options)
         if options.requests:
             _requests(options.json)

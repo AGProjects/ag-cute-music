@@ -9,8 +9,6 @@ SHARE := $(PKG)/usr/share/ag-cute-music
 override_dh_auto_install:
 	# the application, run from /usr/share/ag-cute-music (bin/ag-cute-music puts it on the path)
 	for file in cutemusic/*.py; do install -D -m 644 $$file $(SHARE)/$$file; done
-	# shootback's slaver: the web page's public port (cutemusic/tunnel.py)
-	for file in shootback/*.py; do install -D -m 644 $$file $(SHARE)/$$file; done
 	install -D -m 755 bin/ag-cute-music $(SHARE)/bin/ag-cute-music
 	install -D -m 644 icons/ag-cute-music.svg $(SHARE)/icons/ag-cute-music.svg
 	install -D -m 755 debian/ag-cute-music.sh $(PKG)/usr/bin/ag-cute-music

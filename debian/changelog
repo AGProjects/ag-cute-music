@@ -1,3 +1,12 @@
+ag-cute-music (2.0.0) unstable; urgency=medium
+
+  * Command line: --status, --clients of the libraries shared on the LAN
+  * Access to the shared library: --approval, --requests, --approve, --deny, --revoke; clients identified (desktop and mobile)
+  * Away from home: the library's public addresses (--public-url, --public-tunnel with ag-cute-tunnels) told to its clients, tried when it is not on the LAN
+  * Mobile: the theme in the app's menu (System, Light, Dark)
+
+ -- AG Projects <support@ag-projects.com>  Sun, 06 Dec 2026 12:09:06 +0000
+
 ag-cute-music (1.5.3) unstable; urgency=medium
 
   * Bug fixes

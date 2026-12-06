@@ -74,9 +74,6 @@ def main():
     if sys.argv[1:2] == ['--negatives']:     # the negatives made in a process of their own (negatives.py)
         from cutemusic.negatives import worker_main
         return worker_main()
-    if sys.argv[1:2] == ['--tunnel']:        # the web page's public port: the shootback slaver (tunnel.py)
-        from cutemusic.tunnel import main as tunnel
-        return tunnel(sys.argv[2:])
     from cutemusic.cli import wants_cli
     if any(argument in ('-h', '--help') for argument in sys.argv[1:]) or \
             (wants_cli(sys.argv[1:]) and '--headless' not in sys.argv[1:]):     # --status, --clients: no window (cli.py)

@@ -3,8 +3,13 @@
 artists, albums or songs into their own music folder.
 
 - LibraryServer: the music folder shared (File -> Share my library on the LAN; always with --headless):
-    GET /info                   {name, id, app, version, tracks}
-    GET /library                {name, id, tracks: [{tags..., path: relative to the music folder}]}
+    GET /info                   {name, id, app, version, tracks, public, access}; access: the asker's own, answered
+                                even when refused: {state: approved|allowed|pending|denied|revoked, number, message}
+    GET /library                {name, id, public, tracks: [{tags..., path: relative to the music folder}]}
+                                public: its addresses away from home (public.py), lan: its addresses on the
+                                LAN; the clients keep them. Both told only to a client allowed (approved, or
+                                approval off): one waiting or refused knows only the address it came by (the LAN's,
+                                or the tunnel's); the public ones never in the Bonjour announcement
     GET /file?path=<relative>   a music file (or its .lrc/.txt, or an image of its folder); ranges served
     GET /file/<relative>        the same, the path in the URL (players that go by the URL's extension: AVPlayer)
     GET /extras?path=<relative> the .lrc/.txt of the same name and the images in its folder: [relative paths]
@@ -13,7 +18,8 @@ artists, albums or songs into their own music folder.
     GET /lyrics?path=<relative> a song's lyrics as the player reads them (.lrc/.txt, in the tags, online): text/plain
     GET /levels?path=<relative> a song's levels and spectrum, worked out ahead (levels.py): the app's VU meter
     GET /clients                the computers and phones that fetched from it, since it started (this computer
-                                only: 127.0.0.1; ag-cute-music --clients)
+                                only: 127.0.0.1 and header X-AGCuteMusic-Local: the secret in its status file;
+                                ag-cute-music --clients)
   Only files under the music folder, of those kinds. Who may use it: access.py (approval off, as by default: anyone
   on the LAN but the clients refused with --deny or --revoke; on: only those approved); a client refused gets 403
   with {error: 'access', state, number, message}. Clients tell who they are: header X-AGCuteMusic-Client-Id (or
@@ -128,7 +134,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         library = self.server.library
         address = self.client_address[0]
         if url.path == '/clients':
-            if address not in LOOPBACK:
+            if address not in LOOPBACK or self.headers.get('X-AGCuteMusic-Local', '') != library.secret:
                 self.send_error(403)
                 return
             self._json(library.clients())
@@ -144,9 +150,12 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         try:
             if url.path == '/info':
                 self._json({'name': library.name, 'id': library.id, 'app': APP_NAME, 'version': __version__,
-                            'tracks': len(library.tracks), 'endpoints': ENDPOINTS})
+                            'tracks': len(library.tracks), 'endpoints': ENDPOINTS,
+                            'public': library.public if refused is None else [], 'lan': self._lan(refused),
+                            'access': self._access(refused)})
             elif url.path == '/library':
-                self._json({'name': library.name, 'id': library.id, 'tracks': library.shared_tracks()})
+                self._json({'name': library.name, 'id': library.id, 'public': library.public, 'lan': self._lan(None),
+                            'tracks': library.shared_tracks()})
             elif url.path == '/extras':
                 path = self._local(relative)
                 if path is None:
@@ -189,13 +198,33 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError):
             pass
 
-    def _refuse(self, client):
+    def _lan(self, refused):
+        """The library's addresses on the LAN, for a client allowed (refused: none)."""
+        if refused is not None:
+            return []
+        return [f'http://{address}:{self.server.library.port}' for address in _addresses()]
+
+    def _access(self, refused):
+        """The asker's access, as /info tells it: {state, number, message}."""
+        if refused is not None:
+            return self._refusal(refused)
+        entry = access.load()['clients'].get(getattr(self, '_key', ''))
+        if entry is None:       # this computer (trusted), or not recorded
+            return dict(state='allowed', number=None, message='')
+        state = 'approved' if entry['state'] == 'approved' else 'allowed'
+        return dict(state=state, number=entry.get('number'), message='')
+
+    def _refusal(self, client):
         state, number = client.get('state'), client.get('number')
         if state == 'pending' or (state == 'seen' and access.load().get('approval')):
+            state = 'pending'
             message = f'Waiting for approval on {library_name()}: ag-cute-music --approve {number} there'
         else:
             message = f'Access {state} by {library_name()} (client {number})'
-        body = json.dumps(dict(error='access', state=state, number=number, message=message)).encode('utf-8')
+        return dict(state=state, number=number, message=message)
+
+    def _refuse(self, client):
+        body = json.dumps(dict(error='access', **self._refusal(client))).encode('utf-8')
         self.send_response(403)
         self.send_header('Content-Type', 'application/json')
         self.send_header('Content-Length', str(len(body)))
@@ -303,6 +332,14 @@ class LibraryServer(object):
         self._clients_lock = threading.Lock()
         self._state = dict(headless=False)
         self._started = None
+        self.public = []                # its public addresses (public.py), told to the clients
+        self.trust_loopback = True      # False while tunnelled: the visitors from the Internet come from 127.0.0.1
+        self.secret = uuid.uuid4().hex      # /clients: only who can read the status file (cli.py)
+
+    def set_public(self, urls, tunnelled):
+        if list(urls) != self.public or self.trust_loopback == tunnelled:
+            self.public, self.trust_loopback = list(urls), not tunnelled
+            self._write_status()
 
     def set_library(self, tracks, root):
         with self._lock:
@@ -321,11 +358,12 @@ class LibraryServer(object):
         if self._server is None:
             return
         status = dict(self._state, pid=os.getpid(), port=self.port, root=self.root, name=self.name, id=self.id,
-                      version=__version__, started=self._started, tracks=len(self.tracks))
+                      version=__version__, started=self._started, tracks=len(self.tracks), public=self.public,
+                      trust_loopback=self.trust_loopback, secret=self.secret)
         try:
             os.makedirs(STATUS_DIR, mode=0o700, exist_ok=True)
             partial = self._status_path() + '.part'
-            with open(partial, 'w') as f:
+            with os.fdopen(os.open(partial, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), 'w') as f:
                 json.dump(status, f)
             os.replace(partial, self._status_path())
         except OSError as e:
@@ -335,7 +373,7 @@ class LibraryServer(object):
         """A request from the client key (its id, else its address): who it is, when, what it fetched; recorded in
         access.py when new or changed. None when it may use the library, else its access entry (refused)."""
         now = time.time()
-        local = address in LOOPBACK         # this computer: never refused, not in access.json
+        local = address in LOOPBACK and self.trust_loopback     # this computer: never refused, not in access.json
         entry = None
         if not local:
             data = access.load()
@@ -421,6 +459,11 @@ class LibraryServer(object):
             return False
         self._server.library = self
         self.port = self._server.server_address[1]
+        try:
+            from cutemusic import public
+            self.public, self.trust_loopback = public.public_urls(), not public.tunnel_on()
+        except Exception as e:
+            log.warning(f'[sharing] public addresses: {e!r}')
         self._started = time.time()
         threading.Thread(target=self._server.serve_forever, name='sharing', daemon=True).start()
         log.info(f'[sharing] {self.root} shared as {self.name!r} on port {self.port}')
@@ -536,6 +579,7 @@ class Discovery(QObject):
                     return
                 entry = {'name': properties.get('name') or name.split('.')[0], 'id': properties.get('id', name),
                          'address': f'http://{addresses[0]}:{info.port}'}
+
                 util.call_in_gui_thread(discovery._add, name, entry)
 
             def update_service(self, zc, kind, name):
@@ -614,7 +658,8 @@ def _whoami():
 
 
 def fetch_library(address):
-    """(name, id, [Track]) of the library shared at address (http://host:port)."""
+    """(name, id, [Track], public) of the library shared at address (http://host:port); public: its addresses away
+    from home (public.py)."""
     with _get(address, '/library') as response:
         data = json.loads(response.read())
     identifier = data.get('id') or address
@@ -629,7 +674,32 @@ def fetch_library(address):
         track['remote'] = address
         track['path'] = os.path.join(cache, *relative.split('/'))
         tracks.append(track)
-    return data.get('name') or address, identifier, tracks
+    public = [url for url in data.get('public') or [] if isinstance(url, str) and url.startswith(('http://', 'https://'))]
+    return data.get('name') or address, identifier, tracks, public
+
+
+def known_libraries():
+    """The libraries seen with public addresses: {id: {name, address (on the LAN), public}} (sharing/known)."""
+    try:
+        known = json.loads(util.settings().value('sharing/known', '{}', type=str))
+        return known if isinstance(known, dict) else {}
+    except ValueError:
+        return {}
+
+
+def remember_library(identifier, name, address, public):
+    """A library read: its public addresses kept (forgotten when it has none any more)."""
+    if not identifier:
+        return
+    known = known_libraries()
+    if public:
+        lan = address if address not in public else (known.get(identifier) or {}).get('address', '')
+        known[identifier] = dict(name=name, address=lan, public=public)
+    elif identifier in known and address not in known[identifier].get('public', []):
+        del known[identifier]
+    else:
+        return
+    util.settings().setValue('sharing/known', json.dumps(known))
 
 
 def download(address, relative, destination):

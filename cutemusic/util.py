@@ -276,7 +276,7 @@ def reveal(paths):
 
 
 def self_executable():
-    """The program that runs this application again with arguments of its own (--negatives, --tunnel): a standalone
+    """The program that runs this application again with arguments of its own (--negatives): a standalone
     build's own executable (the Windows .exe; on macOS the app's, Contents/MacOS/<CFBundleExecutable>, not py2app's
     Contents/MacOS/python next to it, which is only the interpreter), else None (run from a checkout)."""
     import sys

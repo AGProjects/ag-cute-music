@@ -11,12 +11,14 @@ for a NAS or a server. The folder is read (and read again every --rescan minutes
 
 As a systemd user service: systemd/ag-cute-music-share.service. While it runs: ag-cute-music --status (its port,
 folder, tracks, scans), ag-cute-music --clients (who uses it), --approval on|off, --approve N, --deny N,
---revoke N (who may: access.py).
+--revoke N (who may: access.py). Away from home: --public-url URL, --tunnel (public.py), looked at again
+every 30 s (the address given) and every 10 minutes (the tunnel, asked of ag-cute-tunnels).
 """
 
 import os
 import signal
 import sys
+import threading
 import time
 
 from PyQt6.QtCore import QCoreApplication, QTimer
@@ -87,6 +89,45 @@ def main():
         application.quit()
     signal.signal(signal.SIGINT, stop)
     signal.signal(signal.SIGTERM, stop)
+    from cutemusic import public
+    looked = dict(tunnel=0.0, busy=False)
+
+    def tunnel_checked(state):
+        state = public.remember(state)
+        server.note(tunnel=state)
+        server.set_public(public.public_urls(), public.tunnel_on())
+        looked['busy'] = False
+        if state and state.get('target') and state['target'] != server.port:
+            util.log.warning(f'[headless] the tunnel goes to port {state["target"]}, the service listens on {server.port}: '
+                             'ag-cute-music --tunnel again')
+
+    def check_public():
+        """The public addresses as set now (the command line changes them); the tunnel asked of ag-cute-tunnels every
+        CHECK s, in a thread (it asks its server)."""
+        try:
+            server.set_public(public.public_urls(), public.tunnel_on())
+        except Exception as e:
+            util.log.warning(f'[headless] public addresses: {e!r}')
+            return
+        if not public.tunnel_on():
+            if server._state.get('tunnel') is not None:
+                server.note(tunnel=None)
+            return
+        if looked['busy'] or time.time() - looked['tunnel'] < public.CHECK:
+            return
+        looked.update(tunnel=time.time(), busy=True)
+
+        def ask():
+            try:
+                state = public.query_tunnel()
+            except Exception as e:
+                state = dict(error=repr(e))
+            util.call_in_gui_thread(tunnel_checked, state)
+        threading.Thread(target=ask, name='tunnel status', daemon=True).start()
+    check_public()
+    public_timer = QTimer(application)
+    public_timer.timeout.connect(check_public)
+    public_timer.start(30 * 1000)
     ticks = QTimer(application)         # Python runs its signal handlers only between Qt's calls into it
     ticks.timeout.connect(lambda: None)
     ticks.start(500)

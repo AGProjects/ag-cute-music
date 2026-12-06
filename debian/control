@@ -31,6 +31,7 @@ Recommends: python3-zeroconf,
             libxcb-cursor0,
             python3-venv,
             ffmpeg
+Suggests: ag-cute-tunnels
 Description: Music player with LAN streaming and a podcast mixer for Blink
  Music player for a local music library, with:
   - Podcast mixer for Blink calls: mic, music and the call mixed

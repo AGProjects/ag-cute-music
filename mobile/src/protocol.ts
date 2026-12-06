@@ -1,6 +1,7 @@
 // A library shared on the LAN by AG CuteMusic (cutemusic/sharing.py), over HTTP:
-//   GET /info                 {name, id, app, version, tracks, endpoints?}
-//   GET /library              {name, id, tracks: [{tags..., path: relative to its music folder}]}
+//   GET /info                 {name, id, app, version, tracks, endpoints?, public?}
+//   GET /library              {name, id, public?, tracks: [{tags..., path: relative to its music folder}]}
+//                             public: its addresses away from home (App.tsx tries them when it is not on the LAN)
 //   GET /file?path=<rel>      a file (ranges served); /file/<rel> on newer ones (AVPlayer goes by the extension)
 //   GET /extras?path=<rel>    the .lrc/.txt of the same name and the images of its folder
 //   GET /cover?path=<rel>     its cover as the player shows it (newer ones)
@@ -33,21 +34,29 @@ const ready: Promise<void> = (async () => {
   clientId = id;
 })();
 
+// its name: which phone ("motorola razr 60 ultra": the maker once, Android's Model often has it already); what it
+// is: the app and the system, the phone not repeated
 const constants: any = Platform.constants || {};
+function androidName(): string {
+  const maker = String(constants.Manufacturer || '').trim();
+  const model = String(constants.Model || '').trim() || 'Android phone';
+  return maker && !model.toLowerCase().startsWith(maker.toLowerCase())
+    ? `${maker} ${model}`
+    : model;
+}
 export const deviceName = (): string =>
   Platform.OS === 'android'
-    ? `${constants.Model || 'Android phone'}`
+    ? androidName()
     : constants.interfaceIdiom === 'pad'
     ? 'iPad'
     : 'iPhone';
 export const deviceDescription = (): string =>
   Platform.OS === 'android'
-    ? `AG CuteMusic mobile, ${[constants.Manufacturer, constants.Model]
-        .filter(Boolean)
-        .join(' ')}, Android ${constants.Release || Platform.Version}`
-    : `AG CuteMusic mobile, ${deviceName()}, iOS ${
-        constants.osVersion || Platform.Version
-      }`;
+    ? `AG CuteMusic mobile, Android ${constants.Release || Platform.Version}`
+    : `AG CuteMusic mobile, iOS ${constants.osVersion || Platform.Version}`;
+
+// Once this phone's id is known (withClient's URLs carry it)
+export const clientReady = () => ready;
 
 // A library's URL with this phone's id
 export const withClient = (url: string): string =>
@@ -79,6 +88,9 @@ export type Library = {
   endpoints: string[];
   tracks: Track[];
   kind?: 'remote' | 'local' | 'saved'; // on the LAN (the default), the phone's own (local.ts), or saved from a LAN one (saved.ts)
+  public?: string[]; // its addresses away from home
+  lan?: string; // reached through a public address: its address on the LAN
+  lanUrls?: string[]; // its addresses on the LAN, as it tells them (once this phone is allowed)
   savedFrom?: string; // a saved library: the id of the LAN library its songs come from
 };
 
@@ -167,7 +179,9 @@ async function request(url: string, timeout = TIMEOUT): Promise<Response> {
         // refused (cutemusic/access.py): its reason (approve it there)
         const refused = await response.json().catch(() => null);
         if (refused?.message) {
-          throw new Error(refused.message);
+          const error = new Error(refused.message);
+          error.name = 'AccessRefused';
+          throw error;
         }
       }
       throw new Error(`${response.status} ${url}`);
@@ -192,8 +206,32 @@ export async function info(address: string, timeout = 5000) {
     version: string;
     tracks: number;
     endpoints?: string[];
+    public?: string[];
+    lan?: string[];
+    access?: Access;
   };
 }
+
+// This phone's access to a library, as it tells it (cutemusic/sharing.py /info): approved, allowed (approval off),
+// pending (waiting for ag-cute-music --approve number there), denied, revoked; undefined: an older one, or no answer
+export type Access = {
+  state: 'approved' | 'allowed' | 'pending' | 'denied' | 'revoked';
+  number?: number | null;
+  message?: string;
+};
+export const accessOf = (address: string): Promise<Access | undefined> =>
+  info(address, 4000)
+    .then(about => about.access)
+    .catch(() => undefined);
+export const accessAllowed = (access?: Access) =>
+  !access || access.state === 'approved' || access.state === 'allowed';
+
+const publicUrls = (value: any): string[] =>
+  Array.isArray(value)
+    ? value.filter(
+        (url: any) => typeof url === 'string' && /^https?:\/\//.test(url),
+      )
+    : [];
 
 function toTrack(entry: any): Track | null {
   const rel = typeof entry?.path === 'string' ? entry.path : '';
@@ -225,6 +263,8 @@ export async function fetchLibrary(address: string): Promise<Library> {
     id: data.id || about?.id || address,
     address,
     endpoints: about?.endpoints || [],
+    public: publicUrls(data.public || about?.public),
+    lanUrls: publicUrls(data.lan || about?.lan),
     tracks,
   };
 }

@@ -242,8 +242,12 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         return url.path, {key: values[0] for key, values in urllib.parse.parse_qs(url.query).items()}
 
     def _site(self):
-        """The page's address as the browser asked for it (its Host: the LAN's, or the tunnel's public one)."""
+        """The page's address as the browser asked for it (its Host: the LAN's, or the tunnel's public one, https:
+        its TLS ended at the tunnels server)."""
         host = (self.headers.get('Host') or '').strip()
+        public = self.server.web.public_url()
+        if public and host and urllib.parse.urlsplit(public).netloc == host:
+            return public
         return f'http://{host}/' if host and re.match(r'^[\w.\-\[\]:]+$', host) else ''
 
     def _token(self, query, key=True):
@@ -1300,7 +1304,7 @@ class WebQueue(QObject):
             return self.owners.get(token, {}).get('site', '')
 
     def _links(self, token=None):
-        """The page's address in the emails: only the public one configured (Web libraries..., the tunnel's Public
+        """The page's address in the emails: only the public one (Web libraries..., the ag-cute-tunnels tunnel's
         address); none when there is none."""
         public = self.public_url()
         return [public] if public else []
@@ -1644,14 +1648,10 @@ class WebQueue(QObject):
         return ([public] if (public := self.public_url()) else []) + local
 
     def public_url(self):
-        from cutemusic.tunnel import tunnel_settings
-        settings = tunnel_settings()
-        public = settings['public'].strip()
-        if not settings['on'] or not public:
-            return ''
-        if '://' not in public:
-            public = 'http://' + public
-        return public if public.endswith('/') else public + '/'
+        """The tunnel's address (ag-cute-tunnels, tunnel.py), once accepted; '' when off or none yet."""
+        from cutemusic.tunnel import tunnel_on
+        public = self.tunnel.url if tunnel_on() else ''
+        return (public if public.endswith('/') else public + '/') if public else ''
 
 
 # The Web tab
@@ -1713,37 +1713,24 @@ class WebInfo(QDialog):
         self.refresh()
 
     def _tunnel_box(self):
-        """The page on a public port: a shootback tunnel to a master on the Internet (tunnel.py)."""
-        from PyQt6.QtWidgets import QFormLayout, QGroupBox, QLineEdit
-        from cutemusic.tunnel import tunnel_settings, set_tunnel_settings
-        box = QGroupBox('Public address (shootback tunnel)')
+        """The page on a public port: a tunnel of ag-cute-tunnels (tunnel.py), asked for while the page is served."""
+        from PyQt6.QtWidgets import QGroupBox
+        from cutemusic.tunnel import tunnel_on
+        box = QGroupBox('Public address (ag-cute-tunnels)')
         box.setCheckable(True)
-        settings = tunnel_settings()
-        box.setChecked(settings['on'])
-        form = QFormLayout(box)
-        self.tunnel_fields = {}
-        for key, label, tip in (('master', 'Server:', 'host:port of the shootback master, e.g. rtunnels.example.com:20049'),
-                                ('password', 'Password:', 'its secret key (-k); kept in the settings, as it is'),
-                                ('public', 'Public address:', 'where the page is then, e.g. rtunnels.example.com:20080')):
-            field = QLineEdit(settings[key])
-            field.setPlaceholderText(tip)
-            field.setToolTip(tip)
-            if key == 'password':
-                field.setEchoMode(QLineEdit.EchoMode.Password)
-            field.textChanged.connect(lambda text, key=key: (set_tunnel_settings({key: text.strip() if key != 'password' else text}),
-                                                             self.tunnel_apply.setEnabled(True)))
-            self.tunnel_fields[key] = field
-            form.addRow(label, field)
-        row = QHBoxLayout()
-        self.tunnel_apply = QPushButton('Connect again')
-        self.tunnel_apply.setToolTip('The tunnel started again with these (while the page is served)')
+        box.setChecked(tunnel_on())
+        box.setToolTip('A public port of the tunnels server for the page (application "music", device "web"), https there; '
+                       'this computer a client of ag-cute-tunnels, its service running (ag-cute-tunnels --enable)')
+        row = QHBoxLayout(box)
+        self.tunnel_apply = QPushButton('Check again')
+        self.tunnel_apply.setToolTip('The tunnel asked for again, its state looked at (while the page is served)')
         self.tunnel_apply.clicked.connect(self._tunnel_restart)
         row.addWidget(self.tunnel_apply)
         self.tunnel_state = QLabel()
         self.tunnel_state.setWordWrap(True)
+        self.tunnel_state.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         row.addWidget(self.tunnel_state, 1)
-        form.addRow(row)
-        box.toggled.connect(lambda on: (set_tunnel_settings({'on': on}), self._tunnel_restart()))
+        box.toggled.connect(self.web.tunnel.set_on)
         self.web.tunnel.changed.connect(self._tunnel_shown)
         self._tunnel_shown()
         return box
@@ -1751,18 +1738,22 @@ class WebInfo(QDialog):
     def _tunnel_restart(self):
         if self.web.running:
             self.web.tunnel.start(self.web.port)
-        self.tunnel_apply.setEnabled(False)
         self._tunnel_shown()
 
     def _tunnel_shown(self):
+        from cutemusic.tunnel import tunnel_on
         tunnel = self.web.tunnel
-        if not self.web.running:
-            text = 'Started with the page (Enable)'
+        if not tunnel_on():
+            text = 'Off'
+        elif not self.web.running:
+            text = 'Asked for when the page is served (Enable)' + (f'; last: {tunnel.url}' if tunnel.url else '')
         else:
-            text = {'off': 'Off', 'starting': 'Connecting…', 'connected': 'Connected', 'failed': 'Not connected'}[tunnel.state]
+            text = {'off': 'Off', 'starting': 'Asking the tunnels server…', 'pending': 'Requested', 'connected': 'Connected',
+                    'failed': 'Not connected'}[tunnel.state]
             if tunnel.message:
                 text += f': {tunnel.message}'
         self.tunnel_state.setText(text)
+        self.tunnel_apply.setEnabled(self.web.running and tunnel_on())
         self.refresh()
 
     def _mail_box(self):
