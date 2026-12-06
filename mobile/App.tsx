@@ -44,6 +44,7 @@ import {
   registerLibrary,
   reroute,
   restoreQueue,
+  switchQueue,
   setupPlayer,
   useKeepPlayback,
   useLocalArtwork,
@@ -188,6 +189,7 @@ function Main() {
         ? (await loadSaved(), savedLibrary(saved.address))
         : await reach(saved);
       registerLibrary(loaded);
+      await switchQueue(loaded); // its own queue, the one left saved
       if (!local && !kept) {
         reroute(loaded); // its songs queued at another of its addresses: through this one now
       }

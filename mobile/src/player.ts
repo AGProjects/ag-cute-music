@@ -424,7 +424,17 @@ export function useHistory(): Played[] {
 type Kept = { items: QueuedTrack[]; index: number; position: number };
 const QUEUE_SIZE = 3000;
 
+// The queue is a library's: kept per library (settings player/queue:<its id>: a server's, whatever address it is
+// reached at; the phone's own music, a source of it; songs saved), saved under the one whose queue the player holds
+// (owner), and switched with the library (switchQueue): its songs make no sense without it
+let owner: string | null = null;
+const queueKey = (id: string) => `player/queue:${id}`;
+
 export async function saveQueue() {
+  if (owner === null) {
+    return; // (no library's yet: the app starting)
+  }
+  const key = queueKey(owner);
   try {
     const items = (await TrackPlayer.getQueue()) as QueuedTrack[];
     const index = (await TrackPlayer.getActiveTrackIndex()) ?? 0;
@@ -439,34 +449,85 @@ export async function saveQueue() {
       index: index - from,
       position,
     };
-    settings.set('player/queue', kept);
+    settings.set(key, kept);
   } catch {
     // (the player not there: nothing to keep)
   }
 }
 
-export async function restoreQueue() {
-  await setupPlayer();
-  if ((await TrackPlayer.getQueue()).length) {
-    return; // the player kept it (the app's JS reloaded, its service went on)
+// Whether a song queued was one of this library's (at any of its addresses)
+function belongs(item: QueuedTrack, library: Library): boolean {
+  const addresses = [
+    library.address,
+    library.lan,
+    ...(library.public || []),
+    ...(library.lanUrls || []),
+  ].filter(Boolean) as string[];
+  if (addresses.includes(item.library)) {
+    return true;
   }
-  const kept = await settings.get<Kept | null>('player/queue', null);
-  if (!kept?.items?.length) {
+  const origin = originOf(item.url);
+  return !!origin && addresses.some(address => originOf(address) === origin);
+}
+
+// A library shown (connected, or another one chosen): the queue left saved under its library, this one's put in
+// the player as it was left (its song, where it was, paused), or none. The first one at start: the queue the player
+// service kept (the app's JS reloaded, its playback went on) is this one's, else this one's restored. The one queue
+// kept before the queues were per library (player/queue) goes to the library its songs are of.
+export async function switchQueue(library: Library) {
+  if (owner === library.id) {
     return;
   }
-  const index = Math.min(Math.max(0, kept.index), kept.items.length - 1);
-  console.log(
-    `[player] restore ${kept.items.length} at ${index} ${Math.round(
-      kept.position,
-    )}s`,
-  );
-  await TrackPlayer.add(await identified(kept.items));
-  if (index > 0) {
-    await TrackPlayer.skip(index);
+  try {
+    await setupPlayer();
+    const playing = (await TrackPlayer.getQueue()) as QueuedTrack[];
+    if (owner === null && playing.length) {
+      owner = library.id;
+      console.log(`[player] queue of ${library.name}: as the player kept it`);
+      return;
+    }
+    if (owner !== null) {
+      await saveQueue();
+    }
+    owner = library.id;
+    let kept = await settings.get<Kept | null>(queueKey(library.id), null);
+    if (!kept?.items?.length) {
+      const old = await settings.get<Kept | null>('player/queue', null);
+      if (
+        old?.items?.length &&
+        old.items.some(item => belongs(item, library))
+      ) {
+        kept = old;
+        settings.set('player/queue', null);
+        console.log(`[player] the queue kept before goes to ${library.name}`);
+      }
+    }
+    await TrackPlayer.reset();
+    if (!kept?.items?.length) {
+      console.log(`[player] queue of ${library.name}: empty`);
+      return;
+    }
+    const index = Math.min(Math.max(0, kept.index), kept.items.length - 1);
+    console.log(
+      `[player] queue of ${library.name}: ${
+        kept.items.length
+      } at ${index} ${Math.round(kept.position)}s`,
+    );
+    await TrackPlayer.add(await identified(kept.items));
+    if (index > 0) {
+      await TrackPlayer.skip(index);
+    }
+    if (kept.position > 1) {
+      await TrackPlayer.seekTo(kept.position);
+    }
+  } catch (e: any) {
+    console.warn(`[player] queue switch: ${e?.message || e}`);
   }
-  if (kept.position > 1) {
-    await TrackPlayer.seekTo(kept.position);
-  }
+}
+
+// At start: the player ready; the queue comes with the library (switchQueue), not before it
+export async function restoreQueue() {
+  await setupPlayer();
 }
 
 // In the app: the history and the queue kept as songs start, every 5 s while playing, and when the app goes to
