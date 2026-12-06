@@ -77,6 +77,11 @@ def main():
     if sys.argv[1:2] == ['--tunnel']:        # the web page's public port: the shootback slaver (tunnel.py)
         from cutemusic.tunnel import main as tunnel
         return tunnel(sys.argv[2:])
+    from cutemusic.cli import wants_cli
+    if any(argument in ('-h', '--help') for argument in sys.argv[1:]) or \
+            (wants_cli(sys.argv[1:]) and '--headless' not in sys.argv[1:]):     # --status, --clients: no window (cli.py)
+        from cutemusic.cli import main as cli
+        return cli([argument for argument in sys.argv[1:] if argument != '--headless'])
     if '--headless' in sys.argv[1:]:        # the music folder shared on the LAN, no windows (a NAS): headless.py
         from cutemusic.headless import main as headless
         return headless()

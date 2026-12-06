@@ -12,7 +12,14 @@ artists, albums or songs into their own music folder.
                                 artist's picture): the image; 404 when none (for the mobile app, which has no tags)
     GET /lyrics?path=<relative> a song's lyrics as the player reads them (.lrc/.txt, in the tags, online): text/plain
     GET /levels?path=<relative> a song's levels and spectrum, worked out ahead (levels.py): the app's VU meter
-  Only files under the music folder, of those kinds. No password: for a trusted LAN.
+    GET /clients                the computers and phones that fetched from it, since it started (this computer
+                                only: 127.0.0.1; ag-cute-music --clients)
+  Only files under the music folder, of those kinds. Who may use it: access.py (approval off, as by default: anyone
+  on the LAN but the clients refused with --deny or --revoke; on: only those approved); a client refused gets 403
+  with {error: 'access', state, number, message}. Clients tell who they are: header X-AGCuteMusic-Client-Id (or
+  ?client=<id>, the phone's players and images fetching without our headers), X-AGCuteMusic-Client (user@computer,
+  the phone's name; percent-encoded), X-AGCuteMusic-Device (what it is: "Pixel 7, Android 14"). While it runs, its
+  state is in ~/.ag-cute-music/sharing/<pid>.json (port, folder, tracks, the scans: ag-cute-music --status).
 - Discovery: the shared libraries found on the LAN (python3-zeroconf; without it, File -> Connect to a library...
   by address only).
 - fetch_library(): a library's tracks, as Tracks whose path is where they go in the cache
@@ -20,6 +27,7 @@ artists, albums or songs into their own music folder.
 - Downloader: files fetched one after the other in a thread (to the cache to play, or into the music folder).
 """
 
+import getpass
 import http.server
 import json
 import os
@@ -27,13 +35,15 @@ import queue
 import socket
 import socketserver
 import threading
+import time
+import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
 
 from PyQt6.QtCore import QObject, pyqtSignal
 
-from cutemusic import APP_NAME, __version__, util
+from cutemusic import APP_NAME, __version__, access, util
 from cutemusic.library import AUDIO_EXTENSIONS, IMAGE_EXTENSIONS, Track
 from cutemusic.util import log
 
@@ -51,6 +61,11 @@ PORT = 47100
 SIDECARS = ('.lrc', '.LRC', '.txt')
 SERVED = AUDIO_EXTENSIONS | set(IMAGE_EXTENSIONS) | {'.lrc', '.txt'}
 TIMEOUT = 20
+STATUS_DIR = os.path.join(util.CONFIG_DIR, 'sharing')      # <pid>.json, one per process sharing (cutemusic.cli)
+LOOPBACK = ('127.0.0.1', '::1', '::ffff:127.0.0.1')
+CLIENT_HEADER = 'X-AGCuteMusic-Client'      # user@computer (the phone: its name), percent-encoded
+CLIENT_ID_HEADER = 'X-AGCuteMusic-Client-Id'        # the installation's id (also ?client=<id>)
+DEVICE_HEADER = 'X-AGCuteMusic-Device'      # what it is: "Linux, x86_64", "Pixel 7, Android 14"
 CHUNK = 256 * 1024
 ENDPOINTS = ['info', 'library', 'file', 'file/', 'extras', 'cover', 'lyrics', 'levels', 'fileinfo']     # /info tells them (the mobile app)
 TYPES = {'.mp3': 'audio/mpeg', '.flac': 'audio/flac', '.ogg': 'audio/ogg', '.oga': 'audio/ogg', '.opus': 'audio/ogg',
@@ -111,6 +126,21 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         if url.path.startswith('/file/'):
             url, relative = url._replace(path='/file'), urllib.parse.unquote(url.path[len('/file/'):])
         library = self.server.library
+        address = self.client_address[0]
+        if url.path == '/clients':
+            if address not in LOOPBACK:
+                self.send_error(403)
+                return
+            self._json(library.clients())
+            return
+        identifier = self.headers.get(CLIENT_ID_HEADER, '') or (query.get('client') or [''])[0]
+        self._key = f'id:{identifier[:64]}' if identifier else f'address:{address}'
+        refused = library.seen(self._key, address, self.headers.get('User-Agent', ''),
+                               urllib.parse.unquote(self.headers.get(CLIENT_HEADER, ''))[:100],
+                               urllib.parse.unquote(self.headers.get(DEVICE_HEADER, ''))[:100], url.path, relative)
+        if refused is not None and url.path != '/info':
+            self._refuse(refused)
+            return
         try:
             if url.path == '/info':
                 self._json({'name': library.name, 'id': library.id, 'app': APP_NAME, 'version': __version__,
@@ -158,6 +188,19 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 self.send_error(404)
         except (BrokenPipeError, ConnectionResetError):
             pass
+
+    def _refuse(self, client):
+        state, number = client.get('state'), client.get('number')
+        if state == 'pending' or (state == 'seen' and access.load().get('approval')):
+            message = f'Waiting for approval on {library_name()}: ag-cute-music --approve {number} there'
+        else:
+            message = f'Access {state} by {library_name()} (client {number})'
+        body = json.dumps(dict(error='access', state=state, number=number, message=message)).encode('utf-8')
+        self.send_response(403)
+        self.send_header('Content-Type', 'application/json')
+        self.send_header('Content-Length', str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
 
     def _bytes(self, body, kind):
         self.send_response(200)
@@ -225,6 +268,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     break
                 self.wfile.write(data)
                 left -= len(data)
+                self.server.library.sent(self._key, len(data))
 
 
 class _Server(socketserver.ThreadingMixIn, http.server.HTTPServer):
@@ -255,10 +299,85 @@ class LibraryServer(object):
         self._lock = threading.Lock()
         self._shared = None
         self._by_path = None
+        self._clients = {}
+        self._clients_lock = threading.Lock()
+        self._state = dict(headless=False)
+        self._started = None
 
     def set_library(self, tracks, root):
         with self._lock:
             self.tracks, self.root, self._shared, self._by_path = list(tracks), root, None, None
+        self._write_status()
+
+    def note(self, **state):
+        """What the status file tells besides the port and the folder (headless, scanning, scanned, rescan...)."""
+        self._state.update(state)
+        self._write_status()
+
+    def _status_path(self):
+        return os.path.join(STATUS_DIR, f'{os.getpid()}.json')
+
+    def _write_status(self):
+        if self._server is None:
+            return
+        status = dict(self._state, pid=os.getpid(), port=self.port, root=self.root, name=self.name, id=self.id,
+                      version=__version__, started=self._started, tracks=len(self.tracks))
+        try:
+            os.makedirs(STATUS_DIR, mode=0o700, exist_ok=True)
+            partial = self._status_path() + '.part'
+            with open(partial, 'w') as f:
+                json.dump(status, f)
+            os.replace(partial, self._status_path())
+        except OSError as e:
+            log.warning(f'[sharing] cannot write {self._status_path()}: {e}')
+
+    def seen(self, key, address, agent, name, device, endpoint, relative):
+        """A request from the client key (its id, else its address): who it is, when, what it fetched; recorded in
+        access.py when new or changed. None when it may use the library, else its access entry (refused)."""
+        now = time.time()
+        local = address in LOOPBACK         # this computer: never refused, not in access.json
+        entry = None
+        if not local:
+            data = access.load()
+            entry = data['clients'].get(key)
+            if entry is None or (name and entry.get('name') != name) or (device and entry.get('device') != device) \
+                    or entry.get('address') != address:
+                try:
+                    entry = access.seen(key, name, device, address)
+                    if entry['state'] == 'pending' and entry.get('first', 0) >= now - 1:
+                        log.info(f'[sharing] {name or address} asks for access: ag-cute-music --approve {entry["number"]}')
+                except OSError as e:
+                    log.warning(f'[sharing] cannot record client {key}: {e}')
+                data = access.load()
+        with self._clients_lock:
+            client = self._clients.get(key)
+            if client is None:
+                client = self._clients[key] = dict(key=key, address=address, name='', device='', agent='', first=now, requests=0,
+                                                   files=0, bytes=0, file=None, file_at=None, refused=0)
+            client['last'] = now
+            client['requests'] += 1
+            client['address'] = address
+            client['agent'] = agent or client['agent']
+            client['name'] = name or client['name']
+            client['device'] = device or client['device']
+            if entry is not None and not access.allowed(data, entry):
+                client['refused'] += 1
+                return entry
+            if endpoint == '/file' and relative and os.path.splitext(relative)[1].lower() in AUDIO_EXTENSIONS:
+                if relative != client['file']:
+                    client['files'] += 1
+                client['file'], client['file_at'] = relative, now
+        return None
+
+    def sent(self, key, count):
+        with self._clients_lock:
+            client = self._clients.get(key)
+            if client is not None:
+                client['bytes'] += count
+
+    def clients(self):
+        with self._clients_lock:
+            return sorted((dict(client) for client in self._clients.values()), key=lambda client: -client['last'])
 
     def track(self, path):
         """The library's Track of path (its tags, for what is looked up online), else one with the path alone."""
@@ -302,8 +421,10 @@ class LibraryServer(object):
             return False
         self._server.library = self
         self.port = self._server.server_address[1]
+        self._started = time.time()
         threading.Thread(target=self._server.serve_forever, name='sharing', daemon=True).start()
         log.info(f'[sharing] {self.root} shared as {self.name!r} on port {self.port}')
+        self._write_status()
         self._announce()
         return True
 
@@ -335,6 +456,10 @@ class LibraryServer(object):
             self._server.shutdown()
             self._server.server_close()
             self._server = None
+            try:
+                os.unlink(self._status_path())
+            except OSError:
+                pass
             log.info('[sharing] stopped')
 
 
@@ -451,7 +576,41 @@ _opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))      # th
 
 def _get(address, endpoint, **params):
     url = address.rstrip('/') + endpoint + ('?' + urllib.parse.urlencode(params) if params else '')
-    return _opener.open(urllib.request.Request(url, headers={'User-Agent': f'AGCuteMusic/{__version__}'}), timeout=TIMEOUT)
+    headers = {'User-Agent': f'AGCuteMusic/{__version__}', CLIENT_ID_HEADER: library_id(),
+               CLIENT_HEADER: urllib.parse.quote(_whoami()), DEVICE_HEADER: urllib.parse.quote(_device())}
+    try:
+        return _opener.open(urllib.request.Request(url, headers=headers), timeout=TIMEOUT)
+    except urllib.error.HTTPError as e:
+        if e.code == 403:       # refused (access.py): its reason, as the window shows errors
+            try:
+                message = json.loads(e.read()).get('message')
+            except (OSError, ValueError):
+                message = None
+            if message:
+                raise AccessRefused(message) from None
+        raise
+
+
+class AccessRefused(OSError):
+    """The library refused this computer (sharing.access): str() is its message (approve it there)."""
+
+
+def _device():
+    import platform
+    system = {'Darwin': 'macOS', 'Windows': 'Windows'}.get(platform.system(), platform.system())
+    if system == 'macOS':
+        system += f' {platform.mac_ver()[0]}'
+    return f'AG CuteMusic {__version__}, {system}, {platform.machine()}'
+
+
+def _whoami():
+    """user@computer, as the library shared lists this one (--clients)."""
+    try:
+        user = getpass.getuser()
+    except Exception:
+        user = ''
+    computer = socket.gethostname().split('.')[0]
+    return f'{user}@{computer}' if user else computer
 
 
 def fetch_library(address):

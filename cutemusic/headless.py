@@ -9,12 +9,15 @@ for a NAS or a server. The folder is read (and read again every --rescan minutes
   --port     default 47100 (another free one when taken)
   --rescan   minutes between two reads of the folder (default 60; 0: only at start)
 
-As a systemd user service: systemd/ag-cute-music-share.service.
+As a systemd user service: systemd/ag-cute-music-share.service. While it runs: ag-cute-music --status (its port,
+folder, tracks, scans), ag-cute-music --clients (who uses it), --approval on|off, --approve N, --deny N,
+--revoke N (who may: access.py).
 """
 
 import os
 import signal
 import sys
+import time
 
 from PyQt6.QtCore import QCoreApplication, QTimer
 
@@ -58,18 +61,24 @@ def main():
 
     def scanned(tracks):
         server.set_library(tracks, root)
+        server.note(scanning=False, scanned=time.time())
         util.log.info(f'[headless] {len(tracks)} tracks shared')
+
+    def scan():
+        server.note(scanning=True)
+        scanner.scan(root)
     scanner.finished.connect(scanned)
     scanner.progress.connect(lambda text: None)
+    server.note(headless=True, rescan=rescan, scanning=False, scanned=None)
     if not server.start(port):
         util.log.error('[headless] cannot listen: see above')
         return 1
     util.log.info(f'[headless] pid {os.getpid()}: {root} ({len(cached)} tracks known), rescanned '
                   + (f'every {rescan:g} minutes' if rescan > 0 else 'only now'))
-    scanner.scan(root)
+    scan()
     if rescan > 0:
         timer = QTimer(application)
-        timer.timeout.connect(lambda: scanner.scan(root))
+        timer.timeout.connect(scan)
         timer.start(int(rescan * 60 * 1000))
 
     def stop(*args):
