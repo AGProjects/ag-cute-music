@@ -2,9 +2,10 @@
 #
 # Build the iOS app and upload it to App Store Connect (TestFlight, then review), on the Mac:
 #
-#   ./build_ios.sh [-n] [rebuild]
+#   ./build_ios.sh [-n] [-e] [rebuild]
 #
 #   -n         archive and export the .ipa only (ios/build/release/export), no upload
+#   -e         no new archive: export (and upload) the one already built for this version and rebuild
 #   rebuild    a number for another upload of the same version (2.0.2 a second time: ./build_ios.sh 1); App Store
 #              Connect takes a build number only once
 #
@@ -20,10 +21,15 @@ set -e
 cd "$(dirname "$(realpath "$0")")"
 
 UPLOAD=1
-if [ "$1" = "-n" ]; then
-    UPLOAD=0
+EXPORT_ONLY=0
+while [ "${1:0:1}" = "-" ]; do
+    case "$1" in
+        -n) UPLOAD=0 ;;
+        -e) EXPORT_ONLY=1 ;;
+        *) echo "unknown option $1" >&2; exit 1 ;;
+    esac
     shift
-fi
+done
 REBUILD="$1"
 
 VERSION=$(sed -n "s/^__version__ = '\(.*\)'/\1/p" ../cutemusic/__init__.py)
@@ -34,7 +40,7 @@ echo "AG CuteMusic $VERSION ($BUILD)"
 OUT=ios/build/release
 ARCHIVE=$OUT/AGCuteMusic-$VERSION-$BUILD.xcarchive
 EXPORT=$OUT/export
-rm -rf "$ARCHIVE" "$EXPORT"
+rm -rf "$EXPORT"
 mkdir -p "$OUT"
 
 AUTH=()
@@ -43,6 +49,10 @@ if [ -n "$ASC_KEY_PATH" ]; then
           -authenticationKeyIssuerID "$ASC_ISSUER_ID")
 fi
 
+if [ $EXPORT_ONLY = 1 ]; then
+    [ -d "$ARCHIVE" ] || { echo "no $ARCHIVE: build it first (without -e)" >&2; exit 1; }
+else
+rm -rf "$ARCHIVE"
 # the JavaScript side and the pods as package.json and the Podfile say
 npm install
 (cd ios && bundle install --quiet && bundle exec pod install)
@@ -56,6 +66,7 @@ xcodebuild archive \
     -allowProvisioningUpdates "${AUTH[@]}" \
     MARKETING_VERSION="$VERSION" \
     CURRENT_PROJECT_VERSION="$BUILD"
+fi
 
 OPTIONS=$OUT/ExportOptions.plist
 cat > "$OPTIONS" <<PLIST
@@ -79,7 +90,8 @@ cat > "$OPTIONS" <<PLIST
 </plist>
 PLIST
 
-xcodebuild -exportArchive \
+# Apple's rsync first: Homebrew's (rsync 3) in the PATH breaks the export ("exportArchive Copy failed")
+PATH="/usr/bin:/bin:/usr/sbin:/sbin:$PATH" xcodebuild -exportArchive \
     -archivePath "$ARCHIVE" \
     -exportPath "$EXPORT" \
     -exportOptionsPlist "$OPTIONS" \
