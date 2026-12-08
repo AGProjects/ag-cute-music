@@ -28,7 +28,10 @@ export type IconName =
   | 'bars'
   | 'needles'
   | 'leds'
-  | 'spectrum';
+  | 'spectrum'
+  | 'artist'
+  | 'calendar'
+  | 'note';
 
 export function Icon({
   name,
@@ -165,6 +168,25 @@ export function Icon({
         {...stroke}
         strokeWidth={2.4}
       />
+    ),
+    artist: (
+      <>
+        <Circle cx="12" cy="8" r="4" {...stroke} />
+        <Path d="M4 20.5c.8-4 4-6.5 8-6.5s7.2 2.5 8 6.5" {...stroke} />
+      </>
+    ),
+    calendar: (
+      <>
+        <Rect x="3.5" y="5" width="17" height="15.5" rx="2" {...stroke} />
+        <Path d="M3.5 10h17M8 3v4M16 3v4" {...stroke} />
+      </>
+    ),
+    note: (
+      <>
+        <Path d="M9 18V5.5l11-2.5v12.5" {...stroke} />
+        <Circle cx="6.5" cy="18" r="2.5" {...stroke} />
+        <Circle cx="17.5" cy="15.5" r="2.5" {...stroke} />
+      </>
     ),
   };
   return (

@@ -1,8 +1,9 @@
 // What plays and the play bar, as the dock's (dock.py _now_playing): the title, artist · album, the position with
-// a seek bar, previous / play / next; either side a button of the views'.
+// a seek bar, previous / play / next; either side a button of the views'. A touch on the title and artist: the
+// Artist / Album / Year / Song menu (NowPlayingMenu), each opening the browser on it.
 
 import React, { useState } from 'react';
-import { StyleSheet, Text, View } from 'react-native';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 import Slider from '@react-native-community/slider';
 import {
   useActiveTrack,
@@ -11,6 +12,9 @@ import {
 } from 'react-native-track-player';
 
 import { IconName } from './icons';
+import { NowPlayingMenu, RevealWhat } from './NowPlayingMenu';
+import { Track } from './protocol';
+import { ui } from './log';
 import { QueuedTrack, next, previous, seek, togglePlay } from './player';
 import { formatDuration } from './protocol';
 import { OutputButton } from './OutputButton';
@@ -22,23 +26,36 @@ export function Transport({
   right,
   titles = true,
   output = false,
+  onReveal,
+  browsable = true,
 }: {
   left?: [IconName, string, () => void];
   right?: [IconName, string, () => void];
   titles?: boolean;
   output?: boolean; // the OUTPUT button beside the right one
+  onReveal?: (what: RevealWhat, track: Track) => void; // the browser on the song's artist, album, year or itself
+  browsable?: boolean; // the song is of the library the browser shows
 }) {
   const p = usePalette();
   const track = useActiveTrack() as QueuedTrack | undefined;
   const { playing } = useIsPlaying();
   const { position, duration } = useProgress(500);
   const [seeking, setSeeking] = useState<number | null>(null);
+  const [menu, setMenu] = useState(false);
   const shown = seeking ?? position;
   const total = duration || track?.duration || 0;
   return (
     <View style={styles.box}>
       {titles && (
-        <>
+        <Pressable
+          disabled={!track || !onReveal}
+          onPress={() => {
+            ui('song menu', track?.title);
+            setMenu(true);
+          }}
+          style={({ pressed }) => ({ opacity: pressed ? 0.55 : 1 })}
+          accessibilityLabel="Go to artist, album, year or song"
+        >
           <Text
             numberOfLines={1}
             style={[styles.title, { color: p.visualText }]}
@@ -53,7 +70,19 @@ export function Transport({
               ? [track.artist, track.album].filter(Boolean).join(' · ')
               : ' '}
           </Text>
-        </>
+        </Pressable>
+      )}
+      {onReveal && (
+        <NowPlayingMenu
+          track={track}
+          visible={menu}
+          browsable={browsable}
+          onClose={() => setMenu(false)}
+          onChoose={(what, song) => {
+            setMenu(false);
+            onReveal(what, song);
+          }}
+        />
       )}
       <View style={styles.row}>
         <Text style={[styles.time, { color: p.visualDim }]}>

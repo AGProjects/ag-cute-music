@@ -29,6 +29,7 @@ import { Docked } from './src/Docked';
 import { useDiscovery } from './src/discovery';
 import { Libraries } from './src/Libraries';
 import { MiniBar } from './src/MiniBar';
+import { Reveal } from './src/NowPlayingMenu';
 import { LOCAL, loadLocal, localAvailable, sourceOf } from './src/local';
 import { SAVED, loadSaved, savedLibraries, savedLibrary } from './src/saved';
 import { HistoryView } from './src/HistoryView';
@@ -51,11 +52,18 @@ import {
 } from './src/player';
 import { Library, fetchLibrary } from './src/protocol';
 import { QueueView } from './src/QueueView';
-import { Saved, settings } from './src/settings';
+import {
+  Saved,
+  setDigitalMeters,
+  setLyricsLine,
+  settings,
+  useDigitalMeters,
+  useLyricsLine,
+} from './src/settings';
 import { DARK, LIGHT, ThemeContext, ThemeName } from './src/theme';
 import { Icon } from './src/icons';
 import { LOGO_SIZE } from './src/CuteMenu';
-import { SettingsView } from './src/CuteView';
+import { Section, SettingsView, SwitchRow } from './src/CuteView';
 import { ui } from './src/log';
 import { lanFresh, useLan } from './src/network';
 import { startUpdater } from './src/updater';
@@ -168,7 +176,10 @@ function Main() {
   const [error, setError] = useState<string | null>(null);
   const [picking, setPicking] = useState(false);
   const [view, setView] = useState<'player' | 'browser'>('player');
-  const [settingsOpen, setSettingsOpen] = useState(false); // Settings… (the menu)
+  const [reveal, setReveal] = useState<Reveal | undefined>(); // the play bar's Artist / Album / Year / Song
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const digitalMeters = useDigitalMeters();
+  const lyricsLine = useLyricsLine(); // Settings… (the menu)
   const [tab, setTab] = useState<Tab>('library');
   const last = useRef<Saved | null>(null);
   const tried = useRef(new Set<string>());
@@ -458,6 +469,7 @@ function Main() {
           playingRel={
             active?.library === library.address ? active?.rel : undefined
           }
+          reveal={reveal}
         />
       ) : (
         <View style={styles.center}>
@@ -495,7 +507,30 @@ function Main() {
               chooseTheme(value);
             }}
             onClose={() => setSettingsOpen(false)}
-          />
+          >
+            <Section p={palette} title="Player" />
+            <SwitchRow
+              p={palette}
+              label="Lyrics line"
+              detail="Always show it"
+              value={lyricsLine}
+              onChange={on => {
+                ui('lyrics line', on ? 'on' : 'off');
+                setLyricsLine(on);
+              }}
+            />
+            <Section p={palette} title="Meters" />
+            <SwitchRow
+              p={palette}
+              label="Digital VU meters"
+              detail="Don't do it"
+              value={digitalMeters}
+              onChange={on => {
+                ui('digital meters', on ? 'on' : 'off');
+                setDigitalMeters(on);
+              }}
+            />
+          </SettingsView>
         ) : picking ? (
           // Libraries…: a view of its own, in place of the player or the browser (as in AG CutePhotos)
           libraries
@@ -509,6 +544,13 @@ function Main() {
           ) : (
             <Docked
               onBrowse={() => setView('browser')}
+              browsable={!!library && active?.library === library.address}
+              onReveal={(what, track) => {
+                ui('reveal', `${what}: ${track.rel}`);
+                setReveal({ what, track, seq: Date.now() });
+                setTab('library');
+                setView('browser');
+              }}
               active={!picking}
               library={libraryLabel}
             />

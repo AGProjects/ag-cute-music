@@ -121,11 +121,18 @@ export type Frame = {
 };
 
 export function frameAt(levels: Levels, seconds: number): Frame | null {
-  const index = Math.floor((seconds * 1000) / levels.interval);
+  const exact = (seconds * 1000) / levels.interval;
+  const index = Math.floor(exact);
   if (index < 0 || index >= levels.frames) {
     return null;
   }
   const db = (b: number, floor: number) => Math.max(floor, -b / 2);
+  // the RMS eased between this frame and the next (the needles follow a line, not 50 ms steps); peaks as they are
+  const after = Math.min(index + 1, levels.frames - 1);
+  const part = exact - index;
+  const rms = (c: number) =>
+    db(levels.rms[index * 2 + c], FLOOR) * (1 - part) +
+    db(levels.rms[after * 2 + c], FLOOR) * part;
   const spectrum: number[] = [];
   for (let i = 0; i < levels.bands; i++) {
     spectrum.push(
@@ -133,10 +140,7 @@ export function frameAt(levels: Levels, seconds: number): Frame | null {
     );
   }
   return {
-    rms: [
-      db(levels.rms[index * 2], FLOOR),
-      db(levels.rms[index * 2 + 1], FLOOR),
-    ],
+    rms: [rms(0), rms(1)],
     peak: [
       db(levels.peak[index * 2], FLOOR),
       db(levels.peak[index * 2 + 1], FLOOR),
@@ -147,6 +151,15 @@ export function frameAt(levels: Levels, seconds: number): Frame | null {
   };
 }
 
+const SLEW = 400; // ms a small difference with the player's position is eased in over
+const JUMP = 0.25; // s: more is a seek, a resume, another song: taken at once
+
+const positionAt = (
+  c: { position: number; at: number; drift: number },
+  now: number,
+) =>
+  c.position + (now - c.at) / 1000 + c.drift * Math.min(1, (now - c.at) / SLEW);
+
 // The frame playing now, for the meters' animation (a ref: read each frame, no re-render): null while
 // paused, stalled, or with no levels (an older library, GStreamer missing there)
 export function useLiveLevels() {
@@ -156,7 +169,9 @@ export function useLiveLevels() {
   const playingNow = useRef(false);
   const pastEnd = useRef(false);
   playingNow.current = !!playing;
-  const clock = useRef({ position: 0, at: 0 });
+  // the playing position: as last reported, plus the time since; a report a little off is eased in (SLEW), not
+  // jumped to (the meters kicked once a second), a seek or a resume taken at once
+  const clock = useRef({ position: 0, at: 0, drift: 0 });
   useEffect(() => {
     let live = true;
     levels.current = null;
@@ -187,7 +202,14 @@ export function useLiveLevels() {
     const poll = async () => {
       const { position } = await TrackPlayer.getProgress();
       if (live) {
-        clock.current = { position, at: Date.now() };
+        const now = Date.now();
+        const c = clock.current;
+        const guessed = c.at ? positionAt(c, now) : position;
+        const off = position - guessed;
+        clock.current =
+          c.at && Math.abs(off) < JUMP
+            ? { position: guessed, at: now, drift: off }
+            : { position, at: now, drift: 0 };
       }
       // no levels yet (the song's library loaded after it was queued): asked again
       if (live && !levels.current && track) {
@@ -208,8 +230,7 @@ export function useLiveLevels() {
     if (!playingNow.current || !levels.current || !clock.current.at) {
       return null;
     }
-    const seconds =
-      clock.current.position + (Date.now() - clock.current.at) / 1000;
+    const seconds = positionAt(clock.current, Date.now());
     const frame = frameAt(levels.current, seconds);
     if (!frame && !pastEnd.current) {
       // (once a song) playing beyond what was worked out: the meters stop here

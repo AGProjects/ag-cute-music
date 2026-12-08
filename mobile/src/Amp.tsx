@@ -44,6 +44,7 @@ import { settings } from './settings';
 import { usePalette } from './theme';
 import { VUMeter } from './VUMeter';
 import { ui } from './log';
+import { useDigitalMeters } from './settings';
 
 type MeterStyle = 'analog' | 'bars' | 'spectrum';
 const METERS: [MeterStyle, string][] = [
@@ -116,11 +117,13 @@ const Panel = memo(function Panel({
   h,
   colors,
   style,
+  lever: withLever,
 }: {
   w: number;
   h: number;
   colors: Colors;
   style: MeterStyle;
+  lever: boolean; // the meter's lever (only with the digital meters enabled)
 }) {
   const L = layout(w, h);
   const grain = useMemo(() => {
@@ -265,61 +268,65 @@ const Panel = memo(function Panel({
         STEREO CLASS-CUTE AMPLIFIER
       </SvgText>
       {/* the lever's escutcheon, its slot and screws, the positions' names left of it */}
-      <Rect
-        x={plateRect.x}
-        y={plateRect.y}
-        width={plateRect.w}
-        height={plateRect.h}
-        rx={lever.span * 0.18}
-        fill="url(#escutcheon)"
-        stroke={colors.rim}
-        strokeWidth={0.8}
-      />
-      {[
-        plateRect.y + lever.span * 0.22,
-        plateRect.y + plateRect.h - lever.span * 0.22,
-      ].map(y => (
-        <G key={y}>
-          <Circle
-            cx={lever.x}
-            cy={y}
-            r={lever.span * 0.08}
-            fill={colors.screw[0]}
-            stroke={colors.screw[1]}
-            strokeWidth={0.7}
+      {withLever && (
+        <>
+          <Rect
+            x={plateRect.x}
+            y={plateRect.y}
+            width={plateRect.w}
+            height={plateRect.h}
+            rx={lever.span * 0.18}
+            fill="url(#escutcheon)"
+            stroke={colors.rim}
+            strokeWidth={0.8}
           />
-          <Line
-            x1={lever.x - lever.span * 0.06}
-            y1={y}
-            x2={lever.x + lever.span * 0.06}
-            y2={y}
-            stroke={colors.screw[1]}
-            strokeWidth={0.7}
+          {[
+            plateRect.y + lever.span * 0.22,
+            plateRect.y + plateRect.h - lever.span * 0.22,
+          ].map(y => (
+            <G key={y}>
+              <Circle
+                cx={lever.x}
+                cy={y}
+                r={lever.span * 0.08}
+                fill={colors.screw[0]}
+                stroke={colors.screw[1]}
+                strokeWidth={0.7}
+              />
+              <Line
+                x1={lever.x - lever.span * 0.06}
+                y1={y}
+                x2={lever.x + lever.span * 0.06}
+                y2={y}
+                stroke={colors.screw[1]}
+                strokeWidth={0.7}
+              />
+            </G>
+          ))}
+          <Rect
+            x={lever.x - lever.span * 0.12}
+            y={positions[0] - lever.span * 0.12}
+            width={lever.span * 0.24}
+            height={positions[2] - positions[0] + lever.span * 0.24}
+            rx={lever.span * 0.12}
+            fill="#1b1d21"
           />
-        </G>
-      ))}
-      <Rect
-        x={lever.x - lever.span * 0.12}
-        y={positions[0] - lever.span * 0.12}
-        width={lever.span * 0.24}
-        height={positions[2] - positions[0] + lever.span * 0.24}
-        rx={lever.span * 0.12}
-        fill="#1b1d21"
-      />
-      {METERS.map(([key, name], i) => (
-        <SvgText
-          key={key}
-          x={plateRect.x - lever.span * 0.3}
-          y={positions[i] + h * 0.01}
-          fontSize={h * 0.027}
-          fontWeight={key === style ? 'bold' : '600'}
-          fill={colors.ink}
-          letterSpacing={h * 0.003}
-          textAnchor="end"
-        >
-          {name}
-        </SvgText>
-      ))}
+          {METERS.map(([key, name], i) => (
+            <SvgText
+              key={key}
+              x={plateRect.x - lever.span * 0.3}
+              y={positions[i] + h * 0.01}
+              fontSize={h * 0.027}
+              fontWeight={key === style ? 'bold' : '600'}
+              fill={colors.ink}
+              letterSpacing={h * 0.003}
+              textAnchor="end"
+            >
+              {name}
+            </SvgText>
+          ))}
+        </>
+      )}
       {ticks}
       {label(0, '0', colors.ink)}
       {label(10 / 11, '10', colors.ink)}
@@ -663,7 +670,9 @@ export function Amp({
     NativeModules.SystemBars?.setImmersive(true);
     return () => NativeModules.SystemBars?.setImmersive(false);
   }, []);
-  const [style, setStyle] = useState<MeterStyle>('analog');
+  const [chosen, setStyle] = useState<MeterStyle>('analog');
+  const digital = useDigitalMeters();
+  const style = digital ? chosen : 'analog'; // the digital ones only when enabled (Settings…)
   const [volume, setVolume] = useState(0.8);
   const [muted, setMuted] = useState(false);
   const read = useLiveLevels();
@@ -746,7 +755,7 @@ export function Amp({
       <View style={styles.centre}>
         {h > 60 && (
           <View style={{ width: w, height: h }}>
-            <Panel w={w} h={h} colors={colors} style={style} />
+            <Panel w={w} h={h} colors={colors} style={style} lever={digital} />
             {/* what plays, printed on the plate between the maker and the model (no titles in the play bar) */}
             <Text
               numberOfLines={1}
@@ -766,59 +775,63 @@ export function Amp({
                 : ''}
             </Text>
             {/* the lever's rod at the position chosen; each position a tap */}
-            <Svg
-              width={w}
-              height={h}
-              style={StyleSheet.absoluteFill}
-              pointerEvents="none"
-            >
-              <Defs>
-                <LinearGradient
-                  id="rod"
-                  x1="0"
-                  y1={tip - rod.thickness / 2}
-                  x2="0"
-                  y2={tip + rod.thickness / 2}
-                  gradientUnits="userSpaceOnUse"
-                >
-                  <Stop offset="0" stopColor="#7d8188" />
-                  <Stop offset="0.3" stopColor="#ffffff" />
-                  <Stop offset="0.65" stopColor="#b4b8be" />
-                  <Stop offset="1" stopColor="#3f4349" />
-                </LinearGradient>
-              </Defs>
-              <Rect
-                x={L.lever.x - rod.length / 2 + L.lever.span * 0.04}
-                y={tip - rod.thickness / 2 + L.lever.span * 0.08}
-                width={rod.length}
-                height={rod.thickness}
-                fill="#000"
-                opacity={0.35}
-              />
-              <Rect
-                x={L.lever.x - rod.length / 2}
-                y={tip - rod.thickness / 2}
-                width={rod.length}
-                height={rod.thickness}
-                fill="url(#rod)"
-              />
-            </Svg>
-            {METERS.map(([key], i) => (
-              <Pressable
-                key={key}
-                onPress={() => chooseStyle(key)}
-                style={{
-                  position: 'absolute',
-                  left: 0,
-                  top: positions[i] - L.lever.span / 2,
-                  width: L.lever.x + L.lever.span * 0.5,
-                  height: L.lever.span,
-                }}
-              />
-            ))}
+            {digital && (
+              <Svg
+                width={w}
+                height={h}
+                style={StyleSheet.absoluteFill}
+                pointerEvents="none"
+              >
+                <Defs>
+                  <LinearGradient
+                    id="rod"
+                    x1="0"
+                    y1={tip - rod.thickness / 2}
+                    x2="0"
+                    y2={tip + rod.thickness / 2}
+                    gradientUnits="userSpaceOnUse"
+                  >
+                    <Stop offset="0" stopColor="#7d8188" />
+                    <Stop offset="0.3" stopColor="#ffffff" />
+                    <Stop offset="0.65" stopColor="#b4b8be" />
+                    <Stop offset="1" stopColor="#3f4349" />
+                  </LinearGradient>
+                </Defs>
+                <Rect
+                  x={L.lever.x - rod.length / 2 + L.lever.span * 0.04}
+                  y={tip - rod.thickness / 2 + L.lever.span * 0.08}
+                  width={rod.length}
+                  height={rod.thickness}
+                  fill="#000"
+                  opacity={0.35}
+                />
+                <Rect
+                  x={L.lever.x - rod.length / 2}
+                  y={tip - rod.thickness / 2}
+                  width={rod.length}
+                  height={rod.thickness}
+                  fill="url(#rod)"
+                />
+              </Svg>
+            )}
+            {digital &&
+              METERS.map(([key], i) => (
+                <Pressable
+                  key={key}
+                  onPress={() => chooseStyle(key)}
+                  style={{
+                    position: 'absolute',
+                    left: 0,
+                    top: positions[i] - L.lever.span / 2,
+                    width: L.lever.x + L.lever.span * 0.5,
+                    height: L.lever.span,
+                  }}
+                />
+              ))}
             {/* the meter window */}
             <Pressable
-              onPress={nextStyle}
+              onPress={digital ? nextStyle : undefined}
+              disabled={!digital}
               style={{
                 position: 'absolute',
                 left: L.window.x,

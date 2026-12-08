@@ -1,6 +1,7 @@
 // The meters' movement, as the desktop's (visuals.VUMeter, amp.AmpView): the level with VU-like ballistics (fast
 // up, ~300 ms down), the peak held a moment, the needles a mass on a spring with their 0 VU following the music's
-// loudness, the spectrum's bars falling slowly. Run 30 times a second while shown and something moves.
+// loudness, the spectrum's bars falling slowly. Run with the screen's refresh (at most FRAME apart) while shown and
+// something moves, a few times a second at rest.
 
 import { useEffect, useRef, useState } from 'react';
 import { AppState } from 'react-native';
@@ -29,6 +30,8 @@ const DAMPING = 0.78;
 export const DB_LOW = -72;
 export const DB_HIGH = -12;
 const TILT = 3;
+const FRAME = 16; // ms: drawn 60 times a second at most (a 120 Hz screen: every other refresh)
+const REST = 200; // ms: looked at so often at rest, for the music to come back
 
 export type MeterState = {
   rms: [number, number];
@@ -84,6 +87,8 @@ export function useMeter(
       return; // off screen, in the background: nothing computed nor drawn
     }
     let frame = 0;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let drawn = 0;
     let quiet = 0;
     const m = s.current;
     m.last = Date.now() / 1000;
@@ -196,11 +201,29 @@ export function useMeter(
           barPeaks: m.barPeaks.map(p => p[0]),
         });
       }
-      // at rest: looked at 5 times a second, for the music to come back
-      frame = setTimeout(tick, quiet < 3 ? 33 : 200) as unknown as number;
+      schedule();
+    };
+    // moving: with the screen's refresh, so the needles glide; at rest: a timer, rarely
+    const refresh = (time: number) => {
+      if (time - drawn < FRAME - 2) {
+        frame = requestAnimationFrame(refresh);
+        return;
+      }
+      drawn = time;
+      tick();
+    };
+    const schedule = () => {
+      if (quiet < 3) {
+        frame = requestAnimationFrame(refresh);
+      } else {
+        timer = setTimeout(tick, REST);
+      }
     };
     tick();
-    return () => clearTimeout(frame);
+    return () => {
+      cancelAnimationFrame(frame);
+      clearTimeout(timer);
+    };
   }, [read, bars, active, foreground]);
   return state;
 }

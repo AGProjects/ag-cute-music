@@ -1,9 +1,9 @@
 // A few lines of the lyrics, the one sung among them (visuals.LyricsStrip): synced ones by their time stamps,
 // plain ones by where the song is (the line at the same fraction of the text). Nothing shown when there are none.
-// A− A+ at its bottom right, its size kept.
+// A tap: the next size (the biggest followed by the smallest), kept.
 
 import React, { useEffect, useState } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Pressable, StyleSheet, Text } from 'react-native';
 import { useProgress } from 'react-native-track-player';
 
 import { QueuedTrack, libraryOf } from './player';
@@ -49,18 +49,21 @@ export function useLyrics(track: QueuedTrack | undefined): Lyrics {
 
 let scale = 1;
 settings.get('visuals/lyrics_scale', 1).then(value => (scale = value));
-const SCALES = [0.6, 2.5];
-const STEP = 1.12;
+const SIZES = [0.8, 1, 1.25, 1.6, 2]; // a tap: the next one
 
 export function LyricsStrip({
   track,
-  lines = 4,
-  before = 2,
+  lines: wanted = 4,
+  before: wantedBefore = 2,
+  height,
+  soft = false,
   found,
 }: {
+  soft?: boolean; // the line under the cover and the VU meter: smaller, quieter
   track: QueuedTrack | undefined;
   lines?: number;
   before?: number;
+  height?: number; // the room it has: as many lines as fit at the size chosen, the sung one in the middle
   found?: Lyrics; // already looked up (the docked view's, which needs to know whether there are any)
 }) {
   const p = usePalette();
@@ -68,6 +71,13 @@ export function LyricsStrip({
   const { timed, plain } = found ?? own;
   const { position, duration: played } = useProgress(250);
   const [size, setSize] = useState(scale);
+  const PAD = 16; // (styles.strip: 8 above, 8 below)
+  const base = (soft ? 13 : 17) * size;
+  const font = height ? Math.min(base, (height - PAD) / 1.5) : base;
+  const lines = height
+    ? Math.max(1, Math.floor((height - PAD) / (font * 1.5)))
+    : wanted;
+  const before = height ? Math.floor((lines - 1) / 2) : wantedBefore;
   const all = timed ? timed.map(([, words]) => words) : plain || [];
   const duration = played || track?.duration || 0;
   if (!all.length) {
@@ -102,15 +112,20 @@ export function LyricsStrip({
   if (duration && position >= duration - 1) {
     current = all.length;
   }
-  const rescale = (factor: number) => {
-    ui('lyrics size', factor > 1 ? 'A+' : 'A−');
-    scale = Math.max(SCALES[0], Math.min(SCALES[1], scale * factor));
+  const nextSize = () => {
+    // (a size kept from the A− A+ buttons: the next one above it)
+    const index = SIZES.findIndex(s => s > scale + 0.01);
+    scale = SIZES[index < 0 ? 0 : index];
+    ui('lyrics size', `${scale}`);
     settings.set('visuals/lyrics_scale', scale);
     setSize(scale);
   };
-  const font = 17 * size;
   return (
-    <View style={styles.strip}>
+    <Pressable
+      onPress={nextSize}
+      accessibilityLabel="Next lyrics size"
+      style={[styles.strip, height ? { height, overflow: 'hidden' } : null]}
+    >
       {Array.from({ length: lines }, (_, row) => {
         const index = current - before + row;
         const words = index >= 0 && index < all.length ? all[index] : '';
@@ -120,10 +135,11 @@ export function LyricsStrip({
             key={row}
             numberOfLines={1}
             style={{
-              color: sung ? p.visualText : p.visualDim,
-              opacity: sung ? 1 : index < current ? 0.55 : 0.8,
+              color: sung && !soft ? p.visualText : p.visualDim,
+              opacity: soft ? 0.85 : sung ? 1 : index < current ? 0.55 : 0.8,
               fontSize: font,
-              fontWeight: sung ? '700' : '400',
+              fontWeight: sung && !soft ? '700' : '400',
+              fontStyle: soft ? 'italic' : 'normal',
               lineHeight: font * 1.5,
               textAlign: 'center',
             }}
@@ -132,55 +148,10 @@ export function LyricsStrip({
           </Text>
         );
       })}
-      {/* A− | A+: one segmented control, the two glued together */}
-      <View
-        style={[
-          styles.buttons,
-          { backgroundColor: p.visualSoft, borderColor: p.visualSoftOn },
-        ]}
-      >
-        {(
-          [
-            ['A−', 1 / STEP],
-            ['A+', STEP],
-          ] as [string, number][]
-        ).map(([label, factor], index) => (
-          <Pressable
-            key={label}
-            hitSlop={4}
-            onPress={() => rescale(factor)}
-            style={({ pressed }) => [
-              styles.button,
-              index > 0 && {
-                borderLeftWidth: StyleSheet.hairlineWidth,
-                borderLeftColor: p.visualDim,
-              },
-              pressed && { backgroundColor: p.visualSoftOn },
-            ]}
-          >
-            <Text
-              style={{ color: p.visualDim, fontSize: 13, fontWeight: '700' }}
-            >
-              {label}
-            </Text>
-          </Pressable>
-        ))}
-      </View>
-    </View>
+    </Pressable>
   );
 }
 
 const styles = StyleSheet.create({
-  strip: { paddingHorizontal: 12, paddingBottom: 46 }, // room for A− A+ under the lines, with space above them
-  buttons: {
-    position: 'absolute',
-    right: 8,
-    bottom: 0,
-    flexDirection: 'row',
-    borderRadius: 14,
-    borderWidth: StyleSheet.hairlineWidth,
-    overflow: 'hidden',
-  },
-  // big enough for a finger
-  button: { paddingHorizontal: 13, paddingVertical: 4 },
+  strip: { paddingHorizontal: 12, paddingVertical: 8 },
 });

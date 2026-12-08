@@ -15,10 +15,11 @@ import { useMeter } from './meter';
 import { QueuedTrack, libraryOf } from './player';
 import { LyricsStrip, useLyrics } from './LyricsStrip';
 import { isLocal } from './local';
-import { extension, fileInfo, formatFileInfo } from './protocol';
-import { settings } from './settings';
+import { Track, extension, fileInfo, formatFileInfo } from './protocol';
+import { settings, useDigitalMeters, useLyricsLine } from './settings';
 import { usePalette } from './theme';
 import { Transport } from './Transport';
+import { RevealWhat } from './NowPlayingMenu';
 import { VUMeter, VUStyle, VU_STYLES } from './VUMeter';
 import { ui } from './log';
 
@@ -40,15 +41,13 @@ export function useVUStyle(): [VUStyle, (style: VUStyle) => void] {
 }
 
 // Two views stacked: the cover on top and the VU meter under it; with lyrics, a swipe left or right goes to the
-// next pair (cover + lyrics, VU meter + lyrics), the dots under them telling which
+// next pair (cover + lyrics, VU meter + lyrics) (a tap on the cover or the meter too)
 type Pane = 'cover' | 'vu' | 'lyrics';
 const PAIRS: [Pane, Pane][] = [
   ['cover', 'vu'],
   ['cover', 'lyrics'],
   ['vu', 'lyrics'],
 ];
-const LINE = 26; // a lyrics line, about (LyricsStrip at its first size)
-const DOTS = 16;
 
 // The playing file's codec, sample rate etc. as one line ('' while not known)
 function useFileInfo(track: QueuedTrack | undefined): string {
@@ -97,14 +96,21 @@ export function Docked({
   onBrowse,
   active,
   library,
+  onReveal,
+  browsable,
 }: {
   onBrowse: () => void;
+  onReveal?: (what: RevealWhat, track: Track) => void;
+  browsable?: boolean;
   active: boolean;
   library?: string; // its name: the bar's second line
 }) {
   const p = usePalette();
   const track = useActiveTrack() as QueuedTrack | undefined;
-  const [style, setStyle] = useVUStyle();
+  const [chosen, setStyle] = useVUStyle();
+  const digital = useDigitalMeters();
+  const lyricsLine = useLyricsLine();
+  const style = digital ? chosen : 'needles'; // the digital ones only when enabled (Settings…)
   const [stack, setStack] = useState({ width: 0, height: 0 });
   const lyrics = useLyrics(track);
   const info = useFileInfo(track);
@@ -113,7 +119,10 @@ export function Docked({
   useEffect(() => {
     settings.get('dock/pair', 0).then(value => setPair(value % PAIRS.length));
     settings.get('dock/cover', true).then(setCoverShown);
+    settings.get('dock/swapped', false).then(setSwapped);
   }, []);
+  // the two views upside down (a tap on the cover or the meter when there are no pairs to go through)
+  const [swapped, setSwapped] = useState(false);
   // the cover shown or not (the disc at the top left): without it, the VU meter (and the lyrics) alone
   const [coverShown, setCoverShown] = useState(true);
   const showCover = (on: boolean) => {
@@ -122,18 +131,29 @@ export function Docked({
     settings.set('dock/cover', on);
   };
   const swiping = hasLyrics && coverShown; // the pairs to swipe through: with the cover only
-  const shown: Pane[] = coverShown
+  const listed: Pane[] = coverShown
     ? hasLyrics
       ? PAIRS[pair]
       : PAIRS[0]
     : hasLyrics
     ? ['vu', 'lyrics']
     : ['vu'];
+  const shown = !swiping && swapped ? [...listed].reverse() : listed;
   const turn = (step: number) => {
     const next = (pair + step + PAIRS.length) % PAIRS.length;
     ui('views', PAIRS[next].join(' + '));
     setPair(next);
     settings.set('dock/pair', next);
+  };
+  // a tap on the cover or the VU meter: the next pair (as a swipe), else the two views swapped (the lyrics: their size)
+  const rotate = () => {
+    if (swiping) {
+      turn(1);
+    } else if (shown.length > 1) {
+      ui('views', [...shown].reverse().join(' + '));
+      setSwapped(!swapped);
+      settings.set('dock/swapped', !swapped);
+    }
   };
   // a swipe sideways (not a tap, not a scroll): to the next pair or back
   const turnRef = useRef(turn);
@@ -169,11 +189,7 @@ export function Docked({
     );
 
   const width = stack.width;
-  const half = Math.max(
-    0,
-    (stack.height - (swiping ? DOTS : 0)) / shown.length,
-  );
-  const lines = Math.max(3, Math.floor((half - 62) / LINE));
+  const half = Math.max(0, stack.height / shown.length);
 
   const pane = (which: Pane) => {
     if (which === 'cover') {
@@ -182,7 +198,7 @@ export function Docked({
           key="cover"
           style={[styles.centre, { height: half, paddingTop: 10 }]}
         >
-          <View>
+          <Pressable onPress={rotate} accessibilityLabel="Next views">
             <Cover
               library={libraryOf(track)}
               rel={track?.rel}
@@ -191,16 +207,7 @@ export function Docked({
               album={track?.source?.album}
               radius={6}
             />
-            {/* the cover off: its button in its own top left corner (on the picture: light on a shade) */}
-            <Pressable
-              accessibilityLabel="Hide the cover"
-              onPress={() => showCover(false)}
-              hitSlop={8}
-              style={[styles.coverButton, styles.onCover]}
-            >
-              <Icon name="disc" size={16} color="#ffffff" />
-            </Pressable>
-          </View>
+          </Pressable>
         </View>
       );
     }
@@ -212,32 +219,29 @@ export function Docked({
             width={width}
             height={half}
             meter={meter}
-            onPress={nextStyle}
+            onPress={rotate}
             caption={info}
             caption2={sourceOf(track)}
             captionColor={p.visualDim}
           />
-          {/* its style: the next one (as a tap on the meter) */}
-          <Pressable
-            accessibilityLabel="Next VU meter style"
-            onPress={nextStyle}
-            hitSlop={8}
-            style={[styles.styleButton, { backgroundColor: p.visualSoft }]}
-          >
-            <Icon name={style} size={16} color={p.visualDim} />
-          </Pressable>
+          {/* its style: the next one (the digital meters enabled) */}
+          {digital && (
+            <Pressable
+              accessibilityLabel="Next VU meter style"
+              onPress={nextStyle}
+              hitSlop={8}
+              style={[styles.styleButton, { backgroundColor: p.visualSoft }]}
+            >
+              <Icon name={style} size={16} color={p.visualDim} />
+            </Pressable>
+          )}
         </View>
       );
     }
     return (
       <View key="lyrics" style={[styles.centre, { height: half }]}>
         <View style={{ alignSelf: 'stretch' }}>
-          <LyricsStrip
-            track={track}
-            found={lyrics}
-            lines={lines}
-            before={Math.floor((lines - 1) / 2)}
-          />
+          <LyricsStrip track={track} found={lyrics} height={half} />
         </View>
       </View>
     );
@@ -275,27 +279,22 @@ export function Docked({
                 <Icon name="disc" size={16} color={p.visualDim} />
               </Pressable>
             )}
-            {swiping && (
-              <View style={[styles.dots, { height: DOTS }]}>
-                {PAIRS.map((_, index) => (
-                  <View
-                    key={index}
-                    style={[
-                      styles.dot,
-                      {
-                        backgroundColor:
-                          index === pair ? p.visualText : p.visualDim,
-                        opacity: index === pair ? 1 : 0.4,
-                      },
-                    ]}
-                  />
-                ))}
-              </View>
-            )}
           </>
         )}
       </View>
-      <Transport left={['browse', 'Browser', onBrowse]} output />
+      {/* the cover and the VU meter shown, the lyrics not: the line sung, under them (Settings…) */}
+      {lyricsLine &&
+        hasLyrics &&
+        shown.includes('cover') &&
+        shown.includes('vu') && (
+          <LyricsStrip track={track} found={lyrics} lines={1} before={0} soft />
+        )}
+      <Transport
+        left={['browse', 'Browser', onBrowse]}
+        output
+        onReveal={onReveal}
+        browsable={browsable}
+      />
     </View>
   );
 }
@@ -332,11 +331,4 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  onCover: { top: 8, left: 8, backgroundColor: 'rgba(0,0,0,0.35)' },
-  dots: {
-    flexDirection: 'row',
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  dot: { width: 6, height: 6, borderRadius: 3, marginHorizontal: 4 },
 });

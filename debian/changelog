@@ -1,3 +1,23 @@
+ag-cute-music (2.0.2) unstable; urgency=medium
+
+  * Mobile: a tap on the playing song's title opens a menu to go to its artist, album, year or the song in the browser
+  * Mobile: smoother VU meter needles (drawn at the screen's refresh, levels eased between frames and position reports)
+  * Mobile: glowing analog needles only by default; digital VU meters (bars, LEDs, spectrum) as a setting
+  * Mobile: a tap on the lyrics cycles their size (no A- A+ buttons); lyrics kept inside their view
+  * Mobile: a tap on the cover or the VU meter goes to the next views; no dots, no cover button
+  * Mobile: a soft line of the lyrics under the cover and the VU meter (setting, on by default)
+
+ -- AG Projects <support@ag-projects.com>  Tue, 08 Dec 2026 22:36:54 +0000
+
+ag-cute-music (2.0.1) unstable; urgency=medium
+
+  * Same look and feel as AG CutePhotos: top bar, menu, About
+  * Settings page with the theme (System, Dark, Light); the player follows the light theme
+  * Libraries as a full view; the chosen libraries shown after the server's name
+  * Android icon fills the launcher's shape; home screen name CuteMusic
+
+ -- AG Projects <support@ag-projects.com>  Sun, 06 Dec 2026 22:52:09 +0000
+
 ag-cute-music (2.0.0) unstable; urgency=medium
 
   * Command line: --status, --clients of the libraries shared on the LAN

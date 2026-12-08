@@ -2,4 +2,4 @@
 
 APP_NAME = 'AG CuteMusic'
 APP_ID = 'ag-cute-music'
-__version__ = '2.0.0'
+__version__ = '2.0.2'

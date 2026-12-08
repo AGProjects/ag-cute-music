@@ -1,6 +1,7 @@
 // What is kept between runs: the library last used, the addresses typed, the browser's view, the theme.
 
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { useEffect, useState } from 'react';
 
 export type Saved = {
   id?: string;
@@ -35,6 +36,46 @@ async function get<T>(key: string, fallback: T): Promise<T> {
 function set(key: string, value: unknown) {
   AsyncStorage.setItem(key, JSON.stringify(value)).catch(() => {});
 }
+
+// The switches of Settings…, read wherever they matter and followed there at once when changed
+const switches = new Map<string, boolean>();
+const listeners = new Map<string, Set<(on: boolean) => void>>();
+function setSwitch(key: string, on: boolean) {
+  switches.set(key, on);
+  set(key, on);
+  listeners.get(key)?.forEach(listener => listener(on));
+}
+function useSwitch(key: string, fallback: boolean): boolean {
+  const [on, setOn] = useState(switches.get(key) ?? fallback);
+  useEffect(() => {
+    const set_ = listeners.get(key) || new Set();
+    listeners.set(key, set_);
+    set_.add(setOn);
+    if (!switches.has(key)) {
+      get(key, fallback).then(value => {
+        if (!switches.has(key)) {
+          switches.set(key, value);
+        }
+        listeners.get(key)?.forEach(listener => listener(switches.get(key)!));
+      });
+    }
+    return () => {
+      set_.delete(setOn);
+    };
+  }, [key, fallback]);
+  return on;
+}
+
+// the digital VU meters (bars, LEDs, spectrum) offered besides the analog needles; off by default, the glowing
+// needles only (the dock's meter and the amplifier's, its lever hidden)
+export const setDigitalMeters = (on: boolean) =>
+  setSwitch('visuals/digital_meters', on);
+export const useDigitalMeters = () =>
+  useSwitch('visuals/digital_meters', false);
+// a line of the lyrics under the cover and the VU meter when both are shown; on by default
+export const setLyricsLine = (on: boolean) =>
+  setSwitch('visuals/lyrics_line', on);
+export const useLyricsLine = () => useSwitch('visuals/lyrics_line', true);
 
 export const settings = {
   get,

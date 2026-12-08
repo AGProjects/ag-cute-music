@@ -1,5 +1,6 @@
 // The library: by Year, Artist, Album or Folder, the desktop's tree (a group opened in place, the others still
 // there), with a filter, the genres and the color markers. A song: its group played from it; long press: Play, Play next, Add to queue, Save to or Remove from this phone.
+// Asked from the play bar (reveal): the playing song's artist, album, year or the song itself, opened and scrolled to.
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -24,7 +25,15 @@ import {
   uniqueTracks,
 } from './library';
 import { enqueue, isShuffle, playTracks } from './player';
-import { Library, Track, commonFolder, playable } from './protocol';
+import {
+  Library,
+  Track,
+  albumArtist,
+  commonFolder,
+  displayTitle,
+  playable,
+} from './protocol';
+import { Reveal, RevealWhat } from './NowPlayingMenu';
 import { settings } from './settings';
 import { MARKERS, usePalette } from './theme';
 import { Dots, IconButton, Segmented } from './ui';
@@ -48,14 +57,64 @@ function actions(title: string, choices: [string, () => void][]) {
 
 type Row = { node: Node; depth: number; id: string; open: boolean };
 
-const LOGGED = 40; // the groups named when a grouping is chosen (the logs: what the view shows)
+const LOGGED = 40;
+
+// where each reveal is shown: Artist in the artists, Album and Song in the albums, Year in the years
+const REVEAL_MODE: Record<RevealWhat, Mode> = {
+  artist: 'artist',
+  album: 'album',
+  year: 'year',
+  song: 'album',
+};
+let revealed = 0; // the last reveal shown (the browser made again later shows it no more)
+
+const lowered = (s?: string) => (s || '').trim().toLowerCase();
+// the same song in another copy (uniqueTracks keeps one: the playing one may be the other)
+const sameSong = (a: Track, b: Track) =>
+  lowered(displayTitle(a)) === lowered(displayTitle(b)) &&
+  lowered(albumArtist(a)) === lowered(albumArtist(b)) &&
+  lowered(a.album) === lowered(b.album);
+
+// the ids of the rows down to what is revealed: its groups, then it (a group, opened; or the song)
+function revealPath(roots: Node[], rel: string, what: RevealWhat): string[] {
+  const ids: string[] = [];
+  let nodes: Node[] | undefined = roots;
+  let parent = '';
+  while (nodes) {
+    const node: Node | undefined = nodes.find(n =>
+      n.track ? n.track.rel === rel : n.tracks.some(t => t.rel === rel),
+    );
+    if (!node) {
+      break;
+    }
+    const id = `${parent}\u0000${node.key}`;
+    ids.push(id);
+    if (node.track) {
+      break;
+    }
+    // an artist: down to the one whose children are its albums (album keys hold a \u0000); a year, an album: the top
+    const albumsUnder = !!node.children?.[0]?.key.includes('\u0000');
+    if (
+      what === 'year' ||
+      what === 'album' ||
+      (what === 'artist' && albumsUnder)
+    ) {
+      break;
+    }
+    nodes = node.children;
+    parent = id;
+  }
+  return ids;
+} // the groups named when a grouping is chosen (the logs: what the view shows)
 
 export function Browser({
   library,
   playingRel,
+  reveal,
 }: {
   library: Library;
   playingRel?: string;
+  reveal?: Reveal;
 }) {
   const p = usePalette();
   const [mode, setMode] = useState<Mode>('artist');
@@ -66,6 +125,9 @@ export function Browser({
   // while filtering: the groups the user opened or closed against what the filter opens by itself
   const [flipped, setFlipped] = useState<Set<string>>(new Set());
   const [showGenres, setShowGenres] = useState(false);
+  const list = useRef<FlatList<Row>>(null);
+  const [scrollTo, setScrollTo] = useState<string | null>(null); // a revealed row, scrolled to once it is listed
+  const [flash, setFlash] = useState<string | null>(null); // and lit a moment
   const saving = useSaved(); // (re-rendered as songs are saved)
   // 2: all of a song or group saved, 1: some, 0: none
   const savedMark = (node: Node) => {
@@ -74,10 +136,13 @@ export function Browser({
     return n === 0 ? 0 : n === tracks.length ? 2 : 1;
   };
 
+  const revealing = useRef(!!reveal && reveal.seq !== revealed);
   useEffect(() => {
     settings
       .get<Mode>('browser/mode', 'artist')
-      .then(m => MODES.some(([k]) => k === m) && setMode(m));
+      .then(
+        m => !revealing.current && MODES.some(([k]) => k === m) && setMode(m),
+      );
   }, []);
   useEffect(() => setExpanded(new Set()), [library.id]);
 
@@ -89,6 +154,44 @@ export function Browser({
     [tracks, text, genres, colors],
   );
   const roots = useMemo(() => buildTree(shown, mode), [shown, mode]);
+
+  // the play bar's Artist / Album / Year / Song: no filter, its grouping, the way down opened, scrolled to and lit
+  useEffect(() => {
+    if (!reveal || reveal.seq === revealed) {
+      return;
+    }
+    revealed = reveal.seq;
+    revealing.current = true;
+    const wanted =
+      tracks.find(t => t.rel === reveal.track.rel) ||
+      tracks.find(t => sameSong(t, reveal.track));
+    const m = REVEAL_MODE[reveal.what];
+    setText('');
+    setGenres(new Set());
+    setColors(new Set());
+    setShowGenres(false);
+    setMode(m);
+    settings.set('browser/mode', m);
+    if (!wanted) {
+      ui('reveal', `${reveal.what}: not in ${library.name}`);
+      return;
+    }
+    const ids = revealPath(buildTree(tracks, m), wanted.rel, reveal.what);
+    if (!ids.length) {
+      return;
+    }
+    const target = ids[ids.length - 1];
+    setExpanded(new Set(ids));
+    setScrollTo(target);
+    setFlash(target);
+  }, [reveal, tracks, library.name]);
+  useEffect(() => {
+    if (!flash) {
+      return;
+    }
+    const timer = setTimeout(() => setFlash(null), 1800);
+    return () => clearTimeout(timer);
+  }, [flash]);
   // a grouping chosen (Artists, Years...): what it shows, in the logs (its groups, the first LOGGED, with their songs)
   const logView = useRef(false);
   useEffect(() => {
@@ -149,6 +252,20 @@ export function Browser({
     walk(roots, 0, '', false);
     return all;
   }, [roots, expanded, flipped, filtering, shown.length, words]);
+  useEffect(() => {
+    if (!scrollTo) {
+      return;
+    }
+    const index = rows.findIndex(row => row.id === scrollTo);
+    if (index < 0) {
+      return;
+    }
+    setScrollTo(null);
+    // after the list has laid out its rows
+    requestAnimationFrame(() =>
+      list.current?.scrollToIndex({ index, viewPosition: 0.2, animated: true }),
+    );
+  }, [scrollTo, rows]);
   const flip = (id: string) => {
     const [set, apply] = filtering
       ? [flipped, setFlipped]
@@ -264,6 +381,7 @@ export function Browser({
     const item = row.node;
     const disabled = !!item.track && !playable(item.track);
     const playing = !!item.track && item.track.rel === playingRel;
+    const lit = row.id === flash;
     return (
       <Pressable
         onPress={() => !disabled && press(row)}
@@ -271,11 +389,8 @@ export function Browser({
         style={({ pressed }) => [
           styles.row,
           {
-            backgroundColor: pressed
-              ? p.highlight
-              : index % 2
-              ? p.alternate
-              : p.base,
+            backgroundColor:
+              pressed || lit ? p.highlight : index % 2 ? p.alternate : p.base,
             borderBottomColor: p.line,
           },
         ]}
@@ -298,7 +413,13 @@ export function Browser({
           style={[
             styles.name,
             {
-              color: disabled ? p.placeholder : playing ? p.accent : p.text,
+              color: disabled
+                ? p.placeholder
+                : lit
+                ? p.highlightedText
+                : playing
+                ? p.accent
+                : p.text,
               fontWeight:
                 playing || (row.depth === 0 && item.children) ? '600' : '400',
             },
@@ -501,7 +622,24 @@ export function Browser({
         />
       </View>
       <FlatList
+        ref={list}
         data={rows}
+        onScrollToIndexFailed={info => {
+          // not laid out yet (rows of their own heights): near it first, then to it
+          list.current?.scrollToOffset({
+            offset: info.averageItemLength * info.index,
+            animated: false,
+          });
+          setTimeout(
+            () =>
+              list.current?.scrollToIndex({
+                index: info.index,
+                viewPosition: 0.2,
+                animated: true,
+              }),
+            120,
+          );
+        }}
         keyExtractor={row => row.id}
         renderItem={renderItem}
         keyboardShouldPersistTaps="handled"
