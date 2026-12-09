@@ -1,5 +1,6 @@
 // The library: by Year, Artist, Album or Folder, the desktop's tree (a group opened in place, the others still
 // there), with a filter, the genres and the color markers. A song: its group played from it; long press: Play, Play next, Add to queue, Save to or Remove from this phone.
+// A− A+ beside Play all / Shuffle all: the list's text size (kept; bigger by default on an iPad).
 // Asked from the play bar (reveal): the playing song's artist, album, year or the song itself, opened and scrolled to.
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
@@ -58,6 +59,9 @@ function actions(title: string, choices: [string, () => void][]) {
 type Row = { node: Node; depth: number; id: string; open: boolean };
 
 const LOGGED = 40;
+
+const SIZES = [0.85, 1, 1.15, 1.3, 1.5, 1.75, 2]; // the list's text, A− A+
+const TABLET = Platform.OS === 'ios' && Platform.isPad;
 
 // where each reveal is shown: Artist in the artists, Album and Song in the albums, Year in the years
 const REVEAL_MODE: Record<RevealWhat, Mode> = {
@@ -126,6 +130,21 @@ export function Browser({
   const [flipped, setFlipped] = useState<Set<string>>(new Set());
   const [showGenres, setShowGenres] = useState(false);
   const list = useRef<FlatList<Row>>(null);
+  const [zoom, setZoom] = useState(TABLET ? 1.3 : 1);
+  useEffect(() => {
+    settings.get('browser/zoom', TABLET ? 1.3 : 1).then(setZoom);
+  }, []);
+  const resize = (step: number) => {
+    const at = SIZES.reduce(
+      (best, size, i) =>
+        Math.abs(size - zoom) < Math.abs(SIZES[best] - zoom) ? i : best,
+      0,
+    );
+    const next = SIZES[Math.max(0, Math.min(SIZES.length - 1, at + step))];
+    ui('browser size', `${next}`);
+    setZoom(next);
+    settings.set('browser/zoom', next);
+  };
   const [scrollTo, setScrollTo] = useState<string | null>(null); // a revealed row, scrolled to once it is listed
   const [flash, setFlash] = useState<string | null>(null); // and lit a moment
   const saving = useSaved(); // (re-rendered as songs are saved)
@@ -389,13 +408,14 @@ export function Browser({
         style={({ pressed }) => [
           styles.row,
           {
+            paddingVertical: 11 * zoom,
             backgroundColor:
               pressed || lit ? p.highlight : index % 2 ? p.alternate : p.base,
             borderBottomColor: p.line,
           },
         ]}
       >
-        <View style={{ width: row.depth * 18 }} />
+        <View style={{ width: row.depth * 18 * zoom }} />
         {item.children ? (
           <View
             style={{
@@ -403,16 +423,17 @@ export function Browser({
               marginRight: 6,
             }}
           >
-            <Icon name="chevron" size={14} color={p.dim} />
+            <Icon name="chevron" size={14 * zoom} color={p.dim} />
           </View>
         ) : (
-          <View style={{ width: 20 }} />
+          <View style={{ width: 20 * zoom }} />
         )}
         <Text
           numberOfLines={1}
           style={[
             styles.name,
             {
+              fontSize: 15 * zoom,
               color: disabled
                 ? p.placeholder
                 : lit
@@ -440,7 +461,9 @@ export function Browser({
               />
             </View>
           )}
-        <Text style={[styles.detail, { color: p.dim }]}>{item.detail}</Text>
+        <Text style={[styles.detail, { color: p.dim, fontSize: 13 * zoom }]}>
+          {item.detail}
+        </Text>
         {item.children ? (
           <>
             {/* an artist, an album, a year, a folder: played at once (its name opens it in place) */}
@@ -453,10 +476,16 @@ export function Browser({
               }}
               style={({ pressed }) => [
                 styles.groupPlay,
-                { opacity: pressed ? 0.5 : 1, borderColor: p.line },
+                {
+                  opacity: pressed ? 0.5 : 1,
+                  borderColor: p.line,
+                  width: 30 * zoom,
+                  height: 30 * zoom,
+                  borderRadius: 15 * zoom,
+                },
               ]}
             >
-              <Icon name="play" size={14} color={p.text} />
+              <Icon name="play" size={14 * zoom} color={p.text} />
             </Pressable>
           </>
         ) : null}
@@ -608,6 +637,46 @@ export function Browser({
         <Text numberOfLines={1} style={[styles.count, { color: p.dim }]}>
           {shown.length} songs{filtering ? ' match' : ''}
         </Text>
+        {/* the list's text size: A− | A+, one control, as the lyrics' were */}
+        <View
+          style={[
+            styles.sizes,
+            { backgroundColor: p.button, borderColor: p.line },
+          ]}
+        >
+          {(
+            [
+              ['A−', -1, zoom <= SIZES[0]],
+              ['A+', 1, zoom >= SIZES[SIZES.length - 1]],
+            ] as [string, number, boolean][]
+          ).map(([label, step, end], i) => (
+            <Pressable
+              key={label}
+              hitSlop={4}
+              disabled={end}
+              accessibilityLabel={step > 0 ? 'Bigger text' : 'Smaller text'}
+              onPress={() => resize(step)}
+              style={({ pressed }) => [
+                styles.size,
+                i > 0 && {
+                  borderLeftWidth: StyleSheet.hairlineWidth,
+                  borderLeftColor: p.line,
+                },
+                pressed && { backgroundColor: p.highlight },
+              ]}
+            >
+              <Text
+                style={{
+                  color: end ? p.placeholder : p.text,
+                  fontSize: 13,
+                  fontWeight: '700',
+                }}
+              >
+                {label}
+              </Text>
+            </Pressable>
+          ))}
+        </View>
         <IconButton
           name="play"
           size={18}
@@ -624,6 +693,7 @@ export function Browser({
       <FlatList
         ref={list}
         data={rows}
+        extraData={zoom}
         onScrollToIndexFailed={info => {
           // not laid out yet (rows of their own heights): near it first, then to it
           list.current?.scrollToOffset({
@@ -694,6 +764,14 @@ const styles = StyleSheet.create({
     paddingVertical: 4,
     marginRight: 6,
   },
+  sizes: {
+    flexDirection: 'row',
+    borderRadius: 12,
+    borderWidth: StyleSheet.hairlineWidth,
+    overflow: 'hidden',
+    marginRight: 6,
+  },
+  size: { paddingHorizontal: 11, paddingVertical: 3 },
   crumbs: {
     flexDirection: 'row',
     alignItems: 'center',

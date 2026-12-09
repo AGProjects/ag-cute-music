@@ -56,7 +56,8 @@ export function vuHeight(style: VUStyle, width: number, available: number) {
 const FACE_ASPECT = 2.6;
 function needlesBox(width: number, height?: number) {
   const margin = Math.max(12, width * 0.08);
-  const stacked = width < 520;
+  // the docked column is portrait (landscape is the amplifier's): the two faces one above the other, an iPad's too
+  const stacked = true;
   const aspect = stacked ? (FACE_ASPECT / 2) * 0.97 : (2 * FACE_ASPECT) / 0.97;
   let w = width - 2 * margin;
   if (height !== undefined) {
