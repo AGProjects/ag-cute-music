@@ -1,0 +1,26 @@
+AG CuteMusic - Privacy Policy
+
+Last updated: 9 December 2026
+
+AG CuteMusic does not collect, store or share any personal data.
+
+No accounts, no tracking.  The app has no sign-up, no analytics, no
+advertising and no third-party tracking libraries.  Your music stays yours. 
+The app plays music from your own device and from AG CuteMusic libraries you
+run yourself, at home or on your own servers.  Songs, covers, lyrics and
+playback history go only between your device and those libraries, and are
+never sent to AG Projects.  On your device.  Your settings, queue, playback
+history and any songs you save for offline listening are kept only on your
+device.  They are removed when you delete the app.  Network access.  The app
+looks for AG CuteMusic libraries on your local network and connects only to
+the libraries you choose.  A library may ask you to approve your device
+before it shares music; that approval is kept on your own library server. 
+Updates (Android only).  The Android version downloaded from our website
+checks download.ag-projects.com for new versions.  Like any web server, it
+records the date and the requesting address in its logs, which are used only
+to run the service.  The App Store version is updated by Apple and does not
+make this check.
+
+If you have questions, contact us at support@ag-projects.com.
+
+AG Projects

@@ -1,0 +1,162 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AG CuteMusic — Support</title>
+<meta name="description" content="How to use AG CuteMusic for iPhone, iPad and Android: getting started, the player, the amplifier, the library, listening away from home and offline.">
+<style>
+  :root {
+    --bg: #101318; --panel: #1b1e25; --line: #2a2f3a;
+    --text: #e8eaf0; --dim: #8a90a0; --accent: #f0a030;
+  }
+  @media (prefers-color-scheme: light) {
+    :root { --bg: #f4f5f7; --panel: #ffffff; --line: #dfe2e8; --text: #1b1e25; --dim: #5c6270; --accent: #c97a10; }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font: 16px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  }
+  main { max-width: 760px; margin: 0 auto; padding: 48px 22px 64px; }
+  header { margin-bottom: 36px; }
+  header .kicker { color: var(--accent); font-weight: 700; letter-spacing: .14em; font-size: 12px; text-transform: uppercase; }
+  h1 { font-size: 34px; line-height: 1.2; margin: 6px 0 12px; }
+  header p { color: var(--dim); margin: 0; font-size: 17px; }
+  nav { display: flex; flex-wrap: wrap; gap: 8px; margin: 26px 0 0; }
+  nav a {
+    color: var(--text); text-decoration: none; font-size: 14px;
+    border: 1px solid var(--line); border-radius: 999px; padding: 5px 12px;
+  }
+  nav a:hover { border-color: var(--accent); color: var(--accent); }
+  section {
+    background: var(--panel); border: 1px solid var(--line); border-radius: 14px;
+    padding: 22px 24px; margin: 18px 0;
+  }
+  h2 { font-size: 20px; margin: 0 0 10px; }
+  h2::before { content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 50%;
+    background: var(--accent); margin-right: 10px; vertical-align: middle; box-shadow: 0 0 8px var(--accent); }
+  p, li { color: var(--text); }
+  ul, ol { padding-left: 22px; margin: 8px 0; }
+  li { margin: 6px 0; }
+  .note { color: var(--dim); font-size: 15px; }
+  kbd {
+    font: 600 13px/1 ui-monospace, SFMono-Regular, Menlo, monospace; padding: 2px 6px;
+    border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 5px; background: var(--bg);
+  }
+  a { color: var(--accent); }
+  dl { margin: 6px 0; }
+  dt { font-weight: 600; margin-top: 10px; }
+  dd { margin: 2px 0 0; color: var(--dim); }
+  footer { color: var(--dim); font-size: 14px; text-align: center; margin-top: 36px; }
+</style>
+</head>
+<body>
+<main>
+
+<header>
+  <div class="kicker">AG CuteMusic</div>
+  <h1>Support</h1>
+  <p>AG CuteMusic plays your music collection with the look of a classic hi-fi: analog VU meters, synced lyrics and a full-screen stereo amplifier. It plays music from AG CuteMusic libraries on your network — and on Android, also from the phone itself.</p>
+  <nav>
+    <a href="#start">Getting started</a>
+    <a href="#player">Player</a>
+    <a href="#amp">Amplifier</a>
+    <a href="#library">Library</a>
+    <a href="#away">Away from home</a>
+    <a href="#offline">Offline</a>
+    <a href="#settings">Settings</a>
+    <a href="#troubleshooting">Troubleshooting</a>
+    <a href="#contact">Contact</a>
+  </nav>
+</header>
+
+<section id="start">
+  <h2>Getting started</h2>
+  <ol>
+    <li><strong>Share a library.</strong> Run AG CuteMusic on a computer or home server (macOS, Windows or Linux, from <a href="https://ag-projects.com">ag-projects.com</a>) and let it share your music folders.</li>
+    <li><strong>Open the app</strong> on your phone or tablet, on the same Wi-Fi. Libraries found on your network are listed under <kbd>⋮</kbd> → <strong>Libraries…</strong> — tap one to connect.</li>
+    <li><strong>Approve the device.</strong> If the library asks for approval, accept the new device on the computer or server sharing it. The app shows its approval status.</li>
+  </ol>
+  <p class="note">On Android, the phone's own music is the default library — no server needed.</p>
+</section>
+
+<section id="player">
+  <h2>The player (portrait)</h2>
+  <ul>
+    <li><strong>Two views, stacked:</strong> cover + VU meter, cover + lyrics, or VU meter + lyrics. <strong>Swipe sideways</strong> or <strong>tap the cover or the meter</strong> to go to the next pair.</li>
+    <li><strong>Lyrics</strong> follow the song, line by line. <strong>Tap the lyrics</strong> to change their size. With the cover and the meter on screen, one soft line of lyrics shows below them (can be turned off in Settings).</li>
+    <li><strong>Tap the song title</strong> above the play bar for <strong>Artist, Album, Year or Song</strong> — each opens the library right at it.</li>
+    <li><strong>Play bar:</strong> seek, previous, play/pause, next. Bottom left opens the <strong>library</strong>; bottom right chooses the <strong>output</strong> (AirPlay and Bluetooth on iPhone and iPad, the system's output switcher on Android).</li>
+  </ul>
+</section>
+
+<section id="amp">
+  <h2>The amplifier (landscape)</h2>
+  <p>Turn your device sideways for a full-screen stereo amplifier: VU meters, a <strong>VOLUME</strong> knob (turn it with your finger), <strong>MUTE</strong>, the song printed on the faceplate and the seek bar under the meters. Previous / play / next are below the amplifier.</p>
+</section>
+
+<section id="library">
+  <h2>The library</h2>
+  <ul>
+    <li>Group by <strong>Year, Artist, Album or Folder</strong> with the tabs at the top. <strong>Tap a group</strong> to open it in place; the round <strong>▶</strong> beside it plays all of it.</li>
+    <li><strong>Tap a song</strong> to play it and the rest of its album. <strong>Long-press</strong> for Play next, Add to queue, or Save to this device.</li>
+    <li><strong>Filter</strong> with the search box; <strong>Genres</strong> shows genre chips; the coloured dots filter by colour markers.</li>
+    <li><strong>▶ Play all / Shuffle</strong> play everything shown; <strong>A− / A+</strong> change the text size of the list.</li>
+    <li><strong>Queue</strong> and <strong>History</strong> tabs sit next to Library. The app reopens on the song and queue you left.</li>
+  </ul>
+</section>
+
+<section id="away">
+  <h2>Away from home</h2>
+  <p>If your library is reachable from the internet, the app learns its public address once you are approved. In <kbd>⋮</kbd> → <strong>Libraries…</strong>, choose per library:</p>
+  <dl>
+    <dt>Off</dt><dd>Only on your home network.</dd>
+    <dt>Auto</dt><dd>At home over Wi-Fi, otherwise through the internet.</dd>
+    <dt>Always</dt><dd>Always through the internet, even at home — useful for testing.</dd>
+  </dl>
+  <p class="note">The line under the VU meter shows where the music is coming from.</p>
+</section>
+
+<section id="offline">
+  <h2>Listening offline</h2>
+  <p>Long-press an album, an artist or a genre and choose <strong>Save to this device</strong>. Saved songs play without a connection. Long-press again and choose <strong>Remove from this device</strong> to free the space.</p>
+</section>
+
+<section id="settings">
+  <h2>Settings</h2>
+  <p>Open <kbd>⋮</kbd> → <strong>Settings…</strong></p>
+  <dl>
+    <dt>Theme</dt><dd>System, Dark or Light.</dd>
+    <dt>Lyrics line</dt><dd>The single lyrics line under the cover and the VU meter.</dd>
+    <dt>Digital VU meters</dt><dd>Adds bars, LEDs and spectrum to the analog needles.</dd>
+  </dl>
+</section>
+
+<section id="troubleshooting">
+  <h2>Troubleshooting</h2>
+  <dl>
+    <dt>No library found</dt>
+    <dd>Make sure the device and the computer are on the same Wi-Fi network and AG CuteMusic is running and sharing. Guest and office networks often block devices from seeing each other — try your home network.</dd>
+    <dt>Waiting for approval</dt>
+    <dd>Approve the device on the computer or server sharing the library.</dd>
+    <dt>No sound on an external device</dt>
+    <dd>Choose it with the output button; on Android, also check the system's output switcher.</dd>
+    <dt>No lyrics</dt>
+    <dd>Lyrics come from the library: songs without lyrics files or tags show none.</dd>
+  </dl>
+</section>
+
+<section id="contact">
+  <h2>Contact</h2>
+  <p>Questions, bugs or ideas: <a href="mailto:support@ag-projects.com">support@ag-projects.com</a>. Please include your device, its system version and the app version (<kbd>⋮</kbd> → <strong>About</strong>).</p>
+</section>
+
+<footer>
+  AG CuteMusic collects no personal data — see our <a href="cute-music-privacy.txt">Privacy Policy</a>.<br>
+  © 2026 AG Projects
+</footer>
+
+</main>
+</body>
+</html>
