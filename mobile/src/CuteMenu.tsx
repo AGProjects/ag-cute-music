@@ -176,6 +176,7 @@ export function AboutPanel({
   name,
   version,
   text,
+  credit,
 }: {
   p: MenuPalette;
   visible: boolean;
@@ -184,6 +185,7 @@ export function AboutPanel({
   name: string;
   version?: string | null;
   text: string;
+  credit?: string; // a line of its own between the text and "Made by" ("Designed by ...")
 }) {
   return (
     <Modal
@@ -203,6 +205,7 @@ export function AboutPanel({
             </Text>
           )}
           <Text style={[styles.about, { color: p.text }]}>{text}</Text>
+          {!!credit && <Text style={[styles.credit, { color: p.text }]}>{credit}</Text>}
           <Text style={[styles.small, { color: p.dim }]}>Made by AG Projects</Text>
           <Pressable onPress={onClose} style={[styles.close, { backgroundColor: p.button }]}>
             <Text style={{ color: p.text, fontSize: 15 }}>Close</Text>
@@ -271,5 +274,6 @@ const styles = StyleSheet.create({
   line: { fontSize: 14, marginTop: 4 },
   about: { fontSize: 14, textAlign: 'center', marginTop: 22, lineHeight: 20 },
   small: { fontSize: 12, marginTop: 22, textAlign: 'center' },
+  credit: { fontSize: 14, textAlign: 'center', marginTop: 22 },
   close: { marginTop: 18, borderRadius: 8, paddingHorizontal: 28, paddingVertical: 9 },
 });
