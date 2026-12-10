@@ -212,7 +212,11 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         """The library's addresses on the LAN, for a client allowed (refused: none)."""
         if refused is not None:
             return []
-        return [f'http://{address}:{self.server.library.port}' for address in _addresses()]
+        bound = self.server.server_address[0]
+        if bound in LOOPBACK or bound == 'localhost':      # behind a reverse proxy: reached only at its public URL
+            return []
+        addresses = [bound] if bound and bound not in ('0.0.0.0', '::') else _addresses()
+        return [f'http://{address}:{self.server.library.port}' for address in addresses]
 
     def _access(self, refused):
         """The asker's access, as /info tells it: {state, number, message}."""
