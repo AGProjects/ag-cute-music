@@ -46,6 +46,8 @@
 	<array>
 		<string>_agcutemusic._tcp</string>
 	</array>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>AG CuteMusic does not use your photo library. (A file library it includes can copy files from Photos, a feature this app never uses.)</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>AG CuteMusic finds and plays the music libraries shared on your local network.</string>
 	<key>RCTNewArchEnabled</key>
