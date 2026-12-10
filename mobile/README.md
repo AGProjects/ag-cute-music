@@ -1,8 +1,9 @@
 AG CuteMusic for phones and tablets
 ===================================
 
-A React Native music player. It plays the phone's own music (Android's media index, a folder: Music/ at first,
-android/app/.../MediaLibrary.kt) and, as an option, the music of an AG CuteMusic sharing its library on the LAN
+A React Native music player. It plays the phone's own music (Android: its media index, android/app/.../
+MediaLibrary.kt; iOS: the Music app's songs on the device, the app's own folder in Files and a folder picked in
+Files, modules/ag-media-library/ios/AGMediaLibrary.m) and, as an option, the music of an AG CuteMusic sharing its library on the LAN
 (File -> Share my library on the LAN, or `--headless` on the NAS): found by Bonjour (`_agcutemusic._tcp`) or by
 address, streamed over HTTP (cutemusic/sharing.py). Music playback only: no mixer, negatives, web tokens nor Blink.
 The source is chosen in Libraries (the play bar's right button); a LAN library used last that is not there (away

@@ -36,12 +36,15 @@ artists, albums or songs into their own music folder.
 """
 
 import getpass
+import http.client
 import http.server
+import ipaddress
 import json
 import os
 import queue
 import socket
 import socketserver
+import ssl
 import threading
 import time
 import urllib.error
@@ -728,15 +731,44 @@ class Discovery(QObject):
 
 # Using a remote library
 
-_opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))      # the LAN directly: no proxy
+def _ssl_context():
+    """certifi's certificates when there (python.org's Python, in the standalone Mac app, has none of its own): a
+    library's public https address (a tunnel, a reverse proxy) verified."""
+    try:
+        import certifi
+        return ssl.create_default_context(cafile=certifi.where())
+    except Exception:
+        return ssl.create_default_context()
 
 
-def _get(address, endpoint, **params):
+_opener = urllib.request.build_opener(urllib.request.ProxyHandler({}),      # the LAN directly: no proxy
+                                      urllib.request.HTTPSHandler(context=_ssl_context()))
+
+
+def on_lan(url):
+    """Whether url is an address on a LAN: a private, link-local or loopback IP, or a host name (a name is taken as
+    local: one reached on the Internet is among the library's public addresses). A public IP is not one: a server
+    on the Internet (its 'lan' addresses, as it tells them, are its own interfaces) has no LAN address for us."""
+    host = urllib.parse.urlsplit(url or '').hostname
+    if not host:
+        return False
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return True
+    return ip.is_private or ip.is_link_local or ip.is_loopback
+
+
+about_errors = {}       # address -> why about() got no answer last (the Libraries dialog logs it)
+
+
+def _get(address, endpoint, _headers=None, _timeout=TIMEOUT, **params):
     url = address.rstrip('/') + endpoint + ('?' + urllib.parse.urlencode(params) if params else '')
     headers = {'User-Agent': f'AGCuteMusic/{__version__}', CLIENT_ID_HEADER: library_id(),
                CLIENT_HEADER: urllib.parse.quote(_whoami()), DEVICE_HEADER: urllib.parse.quote(_device())}
+    headers.update(_headers or {})
     try:
-        return _opener.open(urllib.request.Request(url, headers=headers), timeout=TIMEOUT)
+        return _opener.open(urllib.request.Request(url, headers=headers), timeout=_timeout)
     except urllib.error.HTTPError as e:
         if e.code == 403:       # refused (access.py): its reason, as the window shows errors
             try:
@@ -800,18 +832,21 @@ def fetch_library(address, parts=None):
 
 
 def about(address, timeout=4):
-    """What a server tells this computer about itself now (/info): {access, libraries: [{name, tracks}]}; None: no
-    answer."""
+    """What a server tells this computer about itself now (/info): {access, libraries: [{name, tracks}], version,
+    tracks}; None: no answer (why: about_errors)."""
     try:
         url = address.rstrip('/') + '/info'
         headers = {'User-Agent': f'AGCuteMusic/{__version__}', CLIENT_ID_HEADER: library_id(),
                    CLIENT_HEADER: urllib.parse.quote(_whoami()), DEVICE_HEADER: urllib.parse.quote(_device())}
         with _opener.open(urllib.request.Request(url, headers=headers), timeout=timeout) as response:
             data = json.loads(response.read())
-    except (OSError, ValueError):
+    except (OSError, ValueError) as e:
+        about_errors[address] = str(getattr(e, 'reason', None) or e)
         return None
+    about_errors.pop(address, None)
     return dict(access=data.get('access'), libraries=[dict(name=str(part.get('name')), tracks=int(part.get('tracks') or 0))
-                                                     for part in data.get('libraries') or [] if isinstance(part, dict)])
+                                                     for part in data.get('libraries') or [] if isinstance(part, dict)],
+                version=str(data.get('version') or ''), tracks=int(data.get('tracks') or 0))
 
 
 def access_of(address):
@@ -822,6 +857,24 @@ def access_of(address):
             return json.loads(response.read()).get('access')
     except (OSError, ValueError):
         return None
+
+
+def typed_address(text):
+    """An address typed by hand (Connect to a library, Libraries' By address), as the phone's (mobile/src/protocol.ts
+    normalizeAddress): https:// when no scheme is given; its port as given, else https's 443, http's PORT."""
+    text = text.strip()
+    if not text.lower().startswith(('http://', 'https://')):
+        text = 'https://' + text
+    parts = urllib.parse.urlsplit(text)
+    scheme = parts.scheme.lower()
+    host = parts.hostname or ''
+    if ':' in host:         # IPv6
+        host = f'[{host}]'
+    try:
+        port = parts.port
+    except ValueError:
+        port = None
+    return f'{scheme}://{host}:{port or (443 if scheme == "https" else PORT)}'
 
 
 def known_libraries():
@@ -840,12 +893,23 @@ def remember_library(identifier, name, address, public):
     known = known_libraries()
     if public:
         lan = address if address not in public else (known.get(identifier) or {}).get('address', '')
-        known[identifier] = dict(name=name, address=lan, public=public)
+        known[identifier] = dict(name=name, address=lan if on_lan(lan) else '', public=public)
     elif identifier in known and address not in known[identifier].get('public', []):
         del known[identifier]
     else:
         return
     util.settings().setValue('sharing/known', json.dumps(known))
+
+
+def forget_library(identifier):
+    """A library known away from home (or a public server) forgotten: its addresses, roaming and libraries chosen."""
+    known = known_libraries()
+    if known.pop(identifier, None) is not None:
+        util.settings().setValue('sharing/known', json.dumps(known))
+    for key in ('roaming', 'parts'):
+        kept = _by_id(f'sharing/{key}')
+        if kept.pop(identifier, None) is not None:
+            util.settings().setValue(f'sharing/{key}', json.dumps(kept))
 
 
 ROAMING = (('off', 'Off: on the LAN only'), ('auto', 'Auto: on the LAN, else its public address'),
@@ -895,8 +959,12 @@ def addresses_to_try(library):
     known = known_libraries().get(library.get('id')) or {}
     public = [url for url in (library.get('public') or known.get('public') or []) if url]
     lan = library.get('lan') or library['address']
-    if lan in public:
+    if lan in public or not on_lan(lan):
         lan = known.get('address') or ''
+    if not on_lan(lan):
+        lan = ''
+    if not lan:         # a public server (no LAN address): its public ones, whatever the roaming
+        return public
     mode = roaming(library.get('id'))
     if mode == 'always':
         return public
@@ -905,17 +973,60 @@ def addresses_to_try(library):
     return ([lan] if lan else []) + [url for url in public if url != lan]
 
 
+RESUMES = 8             # a download stalled or cut: taken up again where it stopped (Range), this many times
+PUBLIC_TIMEOUT = 60     # s without a byte before a read gives up, on the Internet (a slow, uneven path)
+
+
 def download(address, relative, destination):
-    """The file relative of the library at address into destination (through a .part file): True when done."""
+    """The file relative of the library at address into destination (through a .part file): True when done. A read
+    timing out or the connection cut: resumed from what arrived (Range), RESUMES times at most."""
     os.makedirs(os.path.dirname(destination), exist_ok=True)
     partial = destination + '.part'
-    with _get(address, '/file', path=relative) as response, open(partial, 'wb') as f:
-        while True:
-            data = response.read(CHUNK)
-            if not data:
-                break
-            f.write(data)
+    url = address.rstrip('/') + '/file?' + urllib.parse.urlencode(dict(path=relative))
+    timeout = TIMEOUT if on_lan(address) and not address.startswith('https:') else PUBLIC_TIMEOUT
+    log.info(f'[sharing] fetching {url}')
+    started = time.monotonic()
+    size = os.path.getsize(partial) if os.path.exists(partial) else 0     # left by an earlier try: taken up
+    total = None
+    attempt = 0
+    while True:
+        headers = {'Range': f'bytes={size}-'} if size else {}
+        try:
+            with _get(address, '/file', _headers=headers, _timeout=timeout, path=relative) as response:
+                if size and response.status != 206:     # the range not honoured: from the start
+                    size = 0
+                length = response.headers.get('Content-Length')
+                total = size + int(length) if length and length.isdigit() else total
+                with open(partial, 'ab' if size else 'wb') as f:
+                    while True:
+                        data = response.read(CHUNK)
+                        if not data:
+                            break
+                        f.write(data)
+                        size += len(data)
+            if total is not None and size < total:
+                raise ConnectionError(f'cut at {size:,} of {total:,} bytes')
+            break
+        except AccessRefused:
+            raise
+        except urllib.error.HTTPError as e:
+            if e.code == 416 and size:      # the .part already whole (or stale): from the start
+                size = 0
+                continue
+            log.warning(f'[sharing] fetching {url}: {e}')
+            raise
+        except (OSError, ValueError, http.client.HTTPException) as e:      # (IncompleteRead: cut)
+            attempt += 1
+            elapsed = time.monotonic() - started
+            if attempt > RESUMES:
+                log.warning(f'[sharing] fetching {url}: {e} (after {size:,} bytes, {elapsed:.1f} s, {RESUMES} resumes)')
+                raise
+            log.info(f'[sharing] fetching {url}: {e} at {size:,} bytes after {elapsed:.1f} s; resuming ({attempt}/{RESUMES})')
+            time.sleep(min(2 * attempt, 10))
     os.replace(partial, destination)
+    seconds = time.monotonic() - started
+    log.info(f'[sharing] fetched {url}: {size:,} bytes in {seconds:.1f} s ({size / max(seconds, 0.001) / 1e6:.2f} MB/s)'
+             + (f', {attempt} resumes' if attempt else ''))
     return True
 
 
@@ -926,7 +1037,8 @@ def extras(address, relative):
 
 class Downloader(QObject):
     """Files fetched one after the other in a thread: fetch(track, destination, tag), with the track's .lrc/.txt and
-    its folder's images next to it (when not there yet). done(tag, track, ok) after each; idle() when none is left."""
+    its folder's images next to it (when not there yet). done(tag, track, ok) after each song (before its extras: played
+    at once); idle() when none is left."""
 
     done = pyqtSignal(object, object, bool)
     idle = pyqtSignal()
@@ -947,10 +1059,16 @@ class Downloader(QObject):
     def _run(self):
         while True:
             track, destination, tag = self._jobs.get()
-            ok = True
             try:
                 if not os.path.exists(destination):
                     download(track['remote'], track['rel'], destination)
+            except Exception as e:
+                log.warning(f'[sharing] {track.get("rel")}: {e}')
+                util.call_in_gui_thread(self._finished, tag, track, False)
+                continue
+            # the song there: played now (done), its lyrics and its folder's images fetched after it
+            util.call_in_gui_thread(self._finished, tag, track, True)
+            try:
                 folder = os.path.dirname(destination)
                 remote_folder = os.path.dirname(track['rel'])
                 for relative in extras(track['remote'], track['rel']):
@@ -962,9 +1080,7 @@ class Downloader(QObject):
                     if not os.path.exists(os.path.join(folder, name)):
                         download(track['remote'], relative, os.path.join(folder, name))
             except Exception as e:          # whatever it is, the thread goes on with the next one
-                log.warning(f'[sharing] {track.get("rel")}: {e}')
-                ok = False
-            util.call_in_gui_thread(self._finished, tag, track, ok)
+                log.warning(f'[sharing] {track.get("rel")} extras: {e}')
 
     def _finished(self, tag, track, ok):
         self.pending -= 1

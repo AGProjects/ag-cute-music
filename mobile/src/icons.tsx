@@ -31,7 +31,9 @@ export type IconName =
   | 'spectrum'
   | 'artist'
   | 'calendar'
-  | 'note';
+  | 'note'
+  | 'edit'
+  | 'check';
 
 export function Icon({
   name,
@@ -57,6 +59,8 @@ export function Icon({
   };
   const shapes: Record<IconName, React.ReactNode> = {
     play: <Polygon points="7,4.5 19.5,12 7,19.5" {...solid} />,
+    check: <Path d="M5 12.5l4.5 4.5L19 7.5" {...stroke} strokeWidth={2.4} />,
+    edit: <Path d="M4 20h4L19 9l-4-4L4 16zM13 7l4 4" {...stroke} />,
     pause: (
       <>
         <Rect x="6" y="4.5" width="4" height="15" rx="1" {...solid} />

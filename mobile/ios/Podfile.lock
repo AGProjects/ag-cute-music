@@ -22,6 +22,29 @@ PODS:
     - ReactCommon/turbomodule/core
     - ReactNativeDependencies
     - Yoga
+  - ag-media-library (0.1.0):
+    - hermes-engine
+    - RCTRequired
+    - RCTTypeSafety
+    - React-bridging
+    - React-Core
+    - React-Core-prebuilt
+    - React-cxxstableapi
+    - React-debug
+    - React-Fabric
+    - React-featureflags
+    - React-graphics
+    - React-ImageManager
+    - React-jsi
+    - React-NativeModulesApple
+    - React-RCTFabric
+    - React-renderercss
+    - React-rendererdebug
+    - React-utils
+    - ReactCodegen
+    - ReactCommon/turbomodule/core
+    - ReactNativeDependencies
+    - Yoga
   - AsyncStorage (3.1.1):
     - hermes-engine
     - RCTRequired
@@ -2033,6 +2056,7 @@ PODS:
 
 DEPENDENCIES:
   - ag-audio-output (from `../node_modules/ag-audio-output`)
+  - ag-media-library (from `../node_modules/ag-media-library`)
   - "AsyncStorage (from `../node_modules/@react-native-async-storage/async-storage`)"
   - boost (from `build/rndeps-facades/boost`)
   - DoubleConversion (from `build/rndeps-facades/DoubleConversion`)
@@ -2136,6 +2160,8 @@ SPEC REPOS:
 EXTERNAL SOURCES:
   ag-audio-output:
     :path: "../node_modules/ag-audio-output"
+  ag-media-library:
+    :path: "../node_modules/ag-media-library"
   AsyncStorage:
     :path: "../node_modules/@react-native-async-storage/async-storage"
   boost:
@@ -2328,6 +2354,7 @@ EXTERNAL SOURCES:
 
 SPEC CHECKSUMS:
   ag-audio-output: cc28a670cae458ea76c47bf0ec39e10941b40f64
+  ag-media-library: d4148699894ea69b132a38fdfd8be6cb54b89bbd
   AsyncStorage: d6deeca6c42d671c57f78abf400aad622f13bb75
   boost: 8502bfdc46e2804408af2e163049ece181009af4
   DoubleConversion: 501a575c40c0b50c89685762dd3e415e6bb26fb0

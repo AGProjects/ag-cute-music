@@ -30,7 +30,7 @@ import { useDiscovery } from './src/discovery';
 import { Libraries } from './src/Libraries';
 import { MiniBar } from './src/MiniBar';
 import { Reveal } from './src/NowPlayingMenu';
-import { LOCAL, loadLocal, localAvailable, sourceOf } from './src/local';
+import { defaultLocal, loadLocal, localAvailable, sourceOf } from './src/local';
 import { SAVED, loadSaved, savedLibraries, savedLibrary } from './src/saved';
 import { HistoryView } from './src/HistoryView';
 import { ActionSheetHost } from './src/ActionSheet';
@@ -44,13 +44,20 @@ import {
   QueuedTrack,
   registerLibrary,
   reroute,
+  leaveQueue,
   restoreQueue,
   switchQueue,
   setupPlayer,
   useKeepPlayback,
   useLocalArtwork,
 } from './src/player';
-import { Library, fetchLibrary } from './src/protocol';
+import {
+  Library,
+  fetchLibrary,
+  isDemoServer,
+  isLanUrl,
+  lanAddressOf,
+} from './src/protocol';
 import { QueueView } from './src/QueueView';
 import {
   Saved,
@@ -94,7 +101,8 @@ async function reach(saved: Saved): Promise<Library> {
   let first: any = null;
   // off any LAN (mobile data alone): its LAN address not even tried
   const lan = await lanFresh();
-  const isPublic = publics.includes(saved.address);
+  // a public address, or one typed by hand that is not on a LAN (a server on the Internet)
+  const isPublic = publics.includes(saved.address) || !isLanUrl(saved.address);
   if (!lan && mode === 'off' && !isPublic) {
     throw new Error('roaming off: not on a LAN (no Wi-Fi)');
   }
@@ -116,9 +124,9 @@ async function reach(saved: Saved): Promise<Library> {
         ui('library away', `${saved.name} through ${address}`);
         // its LAN address: as kept, else the one asked for when it was not a public one, else as it tells it
         loaded.lan =
-          known?.address ||
-          (!publics.includes(saved.address) ? saved.address : undefined) ||
-          loaded.lanUrls?.[0];
+          [known?.address, saved.address].find(
+            a => a && !publics.includes(a) && isLanUrl(a),
+          ) || lanAddressOf(loaded.lanUrls);
       }
       return loaded;
     } catch (e: any) {
@@ -139,6 +147,14 @@ async function rememberPublic(
   urls: string[],
 ) {
   const known = await settings.known();
+  if ([address, ...urls].some(isDemoServer)) {
+    // the demo server: never kept (Libraries' own section); one kept before, forgotten
+    if (known[id]) {
+      delete known[id];
+      settings.setKnown(known);
+    }
+    return;
+  }
   if (urls.length) {
     known[id] = { name, address, public: urls };
   } else if (known[id] && !known[id].public.includes(address)) {
@@ -198,7 +214,17 @@ function Main() {
     }
     setConnecting(saved.address);
     setError(null);
+    ui(
+      'connecting',
+      `${saved.name} ${saved.address}${quiet ? ' (quiet)' : ''}`,
+    );
     try {
+      // a library turned off in Libraries (a server, a typed URL, a saved one): not connected to (at start: the
+      // phone's own music meanwhile)
+      const off = local ? [] : await settings.disabledServers();
+      if ([saved.id, saved.address].some(key => key && off.includes(key))) {
+        throw new Error('turned off (Libraries)');
+      }
       const loaded = local
         ? await loadLocal(saved.address)
         : kept
@@ -238,7 +264,7 @@ function Main() {
       const lan =
         loaded.lan ||
         (loaded.public?.includes(saved.address)
-          ? loaded.lanUrls?.[0]
+          ? lanAddressOf(loaded.lanUrls)
           : undefined) ||
         saved.address;
       last.current = {
@@ -253,6 +279,12 @@ function Main() {
         rememberPublic(loaded.id, loaded.name, lan, loaded.public || []);
       }
     } catch (e: any) {
+      ui(
+        'library failed',
+        `${saved.name} ${saved.address}: ${
+          e?.name === 'AbortError' ? 'no answer' : e?.message || e
+        }`,
+      );
       if (!quiet || local) {
         setError(
           `${saved.name}: ${
@@ -276,10 +308,14 @@ function Main() {
           return;
         }
       }
-      if (quiet && !local && !kept && localAvailable) {
+      const fallback =
+        quiet && !local && !kept && localAvailable
+          ? await defaultLocal()
+          : null;
+      if (fallback) {
         // the LAN library used last is not there (away from home): the phone's own music meanwhile
         setConnecting(undefined);
-        connect({ id: LOCAL, name: 'This phone', address: LOCAL }, true);
+        connect(fallback, true);
         return;
       }
       setPicking(true);
@@ -302,11 +338,11 @@ function Main() {
       last.current = saved;
       if (saved) {
         connect(saved, true);
-      } else if (localAvailable) {
-        connect({ id: LOCAL, name: 'This phone', address: LOCAL }, true);
-      } else {
-        setPicking(true);
+        return;
       }
+      (localAvailable ? defaultLocal() : Promise.resolve(null)).then(first =>
+        first ? connect(first, true) : setPicking(true),
+      );
     });
   }, [connect]);
 
@@ -339,18 +375,19 @@ function Main() {
   }, [settingsOpen]);
 
   useEffect(() => {
-    if (!picking || !library) {
+    if (!picking) {
       return;
     }
     const subscription = BackHandler.addEventListener(
       'hardwareBackPress',
       () => {
         setPicking(false);
+        setView('browser'); // (as ‹: the main view)
         return true;
       },
     );
     return () => subscription.remove();
-  }, [picking, library]);
+  }, [picking]);
 
   useEffect(() => {
     if (view !== 'browser' || picking || settingsOpen) {
@@ -371,6 +408,24 @@ function Main() {
     settings.set('view/theme', value);
   };
   useSettingsMenu(() => setSettingsOpen(true));
+  // where the user is, with the library shown and its songs (the release logs: release-logs.sh)
+  const libraryNow = library
+    ? `${library.name}: ${library.tracks.length} songs${
+        shownParts.length ? ` (${shownParts.join(', ')})` : ''
+      }, ${library.kind || 'remote'} ${library.address}`
+    : connecting
+    ? `connecting to ${connecting}`
+    : 'no library';
+  const screen = picking
+    ? 'libraries'
+    : settingsOpen
+    ? 'settings'
+    : view === 'player'
+    ? 'player'
+    : `browser ${tab}`;
+  useEffect(() => {
+    ui('screen', `${screen} · ${libraryNow}`);
+  }, [screen, libraryNow]);
   const libraryLabel = library
     ? [library.name, ...shownParts].join(' · ')
     : undefined;
@@ -406,10 +461,36 @@ function Main() {
           });
         }
       }}
+      onTurnedOff={async key => {
+        // the library shown turned off: left (its queue kept), the first local source on instead, else none
+        const shown =
+          library &&
+          [library.id, library.address, library.lan, ...(library.public || [])]
+            .filter(Boolean)
+            .includes(key);
+        if (!shown) {
+          return;
+        }
+        ui('library', `${library!.name} turned off: left`);
+        await leaveQueue();
+        setLibrary(null);
+        last.current = null;
+        settings.set('library/last', null);
+        const first = localAvailable ? await defaultLocal() : null;
+        if (first && first.address !== key) {
+          connect(first, true);
+        }
+      }}
       connecting={connecting}
       error={error}
       onChoose={saved => connect(saved)}
       onClose={library ? () => setPicking(false) : undefined}
+      onBack={() => {
+        // back to the main view: the library's browser (not the player's one song)
+        ui('libraries', 'back');
+        setPicking(false);
+        setView('browser');
+      }}
     />
   );
 
@@ -459,6 +540,26 @@ function Main() {
         <View style={styles.flex} />
         <MenuButton color={palette.text} />
       </View>
+      {/* the library shown (its libraries chosen of a server sharing several): a tap, the Libraries view */}
+      {tab === 'library' && !!libraryLabel && (
+        <Pressable
+          onPress={() => {
+            ui('libraries', 'from the browser');
+            setPicking(true);
+          }}
+          style={[styles.libraryLine, { borderBottomColor: palette.line }]}
+          accessibilityRole="button"
+          accessibilityLabel={`Library: ${libraryLabel}`}
+        >
+          <Text
+            numberOfLines={1}
+            style={[styles.libraryName, { color: palette.dim }]}
+          >
+            {libraryLabel}
+          </Text>
+          <Text style={{ color: palette.dim }}>›</Text>
+        </Pressable>
+      )}
       {tab === 'queue' ? (
         <QueueView />
       ) : tab === 'history' ? (
@@ -476,7 +577,18 @@ function Main() {
           {connecting ? (
             <ActivityIndicator color={palette.dim} />
           ) : (
-            <Text style={{ color: palette.dim }}>No library</Text>
+            <Pressable
+              onPress={() => {
+                ui('libraries', 'from no library');
+                setPicking(true);
+              }}
+              hitSlop={10}
+            >
+              <Text style={{ color: palette.dim }}>No library</Text>
+              <Text style={{ color: palette.accent, marginTop: 8 }}>
+                Choose one…
+              </Text>
+            </Pressable>
           )}
         </View>
       )}
@@ -600,5 +712,13 @@ const styles = StyleSheet.create({
     borderBottomColor: 'transparent',
   },
   center: { flex: 1, alignItems: 'center', justifyContent: 'center' },
+  libraryLine: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  libraryName: { flex: 1, fontSize: 13 },
   flex: { flex: 1 },
 });

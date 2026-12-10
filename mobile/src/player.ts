@@ -455,6 +455,17 @@ export async function saveQueue() {
   }
 }
 
+// The library shown turned off (Libraries): its queue kept for when it is back, the player emptied
+export async function leaveQueue() {
+  await saveQueue();
+  owner = null;
+  try {
+    await TrackPlayer.reset();
+  } catch {
+    // (the player not there)
+  }
+}
+
 // Whether a song queued was one of this library's (at any of its addresses)
 function belongs(item: QueuedTrack, library: Library): boolean {
   const addresses = [
@@ -513,7 +524,14 @@ export async function switchQueue(library: Library) {
         kept.items.length
       } at ${index} ${Math.round(kept.position)}s`,
     );
-    await TrackPlayer.add(await identified(kept.items));
+    // the phone's own songs: their URLs as they are now (iOS: the app's folder moves at each update of the app)
+    const items = isLocal(library)
+      ? kept.items.map(item => {
+          const url = item.source?.rel ? fileUrl(library, item.source.rel) : '';
+          return url ? { ...item, url } : item;
+        })
+      : kept.items;
+    await TrackPlayer.add(await identified(items));
     if (index > 0) {
       await TrackPlayer.skip(index);
     }

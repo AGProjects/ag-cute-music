@@ -16,6 +16,7 @@
     "@react-native-community/netinfo": "^12.0.1",
     "@react-native-community/slider": "^5.2.2",
     "ag-audio-output": "file:./modules/ag-audio-output",
+    "ag-media-library": "file:./modules/ag-media-library",
     "react": "19.3.0",
     "react-native": "0.88.1",
     "react-native-safe-area-context": "^5.5.2",

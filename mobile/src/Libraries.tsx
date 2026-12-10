@@ -1,19 +1,27 @@
-// Where the music comes from: this phone (a folder of its music, Music/ at first: the default), or a library on
-// the LAN, found (Bonjour) or typed (host or host:port) as the desktop's "Connect to a library..."; away from home,
-// those that told their public addresses and are not found on the LAN (reached through them). A LAN library with a
-// public address shows it under its own ("Away from home: ...": learned once connected, so only when this phone is
-// allowed: the library tells it to no other), with its roaming mode: Off (the LAN only), Auto (the LAN when it
-// answers, else the public address), Always (the public address only, even on the LAN: the tunnel tried from home;
-// App.tsx reach). (The theme: in the app's menu, AppMenu.tsx.)
+// Where the music comes from, in this order: this device (Android: its music and other audio; iOS: the Music app's
+// songs, the app's own folder, a folder picked in Files); Local LAN, the Cute Music servers Bonjour finds (the
+// section only when it finds some: no spinner, no "Looking…"); Public servers (when there are some): those typed by
+// hand (https:// when no scheme is given) and those known by their public addresses not found on the LAN (a LAN
+// server of ours away from home, or a server on the Internet), each removed with its x; the songs saved on the
+// phone from a server; last, Connect to Cute Server (its URL). A LAN server with a public address shows it under
+// its own ("Away from home: ...": learned once connected, so only when this phone is allowed), with its roaming
+// mode: Off (the LAN only), Auto (the LAN when it answers, else the public address), Always (the public address
+// only, even on the LAN; App.tsx reach). A server on the Internet has no LAN address: no roaming. (The theme:
+// AppMenu.tsx.)
 
 import React, { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
+  Keyboard,
+  Linking,
+  Platform,
   Pressable,
   ScrollView,
+  ScrollViewInstance,
   StyleSheet,
   Text,
+  TextInputInstance,
   View,
 } from 'react-native';
 
@@ -22,22 +30,41 @@ import {
   LOCAL,
   SOURCES,
   Source,
+  disabledSources,
+  forgetFolder,
   localAvailable,
   localCounts,
+  musicAppAccess,
   permitted,
+  pickFolder,
+  pickedFolder,
+  setSourceEnabled,
   sourceAddress,
 } from './local';
 import {
   Access,
   Part,
+  About,
   aboutOf,
   accessAllowed,
+  DEMO_SERVER,
+  isDemoServer,
+  isLanUrl,
   normalizeAddress,
 } from './protocol';
 import { Known, ROAMING, Roaming, Saved, settings } from './settings';
 
+// where AG CuteMusic for computers comes from (it shares its music: a Cute Music server)
+const SERVER_DOWNLOAD =
+  'https://download.ag-projects.com/Cute/?app=music&platform=mac';
+
+// 4219 -> 4,219
+const thousands = (n: number) =>
+  String(Math.round(n || 0)).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+
 const bare = (url: string) => url.replace(/^https?:\/\//, '');
 import { usePalette } from './theme';
+import { Icon } from './icons';
 import { AddressField, Choice, ViewHeader } from './CuteView';
 import { ui } from './log';
 import {
@@ -56,10 +83,12 @@ export function Libraries({
   lan = true,
   onRoaming,
   onParts,
+  onTurnedOff,
   connecting,
   error,
   onChoose,
   onClose,
+  onBack,
 }: {
   found: Found[];
   discoveryError: string | null;
@@ -68,17 +97,54 @@ export function Libraries({
   lan?: boolean; // on a LAN now (Wi-Fi); off it, nothing looked for there (network.ts)
   onRoaming: (id: string, mode: Roaming) => void;
   onParts: (id: string) => void; // its libraries chosen (settings parts): the one shown read again
+  onTurnedOff?: (key: string) => void; // a library turned off (its id, URL, saved:<id> or local source's address)
   connecting?: string;
   error?: string | null;
   onChoose: (library: Saved) => void;
   onClose?: () => void;
+  onBack?: () => void; // back to the player (always: with no library shown too)
 }) {
   const p = usePalette();
+  // (Bonjour not looking: in the logs only, the LAN section shown only with servers found)
+  useEffect(() => {
+    if (discoveryError) {
+      console.warn(`[libraries] cannot look for libraries: ${discoveryError}`);
+    }
+  }, [discoveryError]);
   const [typed, setTyped] = useState<Saved[]>([]);
+  // the demo server, as it answers (none: not on, no section)
+  const [demo, setDemo] = useState<About | null>(null);
+  useEffect(() => {
+    let live = true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const look = async () => {
+      const about = await aboutOf(DEMO_SERVER);
+      if (!live) {
+        return;
+      }
+      setDemo(about.error ? null : about);
+      timer = setTimeout(look, 30000);
+    };
+    look();
+    return () => {
+      live = false;
+      if (timer) {
+        clearTimeout(timer);
+      }
+    };
+  }, []);
+  // the libraries turned off (their checkboxes), by key: a server's id, a typed one's URL, a saved one's saved:<id>;
+  // not asked for their access, not connected to
+  const [offServers, setOffServers] = useState<string[]>([]);
+  const offServersNow = useRef<string[]>([]);
+  offServersNow.current = offServers;
   const [known, setKnown] = useState<Known>({});
   const [roaming, setRoaming] = useState<Record<string, Roaming>>({});
   // the libraries each server shares (as it tells them, with the access) and those chosen (none: all)
   const [shared, setShared] = useState<Record<string, Part[]>>({});
+  // what each server told last (its summary: songs, libraries, version; or why it did not answer), by id (a typed
+  // one's: its URL)
+  const [abouts, setAbouts] = useState<Record<string, About>>({});
   const [chosen, setChosen] = useState<Record<string, string[]>>({});
   // this phone's access to each library found on the LAN, asked again every few seconds while one waits for
   // approval (every 30 s else); one approved while this view is open: connected to at once
@@ -91,36 +157,62 @@ export function Libraries({
     address: string;
     saved: Saved;
   }[] => [
-    ...found.map(f => ({
-      id: f.id,
-      name: f.name,
-      address: f.address,
-      saved: { id: f.id, name: f.name, address: f.address },
-    })),
+    ...found
+      .filter(f => !offServersNow.current.includes(f.id))
+      .map(f => ({
+        id: f.id,
+        name: f.name,
+        address: f.address,
+        saved: { id: f.id, name: f.name, address: f.address },
+      })),
     ...Object.entries(known)
-      .filter(([id, k]) => !found.some(f => f.id === id) && k.public?.length)
+      .filter(
+        ([id, k]) =>
+          !found.some(f => f.id === id) &&
+          k.public?.length &&
+          !offServersNow.current.includes(id),
+      )
       .map(([id, k]) => ({
         id,
         name: k.name,
         address: k.public[0],
         saved: { id, name: k.name, address: k.address, public: k.public },
       })),
+    // typed by hand, not among those (asked at their URL: their summary)
+    ...typed
+      .filter(
+        t =>
+          !offServersNow.current.includes(t.address) &&
+          !found.some(f => f.address === t.address) &&
+          !Object.values(known).some(
+            k => k.public?.includes(t.address) || k.address === t.address,
+          ),
+      )
+      .map(t => ({
+        id: t.address,
+        name: t.name,
+        address: t.address,
+        saved: t,
+      })),
   ];
   const targetsNow = useRef(targets);
   targetsNow.current = targets;
   const foundKey = found.map(f => f.id + f.address).join(' ');
   const knownKey = Object.keys(known).join(' ');
+  const typedKey = typed.map(t => t.address).join(' ');
   useEffect(() => {
     let live = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const look = async () => {
       const answers: Record<string, Access | undefined> = {};
       const libraries: Record<string, Part[]> = {};
+      const told: Record<string, About> = {};
       await Promise.all(
         targetsNow.current().map(async t => {
           const about = await aboutOf(t.address);
-          answers[t.id] = about?.access;
-          libraries[t.id] = about?.libraries || [];
+          answers[t.id] = about.access;
+          libraries[t.id] = about.libraries;
+          told[t.id] = about;
         }),
       );
       if (!live) {
@@ -143,6 +235,7 @@ export function Libraries({
       asked.current = answers;
       setAccess(answers);
       setShared(libraries);
+      setAbouts(told);
       const waiting = Object.values(answers).some(a => a?.state === 'pending');
       timer = setTimeout(look, waiting ? 4000 : 30000);
     };
@@ -155,15 +248,90 @@ export function Libraries({
     };
     // asked again when the libraries found or known change (the rest read through refs)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [foundKey, knownKey]);
+  }, [foundKey, knownKey, typedKey, offServers.join(' ')]);
   const [text, setText] = useState('');
+  // a public server's URL being changed: replaced by the one connected to (a known one forgotten: it tells its own)
+  const [editing, setEditing] = useState<{
+    address: string;
+    id?: string;
+  } | null>(null);
+  const scroll = useRef<ScrollViewInstance>(null);
+  const field = useRef<TextInputInstance>(null);
+  // the field at the bottom in sight over the keyboard: the list's end padded by the keyboard's height (wherever
+  // this view sits on the screen), then scrolled to its end
+  const [keyboard, setKeyboard] = useState(0);
+  const toEnd = () =>
+    setTimeout(() => scroll.current?.scrollToEnd({ animated: true }), 120);
+  useEffect(() => {
+    const ios = Platform.OS === 'ios';
+    const shown = Keyboard.addListener(
+      ios ? 'keyboardWillShow' : 'keyboardDidShow',
+      e => {
+        setKeyboard(e.endCoordinates.height);
+        if (field.current?.isFocused()) {
+          toEnd();
+        }
+      },
+    );
+    const hidden = Keyboard.addListener(
+      ios ? 'keyboardWillHide' : 'keyboardDidHide',
+      () => setKeyboard(0),
+    );
+    return () => {
+      shown.remove();
+      hidden.remove();
+    };
+  }, []);
   const [counts, setCounts] = useState<Record<Source, number> | null>(null);
   const [allowed, setAllowed] = useState(true);
   useSaved(); // (re-rendered as songs are saved or removed)
   const saved = savedLibraries();
+  const [off, setOff] = useState<Source[]>([]); // this device's sources turned off (their checkboxes)
+  // A source's checkbox (key: local:<source>): turned on or off, its songs read again
+  useEffect(() => {
+    settings.disabledServers().then(setOffServers);
+  }, []);
+  // (open: the library, opened when turned on with none shown)
+  const toggleServer = (key: string, name: string, open?: Saved) => {
+    const on = offServers.includes(key);
+    ui('library', `${name} ${on ? 'on' : 'off'}`);
+    const next = on
+      ? offServers.filter(other => other !== key)
+      : [...offServers, key];
+    setOffServers(next);
+    // (saved before App connects: connect() reads it)
+    return settings.setDisabledServers(next).then(() => {
+      if (!on) {
+        onTurnedOff?.(key); // the one shown: left
+      } else if (open && !currentId) {
+        ui('library', `${name}: turned on, opened`);
+        onChoose(open);
+      }
+    });
+  };
+  const toggleSource = async (key: string) => {
+    const source = key.replace(/^local:/, '') as Source;
+    const on = off.includes(source);
+    ui('library', `this phone: ${source} ${on ? 'on' : 'off'}`);
+    await setSourceEnabled(source, on);
+    setOff(await disabledSources());
+    refreshCounts();
+    if (!on) {
+      onTurnedOff?.(sourceAddress(source)); // the one shown: left
+    } else if (!currentId) {
+      chooseSource(source); // turned on with none shown: opened
+    }
+  };
+  const [musicAccess, setMusicAccess] = useState('notDetermined'); // (iOS) the Music app's songs
+  const [folder, setFolder] = useState<string | null>(null); // (iOS) the folder picked in Files
   const refreshCounts = async () => {
+    setOff(await disabledSources());
     const ok = await permitted(false);
     setAllowed(ok);
+    if (Platform.OS === 'ios') {
+      setMusicAccess(await musicAppAccess(false));
+      setFolder(await pickedFolder());
+    }
     setCounts(ok ? await localCounts() : null);
   };
   useEffect(() => {
@@ -179,14 +347,144 @@ export function Libraries({
     const timer = setTimeout(() => settings.known().then(setKnown), 300);
     return () => clearTimeout(timer);
   }, [currentId, currentAddress]);
+  const sourceLabel = (source: Source) =>
+    Platform.OS === 'ios'
+      ? source === 'folder'
+        ? folder || 'Folder'
+        : SOURCES.find(([key]) => key === source)![1]
+      : source === 'music'
+      ? 'This phone'
+      : source;
   const chooseSource = (source: Source) => {
     ui('library', `this phone: ${source}`);
     const address = sourceAddress(source);
-    onChoose({
-      id: address,
-      name: source === 'music' ? 'This phone' : source,
-      address,
-    });
+    onChoose({ id: address, name: sourceLabel(source), address });
+  };
+  // (iOS) a folder chosen in Files: shown at once
+  const chooseFolder = async () => {
+    ui('library', 'this phone: picking a folder');
+    const name = await pickFolder();
+    if (name) {
+      ui('library', `this phone: folder ${name}`);
+      setFolder(name);
+      chooseSource('folder');
+    }
+    refreshCounts();
+  };
+  const songs = (n: number) => `${n} song${n === 1 ? '' : 's'}`;
+  // (iOS) this device's three sources: the Music app's songs (allowed first), the app's own folder, a folder in Files
+  const iosRows = () => {
+    const n = (source: Source) => (counts ? counts[source] : 0);
+    const isOn = (source: Source) => !off.includes(source);
+    // a source turned off: dimmed, not chosen, its checkbox the only way back
+    const choose = (source: Source) => () =>
+      isOn(source)
+        ? chooseSource(source)
+        : toggleSource(`local:${source}`).then(() => chooseSource(source)); // (turned on, and opened)
+    const about = (source: Source, text: string) =>
+      isOn(source) ? text : 'Turned off';
+    const rows: React.ReactNode[] = [];
+    rows.push(
+      musicAccess === 'authorized'
+        ? row(
+            'local:music',
+            'Music app',
+            about(
+              'music',
+              `${songs(
+                n('music'),
+              )} on this device (not Apple Music nor iCloud-only ones)`,
+            ),
+            choose('music'),
+            currentId === sourceAddress('music'),
+            undefined,
+            0,
+            undefined,
+            undefined,
+            undefined,
+            isOn('music'),
+          )
+        : row(
+            'local:music',
+            'Music app',
+            musicAccess === 'notDetermined'
+              ? 'Allow AG CuteMusic to play the Music app’s songs on this device'
+              : 'Not allowed: Settings › AG CuteMusic › Media & Apple Music',
+            async () => {
+              ui('library', 'this phone: asking for the Music app');
+              const answer = await musicAppAccess(true);
+              setMusicAccess(answer);
+              await refreshCounts();
+              if (answer === 'authorized') {
+                chooseSource('music');
+              }
+            },
+            false,
+          ),
+    );
+    rows.push(
+      row(
+        'local:files',
+        'AG CuteMusic folder',
+        about(
+          'files',
+          `${songs(n('files'))} · On My ${
+            Platform.OS === 'ios' && Platform.isPad ? 'iPad' : 'iPhone'
+          } › AG CuteMusic: copy music in with Files, or Finder on a Mac`,
+        ),
+        choose('files'),
+        currentId === sourceAddress('files'),
+        undefined,
+        0,
+        undefined,
+        undefined,
+        undefined,
+        isOn('files'),
+      ),
+    );
+    rows.push(
+      folder
+        ? row(
+            'local:folder',
+            folder,
+            about(
+              'folder',
+              `${songs(
+                n('folder'),
+              )} · a folder in Files (long press: another, or forget it)`,
+            ),
+            choose('folder'),
+            currentId === sourceAddress('folder'),
+            () =>
+              Alert.alert(folder, undefined, [
+                { text: 'Choose another folder…', onPress: chooseFolder },
+                {
+                  text: 'Forget this folder',
+                  style: 'destructive',
+                  onPress: async () => {
+                    ui('library', 'this phone: folder forgotten');
+                    await forgetFolder();
+                    setFolder(null);
+                    refreshCounts();
+                  },
+                },
+                { text: 'Cancel', style: 'cancel' },
+              ]),
+            0,
+            undefined,
+            undefined,
+            undefined,
+            isOn('folder'),
+          )
+        : row(
+            'local:folder',
+            'Choose a folder…',
+            'Music in Files: iCloud Drive, a USB drive, a server',
+            chooseFolder,
+            false,
+          ),
+    );
+    return rows;
   };
 
   const add = () => {
@@ -195,26 +493,90 @@ export function Libraries({
     if (!address) {
       Alert.alert(
         'Not an address',
-        'A host name or IP address, with :port when not 47100',
+        'A host name or IP address, with :port when not 443 (https:// is used when none is given; http:// on the LAN: its port, 47100 by default)',
       );
       return;
     }
     const entry = { name: address.replace(/^https?:\/\//, ''), address };
-    const list = [entry, ...typed.filter(t => t.address !== address)].slice(
-      0,
-      10,
-    );
+    const list = [
+      entry,
+      ...typed.filter(
+        t => t.address !== address && t.address !== editing?.address,
+      ),
+    ].slice(0, 10);
     setTyped(list);
     settings.setTyped(list);
+    if (editing?.id && known[editing.id]) {
+      const rest = { ...known };
+      delete rest[editing.id];
+      setKnown(rest);
+      settings.setKnown(rest);
+    }
     setText('');
+    setEditing(null);
     onChoose(entry);
   };
-  const forget = (address: string) => {
-    ui('forget', address);
-    const list = typed.filter(t => t.address !== address);
-    setTyped(list);
-    settings.setTyped(list);
+  // A public server removed (asked first): its addresses kept (known) and typed forgotten
+  const removePublic = (
+    name: string,
+    id: string | undefined,
+    addresses: string[],
+  ) =>
+    Alert.alert(`Remove ${name}?`, addresses.map(bare).join('\n'), [
+      { text: 'Cancel', style: 'cancel' },
+      {
+        text: 'Remove',
+        style: 'destructive',
+        onPress: () => {
+          ui('remove', `${name} ${addresses.join(' ')}`);
+          if (id && known[id]) {
+            const rest = { ...known };
+            delete rest[id];
+            setKnown(rest);
+            settings.setKnown(rest);
+          }
+          const list = typed.filter(t => !addresses.includes(t.address));
+          setTyped(list);
+          settings.setTyped(list);
+        },
+      },
+    ]);
+  // A typed server's URL changed: put in the field at the bottom (Connect replaces it)
+  const edit = (address: string, id?: string) => {
+    ui('edit', address);
+    setEditing({ address, id });
+    setText(address);
+    field.current?.focus(); // (the keyboard up, the field over it: toEnd)
+    toEnd();
   };
+  // Public servers: those known by their public addresses not found on the LAN (a LAN server of ours away from
+  // home, or a server on the Internet), then those typed by hand not among them
+  // those not found on the LAN now: a server with a LAN address (ours, away from home: reached at its public one)
+  // goes in Local LAN; Public servers are only those with none (servers on the Internet)
+  const notFound = Object.entries(known).filter(
+    ([id, k]) =>
+      k.public?.length &&
+      !found.some(f => f.id === id || f.address === k.address),
+  );
+  const lanKnown = notFound.filter(([, k]) => isLanUrl(k.address));
+  // (the demo server: only in its own section, never among the public servers)
+  const publicKnown = notFound.filter(
+    ([, k]) =>
+      !isLanUrl(k.address) &&
+      !isDemoServer(k.address) &&
+      !k.public.some(isDemoServer),
+  );
+  const otherTyped = typed.filter(
+    t =>
+      !Object.values(known).some(
+        k => k.public?.includes(t.address) || k.address === t.address,
+      ) && !found.some(f => f.address === t.address),
+  );
+  const lanTyped = otherTyped.filter(t => isLanUrl(t.address));
+  const publicTyped = otherTyped.filter(
+    t => !isLanUrl(t.address) && !isDemoServer(t.address),
+  );
+  const lanShown = (lan ? found.length : 0) + lanKnown.length + lanTyped.length;
 
   const row = (
     key: string,
@@ -225,6 +587,12 @@ export function Libraries({
     onLongPress?: () => void,
     indent = 0,
     extra?: React.ReactNode,
+    onRemove?: () => void,
+    onEdit?: () => void,
+    checked?: boolean, // its checkbox (this device's sources, LAN servers): on or off; off, dimmed and not chosen
+    onCheck?: () => void, // (else this device's source of the key)
+    addresses?: string[], // a server's (shown collapsed: status): the spinner while connecting to one of them
+    expandKey?: string, // (the key its addresses are opened by: its id; else the row's key)
   ) => (
     <Pressable
       key={key}
@@ -238,31 +606,197 @@ export function Libraries({
         },
       ]}
     >
-      <View style={{ flex: 1, paddingLeft: indent }}>
-        <Text
-          style={{
-            color: current ? p.accent : p.text,
-            fontSize: 16,
-            fontWeight: current ? '600' : '400',
-          }}
+      {checked !== undefined && (
+        <Pressable
+          onPress={() => (onCheck ? onCheck() : toggleSource(key))}
+          hitSlop={10}
+          style={[
+            styles.checkbox,
+            {
+              borderColor: checked ? p.accent : p.dim,
+              backgroundColor: checked ? p.accent : 'transparent',
+            },
+          ]}
+          accessibilityRole="checkbox"
+          accessibilityState={{ checked }}
+          accessibilityLabel={`${title}: ${checked ? 'on' : 'off'}`}
         >
-          {title}
-        </Text>
-        <Text style={{ color: p.dim, fontSize: 12, marginTop: 2 }}>
-          {subtitle}
-        </Text>
+          {checked && <Icon name="check" size={16} color={p.window} />}
+        </Pressable>
+      )}
+      <View style={{ flex: 1, paddingLeft: indent }}>
+        <View style={styles.titleLine}>
+          <Text
+            style={{
+              color: checked === false ? p.dim : current ? p.accent : p.text,
+              fontSize: 16,
+              fontWeight: current ? '600' : '400',
+              flexShrink: 1,
+            }}
+          >
+            {title}
+          </Text>
+          {/* a server's addresses, shown and hidden (status) */}
+          {!!addresses?.length && checked !== false && (
+            <Pressable
+              onPress={() => toggleAddresses(expandKey || key)}
+              hitSlop={10}
+              style={styles.expander}
+              accessibilityRole="button"
+              accessibilityLabel="Addresses"
+              accessibilityState={{
+                expanded: expanded.includes(expandKey || key),
+              }}
+            >
+              <Text style={{ color: p.dim, fontSize: 13 }}>
+                {expanded.includes(expandKey || key) ? '▾' : '▸'}
+              </Text>
+            </Pressable>
+          )}
+        </View>
+        {!!subtitle && (
+          <Text style={{ color: p.dim, fontSize: 12, marginTop: 2 }}>
+            {subtitle}
+          </Text>
+        )}
         {extra}
       </View>
-      {((!!connecting && bare(connecting) === subtitle) ||
+      {((!!connecting &&
+        [subtitle, ...(addresses || [])].some(
+          a => !!a && bare(a) === bare(connecting),
+        )) ||
         (connecting?.startsWith(LOCAL) && current)) && (
         <ActivityIndicator color={p.dim} />
+      )}
+      {onEdit && (
+        <Pressable
+          onPress={onEdit}
+          hitSlop={10}
+          style={styles.remove}
+          accessibilityLabel={`Edit ${title}`}
+        >
+          <Icon name="edit" size={18} color={p.dim} />
+        </Pressable>
+      )}
+      {onRemove && (
+        <Pressable
+          onPress={onRemove}
+          hitSlop={10}
+          style={styles.remove}
+          accessibilityLabel={`Remove ${title}`}
+        >
+          <Icon name="close" size={18} color={p.dim} />
+        </Pressable>
       )}
     </Pressable>
   );
 
-  // Under a library: this phone's access to it when waiting or refused (approved: nothing), then its other address (the public one on the LAN, the LAN one
-  // away: notHere) and the roaming switch, whenever its public address is known (told only once allowed)
-  const status = (id: string, lanAddress: string, notHere = false) => {
+  // A known server's row (a LAN one of ours away, or a server on the Internet), a typed one's
+  const knownRow = (id: string, k: Known[string]) => {
+    const on = !offServers.includes(id);
+    // its addresses (collapsed): a LAN server's LAN one then its Internet ones, a public server's URLs
+    const addresses = isLanUrl(k.address) ? [k.address, ...k.public] : k.public;
+    return row(
+      `public:${id}`,
+      k.name,
+      on ? '' : 'Turned off',
+      async () => {
+        if (!on) {
+          await toggleServer(id, k.name); // (a tap on one turned off: on, and opened)
+        }
+        ui('library', `${k.name} public`);
+        onChoose({
+          id,
+          name: k.name,
+          address: k.address,
+          public: k.public,
+        });
+      },
+      id === currentId,
+      () => removePublic(k.name, id, [...k.public, k.address]),
+      0,
+      on ? status(id, k.address, addresses) : undefined,
+      () => removePublic(k.name, id, [...k.public, k.address]),
+      // (a LAN server of ours, its addresses as it tells them: nothing to edit; a server on the Internet: its URL)
+      isLanUrl(k.address) ? undefined : () => edit(k.public[0], id),
+      on,
+      () =>
+        toggleServer(id, k.name, {
+          id,
+          name: k.name,
+          address: k.address,
+          public: k.public,
+        }),
+      addresses,
+      id,
+    );
+  };
+  const typedRow = (t: Saved) => {
+    const on = !offServers.includes(t.address);
+    return row(
+      `typed:${t.address}`,
+      t.name,
+      on ? '' : 'Turned off',
+      async () => {
+        if (!on) {
+          await toggleServer(t.address, t.name);
+        }
+        ui('library', t.address);
+        onChoose(t);
+      },
+      !!currentAddress && currentAddress === t.address,
+      () => removePublic(t.name, undefined, [t.address]),
+      0,
+      on ? status(t.address, t.address, [t.address]) : undefined,
+      () => removePublic(t.name, undefined, [t.address]),
+      () => edit(t.address),
+      on,
+      () => toggleServer(t.address, t.name, t),
+      [t.address],
+      t.address,
+    );
+  };
+
+  // A server's summary, as it told it last: its songs, its version (several libraries: their pills say it, All
+  // with the total); not answering: why
+  const summary = (id: string) => {
+    const about = abouts[id];
+    if (!about) {
+      return <Text style={[styles.status, { color: p.dim }]}>Asking…</Text>;
+    }
+    if (about.error) {
+      return (
+        <Text style={[styles.status, styles.refused]}>
+          Not answering: {about.error}
+        </Text>
+      );
+    }
+    const parts = about.libraries;
+    if (parts.length > 1) {
+      return null; // (its libraries' pills say it: All with the total)
+    }
+    const total =
+      about.tracks ?? parts.reduce((sum, part) => sum + (part.tracks || 0), 0);
+    let text = `${thousands(total)} songs`;
+    if (parts.length === 1) {
+      text += ` in ${parts[0].name}`;
+    }
+    if (about.version) {
+      text += `  ·  AG CuteMusic ${about.version}`;
+    }
+    return <Text style={[styles.status, { color: p.dim }]}>{text}</Text>;
+  };
+  // A card's lines under its first address (a LAN server: its LAN one; a public server: its URL): a LAN server's
+  // Internet address, the summary, this phone's access when waiting or refused, its libraries (pills), its roaming
+  // (pills)
+  const [expanded, setExpanded] = useState<string[]>([]); // the cards whose addresses are shown
+  const toggleAddresses = (id: string) =>
+    setExpanded(
+      expanded.includes(id)
+        ? expanded.filter(other => other !== id)
+        : [...expanded, id],
+    );
+  const status = (id: string, lanAddress: string, addresses: string[]) => {
     const state = access[id];
     const line =
       state?.state === 'pending' ? (
@@ -274,30 +808,39 @@ export function Libraries({
           {state.message || `Access ${state.state}`}
         </Text>
       ) : null; // approved or allowed: nothing to say
-    const roam = away(id, lanAddress, notHere);
-    const parts = partsOf(id);
-    return line || roam || parts ? (
+    const open = expanded.includes(id);
+    return (
       <>
+        {/* when opened (the ▸ by its name): its addresses (LAN first, then Internet), its pills' counts, its
+            roaming */}
+        {open &&
+          addresses.map(address => (
+            <Text
+              key={address}
+              style={[styles.status, styles.address, { color: p.dim }]}
+            >
+              {inUse(id, address)}
+            </Text>
+          ))}
+        {summary(id)}
         {line}
-        {parts}
-        {roam}
+        {partsOf(id, open)}
+        {open && roamingChoice(id, lanAddress)}
       </>
-    ) : undefined;
+    );
   };
 
-  // Whether the library shown was reached through its public address (the tunnel), not its LAN one
-  const throughPublic = (id: string) =>
-    id === currentId &&
-    !!currentAddress &&
-    !!known[id]?.public?.includes(currentAddress);
-  // A library's first line: the address it is reached at (the one connected to, for the library shown)
-  const reachedAt = (id: string, usual: string) =>
-    bare(id === currentId && currentAddress ? currentAddress : usual);
+  // An address as shown on its card, marked when the library shown was reached at it
+  const inUse = (id: string, address: string) =>
+    id === currentId && currentAddress === address
+      ? `${address}  ·  in use`
+      : address;
 
   // Its second line: the other address (topology): reached on the LAN, its public one ("Away from home"); reached
   // through the tunnel, its LAN one ("On the LAN"); with the roaming switch where the LAN is there (roamable)
   // A server sharing several libraries: All, or each of them (several may be chosen), as toggles
-  const partsOf = (id: string) => {
+  // (counts: the songs in each, with All's total: only on a card opened)
+  const partsOf = (id: string, counts = false) => {
     const parts = shared[id] || [];
     if (parts.length < 2) {
       return undefined;
@@ -341,30 +884,37 @@ export function Libraries({
     );
     return (
       <View style={[styles.away, styles.chips]}>
-        {chip('All', !picked.length, () => save([]))}
+        {chip(
+          counts
+            ? `All ${thousands(
+                parts.reduce((sum, part) => sum + part.tracks, 0),
+              )}`
+            : 'All',
+          !picked.length,
+          () => save([]),
+        )}
         {parts.map(part =>
-          chip(`${part.name} ${part.tracks}`, picked.includes(part.name), () =>
-            save(
-              picked.includes(part.name)
-                ? picked.filter(name => name !== part.name)
-                : [...picked, part.name],
-            ),
+          chip(
+            counts ? `${part.name} ${thousands(part.tracks)}` : part.name,
+            picked.includes(part.name),
+            () =>
+              save(
+                picked.includes(part.name)
+                  ? picked.filter(name => name !== part.name)
+                  : [...picked, part.name],
+              ),
           ),
         )}
       </View>
     );
   };
 
-  const away = (id: string, lanAddress: string, notHere = false) => {
-    const url = known[id]?.public?.[0];
-    if (!url) {
-      return undefined;
+  // A LAN server's roaming (with a public address known): Off, Auto, Always
+  const roamingChoice = (id: string, lanAddress: string) => {
+    if (!known[id]?.public?.length || !isLanUrl(lanAddress)) {
+      return undefined; // (a server on the Internet: no LAN address, no roaming)
     }
     const mode: Roaming = roaming[id] || 'auto';
-    const other =
-      throughPublic(id) || notHere
-        ? `On the LAN: ${bare(lanAddress)}`
-        : `Away from home: ${bare(url)}`;
     const choose = (next: Roaming) => {
       if (next === mode) {
         return;
@@ -378,31 +928,164 @@ export function Libraries({
       onRoaming(id, next);
     };
     return (
-      <>
-        <Text style={[styles.status, { color: p.dim }]}>{other}</Text>
-        <Choice
-          p={p}
-          label="Roaming"
-          items={ROAMING}
-          value={mode}
-          onChange={next => {
-            ui('roaming', next);
-            choose(next);
-          }}
-        />
-      </>
+      <Choice
+        p={p}
+        label="Roaming"
+        items={ROAMING}
+        value={mode}
+        onChange={next => {
+          ui('roaming', next);
+          choose(next);
+        }}
+      />
     );
+  };
+
+  // What the view lists, on and off (the release logs): once its lists are read, and again when they change
+  const onOff = (key: string) => (offServers.includes(key) ? 'off' : 'on');
+  const listing = [
+    `device: ${
+      counts
+        ? SOURCES.filter(
+            ([source]) =>
+              Platform.OS === 'ios' || source === 'music' || counts[source] > 0,
+          )
+            .map(
+              ([source, label]) =>
+                `${source === 'folder' ? folder || 'no folder' : label} ${
+                  off.includes(source) ? 'off' : `on ${counts[source]} songs`
+                }${
+                  Platform.OS === 'ios' &&
+                  source === 'music' &&
+                  musicAccess !== 'authorized'
+                    ? ` (${musicAccess})`
+                    : ''
+                }`,
+            )
+            .join(', ')
+        : 'not read yet'
+    }`,
+    `LAN: ${
+      [
+        ...(lan ? found : []).map(f => `${f.name} ${onOff(f.id)}`),
+        ...lanKnown.map(([id, k]) => `${k.name} ${onOff(id)} (not seen)`),
+        ...lanTyped.map(t => `${t.address} ${onOff(t.address)}`),
+      ].join(', ') || 'none'
+    }`,
+    `public: ${
+      [
+        ...publicKnown.map(([id, k]) => `${k.name} ${onOff(id)}`),
+        ...publicTyped.map(t => `${t.address} ${onOff(t.address)}`),
+      ].join(', ') || 'none'
+    }`,
+    `saved: ${
+      saved
+        .map(c => `${c.name} ${onOff(`${SAVED}:${c.id}`)} ${c.count} songs`)
+        .join(', ') || 'none'
+    }`,
+    `demo: ${
+      demo ? `${onOff(DEMO_SERVER)} ${demo.tracks ?? 0} songs` : 'not online'
+    }`,
+  ].join(' | ');
+  useEffect(() => {
+    const timer = setTimeout(() => ui('libraries listed', listing), 1500);
+    return () => clearTimeout(timer);
+  }, [listing]);
+
+  // ‹ with no library shown: the first one turned on opened on the way back, in the order listed (this device's
+  // sources with songs, Local LAN, public servers, saved ones, the demo server)
+  const firstOn = (): Saved | undefined => {
+    if (counts) {
+      const source = SOURCES.find(
+        ([key]) => !off.includes(key) && counts[key] > 0,
+      )?.[0];
+      if (source) {
+        return {
+          id: sourceAddress(source),
+          name: sourceLabel(source),
+          address: sourceAddress(source),
+        };
+      }
+    }
+    const f = (lan ? found : []).find(x => !offServers.includes(x.id));
+    if (f) {
+      return { id: f.id, name: f.name, address: f.address };
+    }
+    const k = [...lanKnown, ...publicKnown].find(
+      ([id]) => !offServers.includes(id),
+    );
+    if (k) {
+      const [id, known_] = k;
+      return {
+        id,
+        name: known_.name,
+        address: known_.address,
+        public: known_.public,
+      };
+    }
+    const t = [...lanTyped, ...publicTyped].find(
+      x => !offServers.includes(x.address),
+    );
+    if (t) {
+      return t;
+    }
+    const c = saved.find(x => !offServers.includes(`${SAVED}:${x.id}`));
+    if (c) {
+      return {
+        id: `${SAVED}:${c.id}`,
+        name: c.name,
+        address: `${SAVED}:${c.id}`,
+      };
+    }
+    if (demo && !offServers.includes(DEMO_SERVER)) {
+      return { name: 'AG CuteMusic Demo', address: DEMO_SERVER };
+    }
+    return undefined;
+  };
+  const back = () => {
+    if (!currentId && !connecting) {
+      const first = firstOn();
+      ui(
+        'libraries',
+        first ? `back: opening ${first.name}` : 'back: none turned on',
+      );
+      if (first) {
+        onChoose(first);
+      }
+    }
+    onBack?.();
   };
 
   return (
     <View style={{ flex: 1, backgroundColor: p.window }}>
-      <ViewHeader p={p} title="Cute Music Libraries" onClose={onClose} />
-      <ScrollView keyboardShouldPersistTaps="handled">
+      <ViewHeader
+        p={p}
+        title="Cute Music Libraries"
+        onBack={back}
+        onClose={onClose}
+      />
+
+      <ScrollView
+        ref={scroll}
+        keyboardShouldPersistTaps="handled"
+        contentContainerStyle={{ paddingBottom: keyboard ? keyboard + 24 : 0 }}
+        onContentSizeChange={() =>
+          keyboard && field.current?.isFocused() && toEnd()
+        }
+      >
         {!!error && <Text style={[styles.error]}>{error}</Text>}
         {localAvailable && (
           <>
-            <Text style={[styles.section, { color: p.dim }]}>THIS PHONE</Text>
-            {!allowed ? (
+            <Text style={[styles.section, { color: p.dim }]}>
+              {Platform.OS === 'ios' ? 'THIS DEVICE' : 'THIS PHONE'}
+            </Text>
+            {Platform.OS === 'ios' ? (
+              counts === null ? (
+                <ActivityIndicator color={p.dim} style={styles.waiting} />
+              ) : (
+                iosRows()
+              )
+            ) : !allowed ? (
               <Pressable
                 onPress={async () => {
                   await permitted(true);
@@ -427,28 +1110,94 @@ export function Libraries({
                 row(
                   `local:${source}`,
                   source === 'music' ? 'This phone' : label,
-                  `${counts[source]} ${
-                    source === 'music' ? 'songs' : `files · ${about}`
-                  }`,
-                  () => chooseSource(source),
+                  off.includes(source)
+                    ? 'Turned off'
+                    : `${counts[source]} ${
+                        source === 'music' ? 'songs' : `files · ${about}`
+                      }`,
+                  () =>
+                    off.includes(source)
+                      ? toggleSource(`local:${source}`).then(() =>
+                          chooseSource(source),
+                        )
+                      : chooseSource(source),
                   currentId === sourceAddress(source),
+                  undefined,
+                  0,
+                  undefined,
+                  undefined,
+                  undefined,
+                  !off.includes(source),
                 ),
               )
             )}
           </>
         )}
+        {/* the servers Bonjour found, then ours not seen now (reached at their public addresses) and those typed
+            with a LAN address: the section only when there are some */}
+        {lanShown > 0 && (
+          <Text style={[styles.section, { color: p.dim }]}>LOCAL LAN</Text>
+        )}
+        {lan &&
+          found.map(f => {
+            const on = !offServers.includes(f.id);
+            return row(
+              f.key,
+              f.name,
+              on ? '' : 'Turned off',
+              async () => {
+                if (!on) {
+                  await toggleServer(f.id, f.name);
+                }
+                ui('library', `${f.name} ${f.address}`);
+                onChoose({ id: f.id, name: f.name, address: f.address });
+              },
+              f.id === currentId,
+              undefined,
+              0,
+              on
+                ? status(f.id, f.address, [
+                    f.address,
+                    ...(known[f.id]?.public || []),
+                  ])
+                : undefined,
+              undefined,
+              undefined,
+              on,
+              () =>
+                toggleServer(f.id, f.name, {
+                  id: f.id,
+                  name: f.name,
+                  address: f.address,
+                }),
+              [f.address],
+              f.id,
+            );
+          })}
+        {lanKnown.map(([id, k]) => knownRow(id, k))}
+        {lanTyped.map(typedRow)}
+        {publicKnown.length + publicTyped.length > 0 && (
+          <Text style={[styles.section, { color: p.dim }]}>PUBLIC SERVERS</Text>
+        )}
+        {publicKnown.map(([id, k]) => knownRow(id, k))}
+        {publicTyped.map(typedRow)}
         {/* songs of LAN libraries saved on the phone: there away from home */}
         {saved.length > 0 && (
           <>
             <Text style={[styles.section, { color: p.dim }]}>
               SAVED ON THIS PHONE
             </Text>
-            {saved.map(c =>
-              row(
+            {saved.map(c => {
+              const key = `${SAVED}:${c.id}`;
+              const on = !offServers.includes(key);
+              return row(
                 `saved:${c.id}`,
                 c.name,
-                `${c.count} songs`,
-                () => {
+                on ? `${c.count} songs` : 'Turned off',
+                async () => {
+                  if (!on) {
+                    await toggleServer(key, c.name);
+                  }
                   ui('library', `saved ${c.name}`);
                   onChoose({
                     id: `${SAVED}:${c.id}`,
@@ -470,117 +1219,101 @@ export function Libraries({
                     },
                     { text: 'Cancel', style: 'cancel' },
                   ]),
-              ),
+                0,
+                undefined,
+                undefined,
+                undefined,
+                on,
+                () =>
+                  toggleServer(key, c.name, {
+                    id: key,
+                    name: c.name,
+                    address: key,
+                  }),
+              );
+            })}
+          </>
+        )}
+        {/* the demo server: only while it answers */}
+        {!!demo && (
+          <>
+            <Text style={[styles.section, { color: p.dim }]}>
+              DEMO CUTE SERVER
+            </Text>
+            {row(
+              'demo',
+              'AG CuteMusic Demo',
+              offServers.includes(DEMO_SERVER)
+                ? 'Turned off'
+                : `${thousands(demo.tracks ?? 0)} free songs${
+                    demo.version ? `  ·  AG CuteMusic ${demo.version}` : ''
+                  }`,
+              async () => {
+                if (offServers.includes(DEMO_SERVER)) {
+                  await toggleServer(DEMO_SERVER, 'AG CuteMusic Demo'); // (on, and opened)
+                }
+                ui('library', 'demo server');
+                onChoose({ name: 'AG CuteMusic Demo', address: DEMO_SERVER });
+              },
+              !!currentAddress && currentAddress === DEMO_SERVER,
+              undefined,
+              0,
+              <Text style={[styles.status, { color: p.dim }]}>
+                Free music: albums by independent artists and netlabels, from
+                the Internet Archive (archive.org), shared under Creative
+                Commons licenses.
+              </Text>,
+              undefined,
+              undefined,
+              !offServers.includes(DEMO_SERVER),
+              () =>
+                toggleServer(DEMO_SERVER, 'AG CuteMusic Demo', {
+                  name: 'AG CuteMusic Demo',
+                  address: DEMO_SERVER,
+                }),
+              [DEMO_SERVER],
             )}
           </>
         )}
-        <Text style={[styles.section, { color: p.dim }]}>
-          CUTE MUSIC SERVERS ON LAN
-        </Text>
-        {!lan && (
-          <View style={styles.looking}>
-            <Text style={{ color: p.dim, flex: 1 }}>
-              No Wi-Fi: not on a LAN, nothing looked for there. Libraries are
-              reached through their public addresses (Away from home, below).
-            </Text>
-          </View>
-        )}
-        {lan && found.length === 0 && (
-          <View style={styles.looking}>
-            <ActivityIndicator color={p.dim} />
-            <Text style={{ color: p.dim, marginLeft: 10, flex: 1 }}>
-              {discoveryError
-                ? `Cannot look for libraries: ${discoveryError}`
-                : 'Looking… (AG CuteMusic with File → Share my library on the LAN, or --headless)'}
-            </Text>
-          </View>
-        )}
-        {found.map(f =>
-          row(
-            f.key,
-            f.name,
-            reachedAt(f.id, f.address),
-            () => {
-              ui('library', `${f.name} ${f.address}`);
-              onChoose({ id: f.id, name: f.name, address: f.address });
-            },
-            f.id === currentId,
-            undefined,
-            0,
-            status(f.id, f.address),
-          ),
-        )}
-        {Object.entries(known)
-          .filter(([id]) => !found.some(f => f.id === id))
-          .map(([id, k], index) => (
-            <React.Fragment key={`away:${id}`}>
-              {index === 0 && (
-                <Text style={[styles.section, { color: p.dim }]}>
-                  AWAY FROM HOME
-                </Text>
-              )}
-              {row(
-                `away:${id}`,
-                k.name,
-                reachedAt(id, k.public[0]),
-                () => {
-                  ui('library', `${k.name} away`);
-                  onChoose({
-                    id,
-                    name: k.name,
-                    address: k.address,
-                    public: k.public,
-                  });
-                },
-                id === currentId,
-                () =>
-                  Alert.alert(k.name, k.public.join('\n'), [
-                    {
-                      text: 'Forget',
-                      style: 'destructive',
-                      onPress: () => {
-                        const rest = { ...known };
-                        delete rest[id];
-                        setKnown(rest);
-                        settings.setKnown(rest);
-                      },
-                    },
-                    { text: 'Cancel', style: 'cancel' },
-                  ]),
-                0,
-                status(id, k.address, true),
-              )}
-            </React.Fragment>
-          ))}
-        <Text style={[styles.section, { color: p.dim }]}>BY ADDRESS</Text>
+        {/* last: a new server, by its URL */}
+        <View style={styles.connectHeader}>
+          <Text style={[styles.section, styles.connectTitle, { color: p.dim }]}>
+            {editing ? 'CHANGE THE SERVER’S URL' : 'CONNECT TO CUTE SERVER'}
+          </Text>
+          {editing && (
+            <Pressable
+              onPress={() => {
+                setEditing(null);
+                setText('');
+              }}
+              hitSlop={10}
+            >
+              <Text style={[styles.section, { color: p.accent }]}>Cancel</Text>
+            </Pressable>
+          )}
+        </View>
         <AddressField
           p={p}
           value={text}
           onChange={setText}
           onSubmit={add}
-          placeholder="host or host:port"
+          placeholder="CuteServer URL"
+          inputRef={field}
+          onFocus={toEnd}
         />
-        {typed.map(t =>
-          row(
-            t.address,
-            t.name,
-            t.address,
-            () => {
-              ui('library', t.address);
-              onChoose(t);
-            },
-            false,
-            () =>
-              Alert.alert(t.name, undefined, [
-                {
-                  text: 'Forget',
-                  style: 'destructive',
-                  onPress: () => forget(t.address),
-                },
-                { text: 'Cancel', style: 'cancel' },
-              ]),
-          ),
-        )}
+        <Pressable
+          onPress={() => {
+            ui('link', SERVER_DOWNLOAD);
+            Linking.openURL(SERVER_DOWNLOAD);
+          }}
+          hitSlop={8}
+          style={styles.download}
+          accessibilityRole="link"
+        >
+          <Text style={{ color: p.accent }}>
+            Get your own free Cute Music server
+          </Text>
+        </Pressable>
       </ScrollView>
     </View>
   );
@@ -621,4 +1354,20 @@ const styles = StyleSheet.create({
     marginBottom: 4,
   },
   refused: { color: '#ff6b5a' },
+  remove: { marginLeft: 10, padding: 4 },
+  titleLine: { flexDirection: 'row', alignItems: 'center' },
+  expander: { marginLeft: 8, paddingHorizontal: 4 },
+  address: { marginLeft: 14, marginTop: 2 },
+  download: { marginHorizontal: 12, marginTop: 10, marginBottom: 20 },
+  checkbox: {
+    width: 22,
+    height: 22,
+    borderRadius: 5,
+    borderWidth: 1.5,
+    marginRight: 12,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  connectHeader: { flexDirection: 'row', alignItems: 'center' },
+  connectTitle: { flex: 1 },
 });

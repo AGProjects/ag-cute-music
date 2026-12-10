@@ -7,6 +7,7 @@ import random
 import re
 import sys
 import time
+import urllib.parse
 
 from PyQt6.QtCore import QEvent, QObject, QSize, Qt, QTimer, QUrl, pyqtSignal
 from PyQt6.QtGui import QAction, QActionGroup, QKeySequence, QPalette
@@ -752,7 +753,7 @@ class MainWindow(QMainWindow):
         self._update_track(None)
         if not self.player.available:
             from cutemusic.player import gst_error
-            self.now_playing.setText(f'GStreamer is not available: {gst_error}')
+            self.now_playing.setText(f'GStreamer is not available: {_html(str(gst_error))}')
         self.load_library()
         self.share_action.setChecked(util.settings().value('sharing/on', False, type=bool))      # shared last time
         self.web.changed.connect(self._web_changed)
@@ -1034,6 +1035,7 @@ class MainWindow(QMainWindow):
         middle = QVBoxLayout()
         middle.setSpacing(6)
         self.now_playing = QLabel()
+        self.now_playing.setTextFormat(Qt.TextFormat.RichText)      # always: an escaped title (&amp;) shown as such
         font = self.now_playing.font()
         font.setPointSizeF(font.pointSizeF() * 1.1)
         self.now_playing.setFont(font)
@@ -1357,6 +1359,23 @@ class MainWindow(QMainWindow):
         if cached:
             self._local_library(cached)
         self.scanner.scan(self.root)
+        if not getattr(self, '_library_restored', False):
+            self._library_restored = True
+            QTimer.singleShot(0, self._restore_library)
+
+    def _restore_library(self):
+        """The library on the LAN (or a public server) shown when the application last quit, read again (as its roaming
+        says); not there: this computer's stays, the reason in the status line."""
+        try:
+            last = json.loads(util.settings().value('sharing/last', '', type=str) or 'null')
+        except ValueError:
+            last = None
+        if not isinstance(last, dict) or not last.get('address'):
+            return
+        last['name'] = (last.get('name') or last['address']).removesuffix(' (away)')
+        last['address'] = last.get('lan') or last['address']
+        log.info(f'[sharing] showing {last["name"]} again (last shown): {last["address"]}')
+        self._show_library(last)
 
     def _local_library(self, tracks):
         """This computer's tracks: in the tree unless a library on the LAN is shown, shared when sharing."""
@@ -1907,7 +1926,14 @@ class MainWindow(QMainWindow):
             # from a library on the LAN: fetched into the cache first, played when there (_downloaded)
             self.player.stop()
             self._update_track(track)
-            self.now_playing.setText(f'Fetching {_html(track.display_title)} from the LAN...')
+            from cutemusic.sharing import known_libraries, on_lan
+            # a public address (a name too: on_lan takes names as local) named, the LAN's said as such
+            public = set((self.remote or {}).get('public') or [])
+            public.update(url for kept in known_libraries().values() for url in kept.get('public') or [])
+            remote = track['remote'].rstrip('/')
+            source = urllib.parse.urlsplit(remote).netloc if remote in public or not on_lan(remote) else 'the LAN'
+            self.now_playing.setText(f'Fetching {_html(track.display_title)} from {_html(source)}...')
+            log.info(f'[player] fetching {track["rel"]} from {track["remote"]} into {track.path}')
             self.downloader.fetch(track, track.path, ('play', track.path))
             return
         log.info(f'[player] {track.path}')
@@ -2094,11 +2120,12 @@ class MainWindow(QMainWindow):
         from PyQt6.QtWidgets import QInputDialog
         from cutemusic.sharing import PORT
         text, ok = QInputDialog.getText(self, 'Connect to a library', 'Address of a computer sharing its library '
-                                        f'(host or IP, :port when not {PORT}):')
+                                        f'(host:port; https:// when none is given, http://host on the LAN: port {PORT}):')
         text = text.strip()
         if not ok or not text:
             return
-        address = text if text.startswith('http') else f'http://{text}' + ('' if ':' in text else f':{PORT}')
+        from cutemusic.sharing import typed_address
+        address = typed_address(text)
         self._show_library({'name': text, 'id': '', 'address': address})
 
     def _show_library(self, library):
@@ -2106,6 +2133,7 @@ class MainWindow(QMainWindow):
         self._web_shown = None
         if library is None:
             self.remote = None
+            util.settings().remove('sharing/last')         # this computer's: shown again at the next start
             self.browser.source.set_current(None)
             self.browser.set_tracks(self.local_tracks, self.root)
             self._show_negatives()
@@ -2118,7 +2146,7 @@ class MainWindow(QMainWindow):
         self.browser.status.setText(f'Reading the library of {library["name"]}...')
         self._access_timer.stop()
         import threading
-        from cutemusic.sharing import AccessRefused, addresses_to_try, chosen_parts, fetch_library, roaming
+        from cutemusic.sharing import AccessRefused, addresses_to_try, chosen_parts, fetch_library, on_lan, roaming
         tried = addresses_to_try(library)
         parts = chosen_parts(library.get('id'))
         mode = roaming(library.get('id'))
@@ -2137,8 +2165,10 @@ class MainWindow(QMainWindow):
                     continue
                 public = read['public']
                 # its LAN address: the one asked for when it is not a public one, else as kept, else as it tells it
-                lan = next((url for url in [library.get('lan'), library['address']] if url and url not in public), None) \
-                    or (read['lan'] or [None])[0]
+                # (not when it tells a public IP among them: a server on the Internet, its private ones a VPN's)
+                told = read['lan'] if all(on_lan(url) for url in read['lan']) else []
+                lan = next((url for url in [library.get('lan'), library['address']] if url and url not in public and on_lan(url)),
+                           None) or (told or [None])[0]
                 util.call_in_gui_thread(self._remote_library, dict(library, name=read['name'], id=read['id'], address=address,
                                                                    public=public, lan=lan or address, parts=read['parts']),
                                         read['tracks'], None)
@@ -2159,6 +2189,9 @@ class MainWindow(QMainWindow):
             return
         from cutemusic.sharing import cache_root, remember_library
         self._access_waiting = None
+        # the library shown: shown again at the next start (_restore_library)
+        util.settings().setValue('sharing/last', json.dumps({key: library.get(key) for key in ('name', 'id', 'address', 'lan',
+                                                                                             'public')}))
         remember_library(library['id'], library['name'].removesuffix(' (away)'), library.get('lan') or library['address'],
                          library.get('public') or [])
         if library['address'] not in [entry['address'] for entry in self.discovery.libraries.values()] and \
@@ -2251,7 +2284,8 @@ class MainWindow(QMainWindow):
                 if ok:
                     self._play_current()
                 else:
-                    self.now_playing.setText(f'Cannot fetch {_html(track.display_title)} from the LAN')
+                    self.now_playing.setText(f'Cannot fetch {_html(track.display_title)} from '
+                                             f'{_html(urllib.parse.urlsplit(track["remote"]).netloc)}')
         elif kind == 'next':
             self._fetching.discard(path)
             if ok:
@@ -2551,7 +2585,7 @@ class MainWindow(QMainWindow):
     def _error(self, text):
         track = self.queue.current
         log.warning(f'[player] {track.path if track else ""}: {text}')
-        self.now_playing.setText(f'Cannot play {track.display_title if track else ""}: {text}')
+        self.now_playing.setText(f'Cannot play {_html(track.display_title if track else "")}: {_html(str(text))}')
         if self.queue.peek(1) is not None and self.queue.peek(1) is not track:
             self.queue.move(1)
             self._play_current()
@@ -3975,4 +4009,4 @@ class MainWindow(QMainWindow):
 
 def _html(text):
     import html
-    return html.escape(text or '')
+    return html.escape(text or '', quote=False)     # (no &#x27;: a label's rich text shows it as typed)

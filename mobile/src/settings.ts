@@ -33,8 +33,9 @@ async function get<T>(key: string, fallback: T): Promise<T> {
   }
 }
 
-function set(key: string, value: unknown) {
-  AsyncStorage.setItem(key, JSON.stringify(value)).catch(() => {});
+// (done: the promise, for those that read it back at once)
+function set(key: string, value: unknown): Promise<void> {
+  return AsyncStorage.setItem(key, JSON.stringify(value)).catch(() => {});
 }
 
 // The switches of Settings…, read wherever they matter and followed there at once when changed
@@ -84,6 +85,13 @@ export const settings = {
   setLastLibrary: (library: Saved) => set('library/last', library),
   typed: () => get<Saved[]>('library/typed', []),
   setTyped: (libraries: Saved[]) => set('library/typed', libraries),
+  // this device's sources turned off in Libraries (local.ts Source: music, files, folder...): not read, not shown
+  disabledSources: () => get<string[]>('library/disabled-sources', []),
+  setDisabledSources: (sources: string[]) =>
+    set('library/disabled-sources', sources),
+  // the servers on the LAN turned off in Libraries (their ids): not asked, not connected to
+  disabledServers: () => get<string[]>('library/disabled-servers', []),
+  setDisabledServers: (ids: string[]) => set('library/disabled-servers', ids),
   known: () => get<Known>('library/known', {}),
   setKnown: (known: Known) => set('library/known', known),
   // the libraries chosen of a server sharing several, by its id (none kept: all of them)

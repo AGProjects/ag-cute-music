@@ -3,7 +3,14 @@
 // find a song; its right one: where the music comes from.
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Image, PanResponder, Pressable, StyleSheet, View } from 'react-native';
+import {
+  Image,
+  PanResponder,
+  Platform,
+  Pressable,
+  StyleSheet,
+  View,
+} from 'react-native';
 import { useActiveTrack } from 'react-native-track-player';
 
 import { MenuButton } from './AppMenu';
@@ -40,13 +47,18 @@ export function useVUStyle(): [VUStyle, (style: VUStyle) => void] {
   ];
 }
 
-// Two views stacked: the cover on top and the VU meter under it; with lyrics, a swipe left or right goes to the
-// next pair (cover + lyrics, VU meter + lyrics) (a tap on the cover or the meter too)
+// The views shown, stacked: a tap on the cover or the VU meter (or a swipe sideways: back too) goes to the next
+// layout, through all of them: both (either way up), then each alone; with lyrics, the pairs with them and the
+// lyrics alone too
 type Pane = 'cover' | 'vu' | 'lyrics';
-const PAIRS: [Pane, Pane][] = [
+const LAYOUTS: Pane[][] = [['cover', 'vu'], ['vu', 'cover'], ['cover'], ['vu']];
+const LYRICS_LAYOUTS: Pane[][] = [
   ['cover', 'vu'],
   ['cover', 'lyrics'],
   ['vu', 'lyrics'],
+  ['cover'],
+  ['vu'],
+  ['lyrics'],
 ];
 
 // The playing file's codec, sample rate etc. as one line ('' while not known)
@@ -83,6 +95,9 @@ function sourceOf(track: QueuedTrack | undefined): string | undefined {
   const url = typeof track.url === 'string' ? track.url : '';
   const origin = url.match(/^https?:\/\/[^/?#]+/)?.[0];
   if (!origin) {
+    if (isLocal(library) && Platform.OS === 'ios') {
+      return library!.name; // the Music app, the app's folder, the folder picked
+    }
     return isLocal(library) || !library ? 'This phone' : 'Saved on this phone';
   }
   const tunnel = !!library?.public?.includes(origin);
@@ -115,58 +130,49 @@ export function Docked({
   const lyrics = useLyrics(track);
   const info = useFileInfo(track);
   const hasLyrics = !!(lyrics.timed?.length || lyrics.plain?.length);
-  const [pair, setPair] = useState(0);
+  // the layout shown (LAYOUTS, LYRICS_LAYOUTS with lyrics), each list's kept
+  const [layout, setLayout] = useState(0);
+  const [lyricsLayout, setLyricsLayout] = useState(0);
   useEffect(() => {
-    settings.get('dock/pair', 0).then(value => setPair(value % PAIRS.length));
-    settings.get('dock/cover', true).then(setCoverShown);
-    settings.get('dock/swapped', false).then(setSwapped);
+    (async () => {
+      // (before: dock/pair, dock/swapped, dock/cover: as near as they go)
+      const cover = await settings.get('dock/cover', true);
+      const swapped = await settings.get('dock/swapped', false);
+      const pair = await settings.get('dock/pair', 0);
+      setLayout(
+        (await settings.get('dock/layout', cover ? (swapped ? 1 : 0) : 3)) %
+          LAYOUTS.length,
+      );
+      setLyricsLayout(
+        (await settings.get('dock/lyrics-layout', cover ? pair : 2)) %
+          LYRICS_LAYOUTS.length,
+      );
+    })();
   }, []);
-  // the two views upside down (a tap on the cover or the meter when there are no pairs to go through)
-  const [swapped, setSwapped] = useState(false);
-  // the cover shown or not (the disc at the top left): without it, the VU meter (and the lyrics) alone
-  const [coverShown, setCoverShown] = useState(true);
-  const showCover = (on: boolean) => {
-    ui('cover', on ? 'shown' : 'hidden');
-    setCoverShown(on);
-    settings.set('dock/cover', on);
-  };
-  const swiping = hasLyrics && coverShown; // the pairs to swipe through: with the cover only
-  const listed: Pane[] = coverShown
-    ? hasLyrics
-      ? PAIRS[pair]
-      : PAIRS[0]
-    : hasLyrics
-    ? ['vu', 'lyrics']
-    : ['vu'];
-  const shown = !swiping && swapped ? [...listed].reverse() : listed;
+  const layouts = hasLyrics ? LYRICS_LAYOUTS : LAYOUTS;
+  const index = hasLyrics ? lyricsLayout : layout;
+  const shown = layouts[index % layouts.length];
   const turn = (step: number) => {
-    const next = (pair + step + PAIRS.length) % PAIRS.length;
-    ui('views', PAIRS[next].join(' + '));
-    setPair(next);
-    settings.set('dock/pair', next);
-  };
-  // a tap on the cover or the VU meter: the next pair (as a swipe), else the two views swapped (the lyrics: their size)
-  const rotate = () => {
-    if (swiping) {
-      turn(1);
-    } else if (shown.length > 1) {
-      ui('views', [...shown].reverse().join(' + '));
-      setSwapped(!swapped);
-      settings.set('dock/swapped', !swapped);
+    const next = (index + step + layouts.length) % layouts.length;
+    ui('views', layouts[next].join(' + '));
+    if (hasLyrics) {
+      setLyricsLayout(next);
+      settings.set('dock/lyrics-layout', next);
+    } else {
+      setLayout(next);
+      settings.set('dock/layout', next);
     }
   };
-  // a swipe sideways (not a tap, not a scroll): to the next pair or back
+  // a tap on the cover or the VU meter: the next layout (the lyrics: their size)
+  const rotate = () => turn(1);
+  // a swipe sideways (not a tap, not a scroll): to the next layout or back
   const turnRef = useRef(turn);
   turnRef.current = turn;
-  const swipes = useRef(swiping);
-  swipes.current = swiping;
   const pan = useMemo(
     () =>
       PanResponder.create({
         onMoveShouldSetPanResponderCapture: (_, g) =>
-          swipes.current &&
-          Math.abs(g.dx) > 24 &&
-          Math.abs(g.dx) > Math.abs(g.dy) * 2,
+          Math.abs(g.dx) > 24 && Math.abs(g.dx) > Math.abs(g.dy) * 2,
         onPanResponderRelease: (_, g) => {
           if (Math.abs(g.dx) > 60) {
             turnRef.current(g.dx < 0 ? 1 : -1);
@@ -265,22 +271,7 @@ export function Docked({
         onLayout={e => setStack(e.nativeEvent.layout)}
         {...pan.panHandlers}
       >
-        {width > 0 && (
-          <>
-            {shown.map(pane)}
-            {/* the cover hidden: its button to show it again, at the top left (shown: inside the cover) */}
-            {!coverShown && (
-              <Pressable
-                accessibilityLabel="Show the cover"
-                onPress={() => showCover(true)}
-                hitSlop={8}
-                style={[styles.coverButton, { backgroundColor: p.visualSoft }]}
-              >
-                <Icon name="disc" size={16} color={p.visualDim} />
-              </Pressable>
-            )}
-          </>
-        )}
+        {width > 0 && shown.map(pane)}
       </View>
       {/* the cover and the VU meter shown, the lyrics not: the line sung, under them (Settings…) */}
       {lyricsLine &&
@@ -315,16 +306,6 @@ const styles = StyleSheet.create({
     position: 'absolute',
     top: 6,
     right: 8,
-    width: 30,
-    height: 30,
-    borderRadius: 15,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  coverButton: {
-    position: 'absolute',
-    top: 6,
-    left: 8,
     width: 30,
     height: 30,
     borderRadius: 15,

@@ -1,24 +1,63 @@
-// The phone's own audio (android/.../MediaLibrary.kt): every audio file Android's media index knows, made into
-// sources (SOURCES: Music, Messenger audio, Recordings, Other audio; never the system's sounds), each a Library like
-// a LAN one, played from content:// URIs. Their covers, lyrics and VU levels come from the native module.
+// The phone's own audio, each source a Library like a LAN one; covers, lyrics and VU levels from the native module.
+// Android (android/.../MediaLibrary.kt): every audio file its media index knows, made into sources (Music, Messenger
+// audio, Recordings, Other audio; never the system's sounds), played from content:// URIs. iOS (modules/
+// ag-media-library/ios/AGMediaLibrary.m): the Music app's songs on the device (with the user's leave), the app's own
+// folder (On My iPhone > AG CuteMusic: copied in with Files or Finder) and a folder picked in Files; played from
+// ipod-library:// and file:// URLs.
 
 import { NativeModules, PermissionsAndroid, Platform } from 'react-native';
 
 import type { Library, Track } from './protocol';
+import { settings } from './settings';
 
 const native = NativeModules.MediaLibrary as
   | {
       tracks(folder: string): Promise<any[]>;
-      cover(id: number, albumId: number, size: number): Promise<string | null>;
-      lyrics(id: number): Promise<string | null>;
-      levels(id: number, modified: number): Promise<string>;
+      cover(
+        id: number | string,
+        albumId: number | string,
+        size: number,
+      ): Promise<string | null>;
+      lyrics(id: number | string): Promise<string | null>;
+      levels(id: number | string, modified: number): Promise<string>;
+      // iOS only
+      authorization?(ask: boolean): Promise<string>;
+      folderName?(): Promise<string | null>;
+      pickFolder?(): Promise<string | null>;
+      forgetFolder?(): Promise<boolean>;
     }
   | undefined;
 
+const IOS = Platform.OS === 'ios';
 export const LOCAL = 'local'; // the local library's id and address
-export const localAvailable = Platform.OS === 'android' && !!native;
+export const localAvailable = !!native;
 
+// iOS: may the Music app's songs be read ("authorized", "denied", "restricted", "notDetermined"); ask: asked now
+export async function musicAppAccess(ask: boolean): Promise<string> {
+  return native?.authorization
+    ? native.authorization(ask).catch(() => 'denied')
+    : 'denied';
+}
+
+// iOS: the folder picked in Files (its name), picked again, forgotten
+export const pickedFolder = async () =>
+  (await native?.folderName?.().catch(() => null)) || null;
+export async function pickFolder(): Promise<string | null> {
+  const name = (await native?.pickFolder?.().catch(() => null)) || null;
+  rowsCache = null;
+  return name;
+}
+export async function forgetFolder() {
+  await native?.forgetFolder?.().catch(() => false);
+  rowsCache = null;
+}
+
+// Whether this phone's songs may be read: Android, its permission; iOS, always (its own folder and a folder picked
+// need none; the Music app's songs are left out until allowed: musicAppAccess)
 export async function permitted(ask: boolean): Promise<boolean> {
+  if (IOS) {
+    return !!native;
+  }
   if (Platform.OS !== 'android') {
     return false;
   }
@@ -37,13 +76,25 @@ export async function permitted(ask: boolean): Promise<boolean> {
 }
 
 // The sources the phone's audio is sorted into (address: local, local:messages...)
-export type Source = 'music' | 'messages' | 'recordings' | 'other';
-export const SOURCES: [Source, string, string][] = [
-  ['music', 'Music', 'This phone'],
-  ['messages', 'Messenger audio', 'WhatsApp, Telegram, Signal…'],
-  ['recordings', 'Recordings', 'the recorder, voice notes, calls'],
-  ['other', 'Other audio', 'apps, podcasts, audiobooks, other files'],
-];
+export type Source =
+  | 'music'
+  | 'messages'
+  | 'recordings'
+  | 'other'
+  | 'files'
+  | 'folder';
+export const SOURCES: [Source, string, string][] = IOS
+  ? [
+      ['music', 'Music app', 'songs on this device'],
+      ['files', 'AG CuteMusic folder', 'On My iPhone › AG CuteMusic'],
+      ['folder', 'Folder', 'a folder chosen in Files'],
+    ]
+  : [
+      ['music', 'Music', 'This phone'],
+      ['messages', 'Messenger audio', 'WhatsApp, Telegram, Signal…'],
+      ['recordings', 'Recordings', 'the recorder, voice notes, calls'],
+      ['other', 'Other audio', 'apps, podcasts, audiobooks, other files'],
+    ];
 export const sourceAddress = (source: Source) =>
   source === 'music' ? LOCAL : `${LOCAL}:${source}`;
 export const sourceOf = (address: string): Source | null => {
@@ -63,8 +114,16 @@ const RECORDINGS =
 const SYSTEM = /^(Notifications|Ringtones|Alarms)\//i;
 const OTHER = /^(Android|Podcasts|Audiobooks)\//i;
 
-// Where a file goes, by its path and what Android says it is (kinds); null: the system's sounds, nowhere
-function sourceOfRow(path: string, kinds: string[]): Source | null {
+// Where a file goes, by its path and what Android says it is (kinds); null: the system's sounds, nowhere. (iOS: the
+// row says it: source)
+function sourceOfRow(
+  path: string,
+  kinds: string[],
+  source?: Source,
+): Source | null {
+  if (source) {
+    return source;
+  }
   if (
     SYSTEM.test(path) ||
     ['ringtone', 'notification', 'alarm'].some(k => kinds.includes(k))
@@ -90,9 +149,20 @@ async function allRows(): Promise<any[]> {
   if (rowsCache && Date.now() - rowsCache.at < 5000) {
     return rowsCache.rows;
   }
-  const rows = await native!.tracks('');
+  // (iOS: the sources turned off not read at all: skip:music,folder)
+  const off = IOS ? await disabledSources() : [];
+  const rows = await native!.tracks(off.length ? `skip:${off.join(',')}` : '');
   rowsCache = { at: Date.now(), rows };
   return rows;
+}
+
+// This device's sources turned off (Libraries: each one's checkbox): neither read nor shown, never the default
+export const disabledSources = async (): Promise<Source[]> =>
+  (await settings.disabledSources()) as Source[];
+export async function setSourceEnabled(source: Source, on: boolean) {
+  const off = (await disabledSources()).filter(s => s !== source);
+  await settings.setDisabledSources(on ? off : [...off, source]);
+  rowsCache = null;
 }
 
 // How many files each source has (the Libraries sheet: only those with some)
@@ -105,9 +175,11 @@ export async function localCounts(): Promise<Record<Source, number> | null> {
     messages: 0,
     recordings: 0,
     other: 0,
+    files: 0,
+    folder: 0,
   };
   for (const row of await allRows()) {
-    const source = sourceOfRow(row.path, row.kinds || []);
+    const source = sourceOfRow(row.path, row.kinds || [], row.source);
     if (source) {
       counts[source]++;
     }
@@ -125,8 +197,16 @@ export async function loadLocal(address: string = LOCAL): Promise<Library> {
     );
   }
   const source = sourceOf(address) || 'music';
+  if ((await disabledSources()).includes(source)) {
+    const [, label] = SOURCES.find(([key]) => key === source)!;
+    throw new Error(`${label} is turned off (Libraries)`);
+  }
+  if (IOS && source === 'music') {
+    await musicAppAccess(true); // (asked once: allowed, its songs are in the rows)
+    rowsCache = null;
+  }
   const rows = (await allRows()).filter(
-    row => sourceOfRow(row.path, row.kinds || []) === source,
+    row => sourceOfRow(row.path, row.kinds || [], row.source) === source,
   );
   const tracks: Track[] = rows.map(row => ({
     rel: row.path,
@@ -147,10 +227,11 @@ export async function loadLocal(address: string = LOCAL): Promise<Library> {
     mediaId: row.id,
     albumId: row.albumId,
     modified: row.modified,
+    url: row.url,
   }));
   const [, label] = SOURCES.find(([key]) => key === source)!;
   return {
-    name: source === 'music' ? 'This phone' : label,
+    name: await sourceName(source, label),
     id: sourceAddress(source),
     address: sourceAddress(source),
     endpoints: [],
@@ -159,11 +240,49 @@ export async function loadLocal(address: string = LOCAL): Promise<Library> {
   };
 }
 
+// A source's name as shown: Android's music "This phone"; iOS's picked folder its own name
+async function sourceName(source: Source, label: string): Promise<string> {
+  if (!IOS) {
+    return source === 'music' ? 'This phone' : label;
+  }
+  if (source === 'folder') {
+    return (await pickedFolder()) || label;
+  }
+  return label;
+}
+
+// The source to show at a first start, or after the library used last went away: Android, its music; iOS, the
+// first with songs (the app's folder, a folder picked, the Music app's when allowed), else none (Libraries shown)
+export async function defaultLocal(): Promise<{
+  id: string;
+  name: string;
+  address: string;
+} | null> {
+  if (!native) {
+    return null;
+  }
+  if (!IOS) {
+    return (await disabledSources()).includes('music')
+      ? null
+      : { id: LOCAL, name: 'This phone', address: LOCAL };
+  }
+  const counts = await localCounts();
+  const off = await disabledSources();
+  for (const source of ['files', 'folder', 'music'] as Source[]) {
+    if (counts && counts[source] > 0 && !off.includes(source)) {
+      const [, label] = SOURCES.find(([key]) => key === source)!;
+      const address = sourceAddress(source);
+      return { id: address, name: await sourceName(source, label), address };
+    }
+  }
+  return null;
+}
+
 export const isLocal = (library: Library | undefined | null) =>
   library?.kind === 'local';
 
 export function localUrl(track: Track) {
-  return `content://media/external/audio/media/${track.mediaId}`;
+  return track.url || `content://media/external/audio/media/${track.mediaId}`;
 }
 
 export async function localCover(
@@ -172,7 +291,7 @@ export async function localCover(
 ): Promise<string | null> {
   return native && track.mediaId
     ? native
-        .cover(track.mediaId, track.albumId || 0, Math.round(size))
+        .cover(track.mediaId, track.albumId || (IOS ? '' : 0), Math.round(size))
         .catch(() => null)
     : null;
 }

@@ -569,6 +569,7 @@ export function Browser({
         <ScrollView
           horizontal
           showsHorizontalScrollIndicator={false}
+          style={styles.chipsRow}
           contentContainerStyle={styles.chips}
         >
           {genres.size > 0 && (
@@ -756,8 +757,11 @@ const styles = StyleSheet.create({
     paddingVertical: 7,
   },
   dotButton: { paddingHorizontal: 3, paddingVertical: 6 },
-  chips: { paddingHorizontal: 10, paddingBottom: 8 },
+  // (one row of pills, their own height: not grown into the list's room, not stretched)
+  chipsRow: { flexGrow: 0, flexShrink: 0 },
+  chips: { paddingHorizontal: 10, paddingBottom: 8, alignItems: 'center' },
   chip: {
+    alignSelf: 'center',
     borderWidth: 1,
     borderRadius: 14,
     paddingHorizontal: 10,

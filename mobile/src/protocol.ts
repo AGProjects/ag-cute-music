@@ -78,9 +78,10 @@ export type Track = {
   disc: number;
   duration: number;
   colors: string[];
-  mediaId?: number; // the phone's own (local.ts): its MediaStore id, album, time
-  albumId?: number;
+  mediaId?: number | string; // the phone's own (local.ts): its id (Android: MediaStore's; iOS: m:, f:, p:...), album, time
+  albumId?: number | string;
   modified?: number;
+  url?: string; // (iOS) where it plays from: ipod-library://... or file://...
 };
 
 export type Library = {
@@ -149,20 +150,68 @@ export function trackOf(library: Library, rel: string): Track | undefined {
   return found.get(rel);
 }
 
+// An address typed by hand (Libraries: Public servers): https:// when none is given (a server on the Internet,
+// behind a TLS proxy or a tunnel; iOS allows plain http only on the LAN); its port as given, else https's 443 or
+// the library's own 47100 for http://
 export function normalizeAddress(text: string): string {
   let value = text.trim();
   if (!value) {
     return '';
   }
   if (!/^https?:\/\//i.test(value)) {
-    value = 'http://' + value;
+    value = 'https://' + value;
   }
   const match = value.match(/^(https?:\/\/)(\[[^\]]+\]|[^/:]+)(:\d+)?/i);
   if (!match) {
     return '';
   }
-  return `${match[1].toLowerCase()}${match[2]}${match[3] || ':' + PORT}`;
+  const scheme = match[1].toLowerCase();
+  return `${scheme}${match[2]}${
+    match[3] || ':' + (scheme === 'https://' ? 443 : PORT)
+  }`;
 }
+
+// AG Projects' demo server (free music; on during App Store reviews): a server of its own, only in Libraries'
+// Demo Cute Server section (while it answers), never kept among the known ones
+export const DEMO_SERVER = 'https://rtunnels.dns-hosting.info:47443';
+export const isDemoServer = (address?: string) =>
+  !!address &&
+  address.replace(/^https?:\/\//, '').replace(/\/+$/, '') ===
+    DEMO_SERVER.replace(/^https?:\/\//, '');
+
+// Whether an address is on a LAN: a private, link-local or loopback IP, or a local name (no dot, .local, .lan,
+// .home...). A public IP or an Internet name is not: a server on the Internet has no LAN address for us (the LAN
+// addresses it tells are its own interfaces, a VPN's)
+export function isLanUrl(url?: string): boolean {
+  const match = (url || '').match(/^https?:\/\/(\[[^\]]+\]|[^/:]+)/i);
+  if (!match) {
+    return false;
+  }
+  const host = match[1].toLowerCase();
+  if (host.startsWith('[')) {
+    const v6 = host.slice(1, -1);
+    return v6 === '::1' || /^(fe[89ab]|fc|fd)/.test(v6);
+  }
+  const v4 = host.match(/^(\d+)\.(\d+)\.(\d+)\.(\d+)$/);
+  if (v4) {
+    const [a, b] = [Number(v4[1]), Number(v4[2])];
+    return (
+      a === 10 ||
+      a === 127 ||
+      (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && b === 168) ||
+      (a === 169 && b === 254) ||
+      (a === 100 && b >= 64 && b <= 127)
+    );
+  }
+  return (
+    !host.includes('.') || /\.(local|lan|home|internal|home\.arpa)$/.test(host)
+  );
+}
+
+// A server's LAN address among those it tells: none when it tells a public one (a server on the Internet)
+export const lanAddressOf = (urls?: string[]) =>
+  urls?.length && urls.every(isLanUrl) ? urls[0] : undefined;
 
 async function request(url: string, timeout = TIMEOUT): Promise<Response> {
   await ready;
@@ -244,15 +293,27 @@ export function commonFolder(rels: string[]): string {
 }
 
 // What a server tells this phone about itself now: its access, its libraries (undefined: no answer)
-export const aboutOf = (
-  address: string,
-): Promise<{ access?: Access; libraries: Part[] } | undefined> =>
+// What a server tells about itself now (Libraries: its access, its libraries, its summary); error: why it did not
+// answer (it is then the only field)
+export type About = {
+  access?: Access;
+  libraries: Part[];
+  version?: string;
+  tracks?: number;
+  error?: string;
+};
+export const aboutOf = (address: string): Promise<About> =>
   info(address, 4000)
     .then(about => ({
       access: about.access,
       libraries: Array.isArray(about.libraries) ? about.libraries : [],
+      version: typeof about.version === 'string' ? about.version : undefined,
+      tracks: typeof about.tracks === 'number' ? about.tracks : undefined,
     }))
-    .catch(() => undefined);
+    .catch((e: any) => ({
+      libraries: [],
+      error: e?.name === 'AbortError' ? 'no answer' : String(e?.message || e),
+    }));
 
 // This phone's access to a library, as it tells it (cutemusic/sharing.py /info): approved, allowed (approval off),
 // pending (waiting for ag-cute-music --approve number there), denied, revoked; undefined: an older one, or no answer
@@ -426,7 +487,7 @@ export async function lyrics(
 }
 
 // A file's technical data (cutemusic/library.py file_details): the phone's own and saved songs read on the
-// phone (MediaLibrary.kt, Android), a LAN library's from it (/fileinfo); null when not known
+// phone (MediaLibrary.kt, Android; AGMediaLibrary.m, iOS), a LAN library's from it (/fileinfo); null when not known
 export type FileInfo = {
   codec: string;
   rate: number;
@@ -442,7 +503,7 @@ export async function fileInfo(
 ): Promise<FileInfo | null> {
   const url = fileUrl(library, rel);
   const native = NativeModules.MediaLibrary;
-  if (/^(content|file):/.test(url)) {
+  if (/^(content|file|ipod-library):/.test(url)) {
     return native?.info ? native.info(url).catch(() => null) : null;
   }
   // (asked even when /info did not list it: a library updated since it was opened has it; an older one says 404)

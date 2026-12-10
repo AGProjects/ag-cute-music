@@ -1,19 +1,35 @@
 // The Cute apps' full-screen views (Libraries…): the same in AG CuteMusic (mobile/src/CuteView.tsx) and AG
-// CutePhotos (cutephotos/mobile/src/CuteView.tsx): keep the two files identical. A header (the title, ✕ at the
+// CutePhotos (cutephotos/mobile/src/CuteView.tsx): keep the two files identical. A header (‹ back at the left, the title, ✕ at the
 // right), section titles in capitals, rows, the Off | Auto | Always roaming choice, the "by address" field; Settings…
 // (the theme first, then the app's own settings: children).
 
 import React from 'react';
-import { Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View, ViewStyle } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, TextInputInstance, View, ViewStyle } from 'react-native';
 
 import type { MenuPalette } from './CuteMenu';
 
 export type ViewPalette = MenuPalette & { placeholder: string; highlightedText: string };
 
-// The header: the view's title, ✕ closing it (none: it cannot be closed yet, nothing chosen)
-export function ViewHeader({ p, title, onClose }: { p: ViewPalette; title: string; onClose?: () => void }) {
+// The header: ‹ back (onBack), the view's title, ✕ closing it (none: it cannot be closed yet, nothing chosen)
+export function ViewHeader({
+  p,
+  title,
+  onClose,
+  onBack,
+}: {
+  p: ViewPalette;
+  title: string;
+  onClose?: () => void;
+  onBack?: () => void;
+}) {
   return (
     <View style={[styles.header, { borderBottomColor: p.line }]}>
+      {onBack && (
+        <Pressable accessibilityLabel="Back" hitSlop={8} onPress={onBack} style={styles.back}>
+          <View style={[styles.chevron, styles.chevronTop, { backgroundColor: p.text }]} />
+          <View style={[styles.chevron, styles.chevronBottom, { backgroundColor: p.text }]} />
+        </Pressable>
+      )}
       <Text numberOfLines={1} style={[styles.heading, { color: p.text }]}>
         {title}
       </Text>
@@ -82,17 +98,23 @@ export function AddressField({
   onChange,
   onSubmit,
   placeholder,
+  onFocus,
+  inputRef,
 }: {
   p: ViewPalette;
   value: string;
   onChange: (text: string) => void;
   onSubmit: () => void;
   placeholder: string;
+  onFocus?: () => void;
+  inputRef?: React.Ref<TextInputInstance>;
 }) {
   return (
     <View style={styles.addRow}>
       <TextInput
+        ref={inputRef}
         value={value}
+        onFocus={onFocus}
         onChangeText={onChange}
         onSubmitEditing={onSubmit}
         placeholder={placeholder}
@@ -221,8 +243,13 @@ const styles = StyleSheet.create({
     paddingRight: 4,
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
-  heading: { fontSize: 17, fontWeight: '600', flexShrink: 1 },
+  heading: { fontSize: 17, fontWeight: '600', flexShrink: 1, flexGrow: 1 },
   close: { width: 34, height: 34, alignItems: 'center', justifyContent: 'center' },
+  back: { width: 30, height: 34, marginLeft: -6, marginRight: 4, alignItems: 'center', justifyContent: 'center' },
+  // ‹ drawn: two bars meeting at its left point
+  chevron: { position: 'absolute', width: 12, height: 2, borderRadius: 1, left: 8 },
+  chevronTop: { top: 12.8, transform: [{ rotate: '-45deg' }] },
+  chevronBottom: { top: 19.2, transform: [{ rotate: '45deg' }] },
   cross: { position: 'absolute', width: 17, height: 2, borderRadius: 1 },
   section: { fontSize: 12, fontWeight: '600', marginTop: 20, marginBottom: 6, marginHorizontal: 12 },
   choiceRow: { flexDirection: 'row', alignItems: 'center', marginTop: 6 },

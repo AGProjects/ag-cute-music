@@ -1,0 +1,8 @@
+{
+  "name": "ag-media-library",
+  "version": "0.1.0",
+  "description": "AG CuteMusic's local music on iOS: the Music app's songs, the app's own folder and a folder picked in Files (Android: android/app/.../MediaLibrary.kt)",
+  "main": "index.js",
+  "license": "GPL-3.0-or-later",
+  "private": true
+}
