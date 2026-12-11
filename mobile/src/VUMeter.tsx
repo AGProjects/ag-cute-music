@@ -26,8 +26,17 @@ export const VU_STYLES: [VUStyle, string][] = [
   ['spectrum', 'Spectrum'],
 ];
 
-const ratio = (db: number) =>
-  (Math.min(0, Math.max(FLOOR, db)) - FLOOR) / -FLOOR;
+const ratio = (db: number, floor = FLOOR) =>
+  (Math.min(0, Math.max(floor, db)) - floor) / -floor;
+// the bars' scale: its marks, a wide meter's and a narrow one's, down to floor
+const marks = (floor: number, wide: boolean) =>
+  floor <= -100
+    ? wide
+      ? [-100, -80, -60, -40, -30, -20, -10, -3, 0]
+      : [-100, -60, -30, -10, 0]
+    : wide
+    ? [-60, -50, -40, -30, -20, -12, -6, -3, 0]
+    : [-60, -40, -20, -6, 0];
 const ledColor = (db: number, lit: boolean) => {
   const color =
     db <= -18
@@ -71,11 +80,13 @@ function Bars({
   height,
   m,
   compact,
+  floor,
 }: {
   width: number;
   height: number;
   m: MeterState;
   compact: boolean;
+  floor: number;
 }) {
   const p = usePalette();
   const margin = 30;
@@ -95,7 +106,7 @@ function Bars({
           gradientUnits="userSpaceOnUse"
         >
           {[
-            [-60, '#2e8f6c'],
+            [floor, '#2e8f6c'],
             [-18, '#8fe3c0'],
             [-9, '#ffcf7a'],
             [-3, '#e2683c'],
@@ -103,7 +114,7 @@ function Bars({
           ].map(([db, color]) => (
             <Stop
               key={db}
-              offset={String(((db as number) + 60) / 60)}
+              offset={String(ratio(db as number, floor))}
               stopColor={color as string}
             />
           ))}
@@ -113,10 +124,10 @@ function Bars({
         const y = top + c * bar * 1.8;
         const segments = 30;
         const step = w / segments;
-        const lit = ratio(m.rms[c]) * segments;
+        const lit = ratio(m.rms[c], floor) * segments;
         const peak =
-          m.peaks[c] > FLOOR
-            ? Math.floor(ratio(m.peaks[c]) * segments - 0.001)
+          m.peaks[c] > floor
+            ? Math.floor(ratio(m.peaks[c], floor) * segments - 0.001)
             : -1;
         return (
           <G key={c}>
@@ -137,7 +148,7 @@ function Bars({
                     width={step - 2}
                     height={bar - 2}
                     fill={ledColor(
-                      FLOOR + ((i + 1) * -FLOOR) / segments,
+                      floor + ((i + 1) * -floor) / segments,
                       i < lit || i === peak,
                     )}
                   />
@@ -147,15 +158,15 @@ function Bars({
                     key="l"
                     x={margin}
                     y={y}
-                    width={w * ratio(m.rms[c])}
+                    width={w * ratio(m.rms[c], floor)}
                     height={bar}
                     rx={4}
                     fill="url(#levels)"
                   />,
-                  m.peaks[c] > FLOOR && (
+                  m.peaks[c] > floor && (
                     <Rect
                       key="p"
-                      x={margin + w * ratio(m.peaks[c]) - 2}
+                      x={margin + w * ratio(m.peaks[c], floor) - 2}
                       y={y}
                       width={3}
                       height={bar}
@@ -175,14 +186,17 @@ function Bars({
           </G>
         );
       })}
-      {(width > 300
-        ? [-60, -50, -40, -30, -20, -12, -6, -3, 0]
-        : [-60, -40, -20, -6, 0]
-      ).map(db => {
-        const x = margin + w * ratio(db);
+      {marks(floor, width > 300).map(db => {
+        const x = margin + w * ratio(db, floor);
         return (
           <G key={db}>
-            <Line x1={x} y1={top - 6} x2={x} y2={top - 2} stroke={p.visualDim} />
+            <Line
+              x1={x}
+              y1={top - 6}
+              x2={x}
+              y2={top - 2}
+              stroke={p.visualDim}
+            />
             <SvgText
               x={x}
               y={top + total + 12}
@@ -377,6 +391,7 @@ export function VUMeter({
   caption,
   caption2,
   captionColor,
+  floor = FLOOR,
 }: {
   style: VUStyle;
   width: number;
@@ -387,6 +402,7 @@ export function VUMeter({
   caption?: string; // a discreet line right under the meters (the file's codec, sample rate...)
   caption2?: string; // a second one under it (where the song comes from)
   captionColor?: string;
+  floor?: number; // the bars' lowest level (dB): the music's FLOOR, the Recorder's lower
 }) {
   const frame = compact ? 0 : Math.max(10, width * 0.04);
   const captions = (caption !== undefined ? 1 : 0) + (caption2 ? 1 : 0);
@@ -435,7 +451,9 @@ export function VUMeter({
     } else if (style === 'spectrum') {
       content = <Spectrum width={w} height={h} m={meter} />;
     } else {
-      content = <Bars width={w} height={h} m={meter} compact={compact} />;
+      content = (
+        <Bars width={w} height={h} m={meter} compact={compact} floor={floor} />
+      );
     }
     if (style !== 'needles' && line) {
       content = (

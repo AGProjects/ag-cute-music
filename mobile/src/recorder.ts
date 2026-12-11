@@ -51,9 +51,30 @@ const SETTLE = 1; // s after a start or a reset before the minimum and maximum a
 export const FLOOR = -120;
 
 export type Weighting = 'A' | 'Z';
+
+// What the Recorder is for: what the microphone gives (Android's processing on for voice only), what is shown big,
+// how it is saved (recorder.ts, RecorderView.tsx)
+export type Profile = 'voice' | 'loudest' | 'quietest' | 'nature';
+export const PROFILES: [Profile, string][] = [
+  ['voice', 'Voice'],
+  ['loudest', 'Loudest'],
+  ['quietest', 'Quietest'],
+  ['nature', 'Nature'],
+];
+export type Options = { profile: Profile; stereo: boolean; lowCut: boolean };
+// how a profile's recordings are saved: voice AAC, nature 24 bit WAV (a quiet microphone's detail under 16 bits'
+// -96 dBFS), the others 16 bit WAV
+export type Format = 'wav' | 'wav24' | 'aac';
+export const formatOf = (profile: Profile): Format =>
+  profile === 'voice' ? 'aac' : profile === 'nature' ? 'wav24' : 'wav';
 export type Input = { id: number; name: string; kind: string };
+export const BOTH = -2; // the input of the phone's built-in microphones together, a channel each (NoiseMeter.kt)
+// an output the input can be monitored on (a headset: never the phone's speaker); delayed: Bluetooth's
+export type Output = { id: number; name: string; delayed: boolean };
 export type Level = {
   rms: number;
+  channels?: number[]; // each channel's RMS (dBFS)
+  same?: boolean; // two channels that are one microphone twice (BOTH on a phone that gives no stereo)
   peak: number;
   bands: number[];
   low: number;
@@ -82,10 +103,15 @@ export type Recording = {
   l50: number | null;
   l90: number | null;
   photos: string[]; // file names in its folder, the first the cover
+  profile?: Profile; // (none: loudest, the first ones)
+  markers?: number[]; // s from the start, marked while recording
+  pressedAt?: number; // s from the start where Record was pressed (what was heard before it kept)
+  artist?: string; // the user's name when saved (Settings…: Your name): its artist in the library
+  channels?: number;
 };
 
 // What a recording is in the library (local.ts): its tags
-export const RECORDER_ARTIST = 'Recorder';
+export const RECORDER_ARTIST = 'Recorder'; // (no name given yet)
 export const RECORDER_GENRE = 'My Memos';
 
 export const unitOf = (weighting: Weighting, calibration: number) =>
@@ -194,13 +220,27 @@ const put = (key: string, value: unknown) =>
 export const recorderSettings = {
   input: () => get<string>('recorder/input', ''),
   setInput: (name: string) => put('recorder/input', name),
+  // the output the input is heard on as it is measured (Monitor), by name; '' none
+  monitor: () => get<string>('recorder/monitor', ''),
+  setMonitor: (name: string) => put('recorder/monitor', name),
   weighting: () => get<Weighting>('recorder/weighting', 'A'),
   setWeighting: (w: Weighting) => put('recorder/weighting', w),
   calibrations: () => get<Record<string, number>>('recorder/calibrations', {}),
   setCalibrations: (c: Record<string, number>) =>
     put('recorder/calibrations', c),
-  album: () => get<string>('recorder/album', ''),
-  setAlbum: (album: string) => put('recorder/album', album),
+  // the user's name: the recordings' artist in the library
+  artist: () => get<string>('recorder/artist', ''),
+  setArtist: (name: string) => put('recorder/artist', name.trim()),
+  profile: () => get<Profile>('recorder/profile', 'loudest'),
+  setProfile: (profile: Profile) => put('recorder/profile', profile),
+  lowCut: () => get<boolean>('recorder/low_cut', false),
+  // Do Not Disturb while recording (Android, once the app has its access)
+  silence: () => get<boolean>('recorder/silence', false),
+  setSilence: (on: boolean) => put('recorder/silence', on),
+  setLowCut: (on: boolean) => put('recorder/low_cut', on),
+  // each input's lowest background seen (L90, dBFS): its own noise, near enough
+  floors: () => get<Record<string, number>>('recorder/floors', {}),
+  setFloors: (floors: Record<string, number>) => put('recorder/floors', floors),
   reference: () => get<string | null>('recorder/reference', null),
   setReference: (id: string | null) => put('recorder/reference', id),
 };
@@ -217,6 +257,14 @@ async function microphonePermission() {
     (await PermissionsAndroid.request(permission)) ===
     PermissionsAndroid.RESULTS.GRANTED
   );
+}
+
+// Do Not Disturb access (Android): given; asked for (Android's page for it, the user allows the app there)
+export async function dndAllowed(): Promise<boolean> {
+  return Native?.dndAllowed ? Native.dndAllowed() : false;
+}
+export function askDnd() {
+  Native?.askDnd?.();
 }
 
 export async function listInputs(): Promise<Input[]> {
@@ -240,6 +288,28 @@ export function useInputs(): Input[] {
   return inputs;
 }
 
+export function useOutputs(): Output[] {
+  const [outputs, setOutputs] = useState<Output[]>([]);
+  useEffect(() => {
+    if (!Native?.outputs) {
+      return;
+    }
+    Native.outputs()
+      .then(setOutputs)
+      .catch(() => {});
+    const sub = events!.addListener('NoiseMeterInputs', (e: any) =>
+      setOutputs(e.outputs || []),
+    );
+    return () => sub.remove();
+  }, []);
+  return outputs;
+}
+
+// What is measured heard on the output id as it comes (-1: not), while measuring: kept across starts
+export function setMonitor(id: number, volume = 1) {
+  Native?.monitor?.(id, volume);
+}
+
 type Live = {
   error: string | null;
   measuring: string | null; // the input measured, as Android routed it
@@ -249,12 +319,14 @@ type Live = {
   listeners: React.MutableRefObject<Set<(db: number, level: Level) => void>>; // each frame: its weighted dBFS
 };
 
-// The microphone measured while active (the Recorder shown, the app in front, or recording): input's id (-1 the
-// system's choice)
+// The microphone measured while active and the app in front, or while keep (recording: the screen off too, the
+// service keeping the app running): input's id (-1 the system's choice), as the profile wants it (options)
 export function useLive(
   active: boolean,
   inputId: number,
   weighting: Weighting,
+  options: Options,
+  keep: boolean,
 ): Live {
   const [error, setError] = useState<string | null>(null);
   const [measuring, setMeasuring] = useState<string | null>(null);
@@ -273,7 +345,8 @@ export function useLive(
     );
     return () => sub.remove();
   }, []);
-  const on = active && foreground;
+  const on = active && (foreground || keep);
+  const wanted = JSON.stringify(options);
   useEffect(() => {
     if (!Native || !on) {
       return;
@@ -299,13 +372,15 @@ export function useLive(
         return;
       }
       try {
-        const started = await Native.start(inputId);
+        const started = await Native.start(inputId, JSON.parse(wanted));
         if (live) {
           setError(null);
           setMeasuring(started?.name || null);
           ui(
             'recorder measuring',
-            `${started?.name || 'default input'} ${started?.rate} Hz${
+            `${started?.name || 'default input'} ${started?.rate} Hz ${
+              started?.channels
+            } channel(s) ${wanted}${
               started?.unprocessed ? ' unprocessed' : ''
             }`,
           );
@@ -321,7 +396,7 @@ export function useLive(
       level.current = null;
       setMeasuring(null);
     };
-  }, [on, inputId]);
+  }, [on, inputId, wanted]);
   return { error, measuring, level, levelAt, correction, listeners };
 }
 
@@ -331,9 +406,11 @@ export function liveFrame(live: Live, weighting: Weighting): Frame | null {
   if (!l || Date.now() - live.levelAt.current > 300) {
     return null;
   }
-  const db = l.rms + (weighting === 'A' ? live.correction.current : 0);
+  const a = weighting === 'A' ? live.correction.current : 0;
+  const db = l.rms + a;
+  const each = l.channels?.length === 2 ? l.channels.map(v => v + a) : null;
   return {
-    rms: [db, db],
+    rms: each ? [each[0], each[1]] : [db, db],
     peak: [l.peak, l.peak],
     spectrum: l.bands,
     low: l.low,
@@ -350,13 +427,23 @@ export const photoPath = (r: Recording, photo: string) =>
   `${folderOf(r)}/${photo}`;
 
 let recordingDir: string | null = null;
+let recordingFile = 'audio.wav';
 
-export async function startRecording(): Promise<string> {
+// format: 'wav', 'wav24' (24 bit) or 'aac' (an .m4a): its channels, as measured, and how much of what was heard
+// before it was written first (s: the native pre-roll, up to 30 s)
+export async function startRecording(
+  format: Format,
+): Promise<{ channels: number; preroll: number }> {
   const folder = `${DIR}/.recording-${newId()}`;
   await mkdir(folder);
-  await Native.record(`${folder}/audio.wav`);
+  recordingFile = format === 'aac' ? 'audio.m4a' : 'audio.wav';
+  const started = await Native.record(
+    `${folder}/${recordingFile}`,
+    format,
+    await recorderSettings.silence(),
+  );
   recordingDir = folder;
-  return folder;
+  return { channels: started?.channels || 1, preroll: started?.preroll || 0 };
 }
 
 export async function stopRecording(): Promise<number> {
@@ -371,14 +458,17 @@ const fileName = (name: string) =>
     .trim() || 'Recording';
 
 // Into the library under name, in album; the measurement kept here
+// (trim: s left out of its start, what was heard before Record)
 export async function saveRecording(
   r: Omit<Recording, 'id' | 'version' | 'photos' | 'file' | 'mediaId'>,
+  trim = 0,
 ): Promise<Recording> {
   const folder = recordingDir!;
   recordingDir = null;
   const published: { id: number; path: string } = await Native.publish(
-    `${folder}/audio.wav`,
-    `${fileName(r.name)}.wav`,
+    `${folder}/${recordingFile}`,
+    `${fileName(r.name)}${recordingFile.slice(recordingFile.lastIndexOf('.'))}`,
+    trim,
   );
   const recording: Recording = {
     ...r,
@@ -390,7 +480,6 @@ export async function saveRecording(
   };
   await moveFile(folder, folderOf(recording));
   await writeRecording(recording);
-  recorderSettings.setAlbum(recording.album);
   ui(
     'recording saved',
     `${recording.file} (${recording.album}): ${recording.duration.toFixed(
@@ -406,6 +495,26 @@ export async function discardRecording() {
   if (folder && (await exists(folder))) {
     await unlink(folder);
   }
+}
+
+// A recording deleted: its audio off the phone (MediaStore: the row this app made) and its folder (levels, photos)
+export async function deleteRecording(r: Recording) {
+  const media = NativeModules.MediaLibrary;
+  if (r.mediaId && media?.delete) {
+    try {
+      await media.delete(Number(r.mediaId));
+    } catch (e: any) {
+      ui('recording not deleted', `${r.file}: ${e?.message || e}`);
+      throw e;
+    }
+  }
+  const folder = folderOf(r);
+  if (await exists(folder)) {
+    await unlink(folder);
+  }
+  ui('recording deleted', `${r.name} (${r.file})`);
+  byPath = null;
+  changed.forEach(listener => listener());
 }
 
 export async function writeRecording(r: Recording) {
@@ -490,3 +599,23 @@ export function decodeFrames(data: string): Float32Array {
   }
   return values;
 }
+
+// Free room for recordings (bytes)
+export const freeSpace = (): Promise<number> =>
+  Native ? Native.freeSpace() : Promise.resolve(0);
+
+// A recording played back where it is in the library (Android's MediaPlayer, not the music's player)
+export const playback = {
+  play: (r: Recording, from = 0): Promise<number> =>
+    Native.play(`content://media/external/audio/media/${r.mediaId}`, from),
+  pause: () => Native.pause(),
+  stop: () => Native.stopPlayback(),
+  position: (): Promise<number> => Native.position(),
+  onEnded: (listener: () => void) => {
+    const sub = events!.addListener(
+      'NoiseMeterPlayback',
+      (e: any) => e?.state === 'ended' && listener(),
+    );
+    return () => sub.remove();
+  },
+};

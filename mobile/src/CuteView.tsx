@@ -10,17 +10,20 @@ import type { MenuPalette } from './CuteMenu';
 
 export type ViewPalette = MenuPalette & { placeholder: string; highlightedText: string };
 
-// The header: ‹ back (onBack), the view's title, ✕ closing it (none: it cannot be closed yet, nothing chosen)
+// The header: ‹ back (onBack), the view's title, the view's own controls (children: right of the title), ✕ closing
+// it (none: it cannot be closed yet, nothing chosen)
 export function ViewHeader({
   p,
   title,
   onClose,
   onBack,
+  children,
 }: {
   p: ViewPalette;
   title: string;
   onClose?: () => void;
   onBack?: () => void;
+  children?: React.ReactNode;
 }) {
   return (
     <View style={[styles.header, { borderBottomColor: p.line }]}>
@@ -33,6 +36,7 @@ export function ViewHeader({
       <Text numberOfLines={1} style={[styles.heading, { color: p.text }]}>
         {title}
       </Text>
+      {children}
       {onClose && (
         <Pressable accessibilityLabel="Close" hitSlop={8} onPress={onClose} style={styles.close}>
           <View style={[styles.cross, { backgroundColor: p.text, transform: [{ rotate: '45deg' }] }]} />

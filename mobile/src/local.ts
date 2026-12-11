@@ -5,13 +5,20 @@
 // folder (On My iPhone > AG CuteMusic: copied in with Files or Finder) and a folder picked in Files; played from
 // ipod-library:// and file:// URLs.
 
-import { NativeModules, PermissionsAndroid, Platform } from 'react-native';
+import {
+  NativeModules,
+  PermissionsAndroid,
+  Platform,
+  Share,
+} from 'react-native';
 
+import { albumArtist, displayTitle } from './protocol';
 import type { Library, Track } from './protocol';
 import {
   RECORDER_ARTIST,
   RECORDER_GENRE,
   photoPath,
+  recorderSettings,
   recordingAt,
   recordingsByPath,
 } from './recorder';
@@ -27,6 +34,8 @@ const native = NativeModules.MediaLibrary as
       ): Promise<string | null>;
       lyrics(id: number | string): Promise<string | null>;
       levels(id: number | string, modified: number): Promise<string>;
+      // Android only
+      share?(uri: string, mime: string, title: string): Promise<boolean>;
       // iOS only
       authorization?(ask: boolean): Promise<string>;
       folderName?(): Promise<string | null>;
@@ -119,6 +128,7 @@ const MESSENGERS =
 const RECORDINGS =
   /^Recordings\/|(^|\/)(Call ?recordings?|Voice ?(notes|recorder|recordings?)|Sound ?recordings?)\//i;
 const SYSTEM = /^(Notifications|Ringtones|Alarms)\//i;
+const OWN_RECORDINGS = /(^|\/)AG CuteMusic\//; // Recordings/AG CuteMusic/, Music/Voice Recordings/AG CuteMusic/
 const OTHER = /^(Android|Podcasts|Audiobooks)\//i;
 
 // Where a file goes, by its path and what Android says it is (kinds); null: the system's sounds, nowhere. (iOS: the
@@ -139,6 +149,10 @@ function sourceOfRow(
   }
   if (MESSENGERS.test(path)) {
     return 'messages';
+  }
+  // the Recorder's (recorder.ts): with the phone's music, by their year, album and genre (My Memos)
+  if (OWN_RECORDINGS.test(path)) {
+    return 'music';
   }
   if (RECORDINGS.test(path) || kinds.includes('recording')) {
     return 'recordings';
@@ -221,14 +235,15 @@ export async function loadLocal(address: string = LOCAL): Promise<Library> {
   );
   // the Recorder's recordings (recorder.ts): their name, album and year as given there, whatever the file says
   const recordings = await recordingsByPath();
+  const me = (await recorderSettings.artist()) || RECORDER_ARTIST;
   const tracks: Track[] = rows.map(row => {
     const recording = recordings.get(row.path);
     return recording
       ? {
           rel: row.path,
           title: recording.name,
-          artist: RECORDER_ARTIST,
-          albumartist: RECORDER_ARTIST,
+          artist: recording.artist || me,
+          albumartist: recording.artist || me,
           album: recording.album,
           genres: [RECORDER_GENRE],
           year: new Date(recording.started).getFullYear(),
@@ -314,6 +329,30 @@ export async function defaultLocal(): Promise<{
 
 export const isLocal = (library: Library | undefined | null) =>
   library?.kind === 'local';
+
+// A song handed to another app (the share sheet): the phone's own as its file, any other (a LAN library's, a saved
+// one) as its title and artist
+export async function shareTrack(library: Library | undefined, track: Track) {
+  const title = displayTitle(track);
+  const text = [title, albumArtist(track), track.album]
+    .filter(Boolean)
+    .join(' — ');
+  if (library?.kind === 'local' && native) {
+    const url = localUrl(track);
+    if (!IOS && native.share) {
+      const mime = /\.m4a$/i.test(track.rel)
+        ? 'audio/mp4'
+        : /\.wav$/i.test(track.rel)
+        ? 'audio/x-wav'
+        : 'audio/*';
+      return native.share(url, mime, title);
+    }
+    if (IOS && url.startsWith('file://')) {
+      return Share.share({ url, title });
+    }
+  }
+  return Share.share({ message: text, title });
+}
 
 export function localUrl(track: Track) {
   return track.url || `content://media/external/audio/media/${track.mediaId}`;

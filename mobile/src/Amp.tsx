@@ -43,6 +43,7 @@ import { LyricsStrip } from './LyricsStrip';
 import { settings } from './settings';
 import { usePalette } from './theme';
 import { VUMeter } from './VUMeter';
+import { recordingAt } from './recorder';
 import { ui } from './log';
 import { useDigitalMeters } from './settings';
 
@@ -672,7 +673,15 @@ export function Amp({
   }, []);
   const [chosen, setStyle] = useState<MeterStyle>('analog');
   const digital = useDigitalMeters();
-  const style = digital ? chosen : 'analog'; // the digital ones only when enabled (Settings…)
+  // a recording of the Recorder's: its digital meters, whatever the setting (Docked.tsx)
+  const recorded = track ? recordingAt(track.rel) : null;
+  const style: MeterStyle = recorded
+    ? recorded.profile === 'quietest' || recorded.profile === 'nature'
+      ? 'spectrum'
+      : 'bars'
+    : digital
+    ? chosen
+    : 'analog'; // the digital ones only when enabled (Settings…)
   const [volume, setVolume] = useState(0.8);
   const [muted, setMuted] = useState(false);
   const read = useLiveLevels();

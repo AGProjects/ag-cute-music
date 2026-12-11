@@ -28,6 +28,7 @@ import { usePalette } from './theme';
 import { Transport } from './Transport';
 import { RevealWhat } from './NowPlayingMenu';
 import { VUMeter, VUStyle, VU_STYLES } from './VUMeter';
+import { recordingAt } from './recorder';
 import { ui } from './log';
 
 export function useVUStyle(): [VUStyle, (style: VUStyle) => void] {
@@ -125,7 +126,16 @@ export function Docked({
   const [chosen, setStyle] = useVUStyle();
   const digital = useDigitalMeters();
   const lyricsLine = useLyricsLine();
-  const style = digital ? chosen : 'needles'; // the digital ones only when enabled (Settings…)
+  // a recording of the Recorder's: its digital meters (levels to read), whatever the setting; else the digital ones
+  // only when enabled (Settings…)
+  const recorded = track ? recordingAt(track.rel) : null;
+  const style: VUStyle = recorded
+    ? recorded.profile === 'quietest' || recorded.profile === 'nature'
+      ? 'spectrum'
+      : 'bars'
+    : digital
+    ? chosen
+    : 'needles';
   const [stack, setStack] = useState({ width: 0, height: 0 });
   const lyrics = useLyrics(track);
   const info = useFileInfo(track);

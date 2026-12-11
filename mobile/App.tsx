@@ -10,18 +10,21 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  AppState,
   BackHandler,
   Image,
   Pressable,
   StatusBar,
   StyleSheet,
   Text,
+  TextInput,
   View,
   useColorScheme,
   useWindowDimensions,
+  Platform,
 } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
-import { useActiveTrack } from 'react-native-track-player';
+import TrackPlayer, { useActiveTrack } from 'react-native-track-player';
 
 import { Amp } from './src/Amp';
 import { Browser } from './src/Browser';
@@ -30,17 +33,34 @@ import { useDiscovery } from './src/discovery';
 import { Libraries } from './src/Libraries';
 import { MiniBar } from './src/MiniBar';
 import { Reveal } from './src/NowPlayingMenu';
-import { defaultLocal, loadLocal, localAvailable, sourceOf } from './src/local';
-import { SAVED, loadSaved, savedLibraries, savedLibrary } from './src/saved';
+import {
+  defaultLocal,
+  forgetRows,
+  loadLocal,
+  localAvailable,
+  shareTrack,
+  sourceOf,
+} from './src/local';
+import {
+  SAVED,
+  loadSaved,
+  removeSaved,
+  savedCount,
+  saveTracks,
+  savedLibraries,
+  savedLibrary,
+} from './src/saved';
 import { HistoryView } from './src/HistoryView';
-import { ActionSheetHost } from './src/ActionSheet';
+import { ActionSheetHost, showActions } from './src/ActionSheet';
 import {
   AboutHost,
   MenuButton,
   useLibrariesMenu,
   useRecorderMenu,
   useSettingsMenu,
+  useSongMenu,
 } from './src/AppMenu';
+import type { MenuItem } from './src/CuteMenu';
 import {
   QueuedTrack,
   registerLibrary,
@@ -51,6 +71,7 @@ import {
   setupPlayer,
   useKeepPlayback,
   useLocalArtwork,
+  libraryOf,
 } from './src/player';
 import {
   Library,
@@ -58,6 +79,7 @@ import {
   isDemoServer,
   isLanUrl,
   lanAddressOf,
+  displayTitle,
 } from './src/protocol';
 import { QueueView } from './src/QueueView';
 import {
@@ -71,7 +93,17 @@ import {
 import { DARK, LIGHT, ThemeContext, ThemeName } from './src/theme';
 import { Icon } from './src/icons';
 import { LOGO_SIZE } from './src/CuteMenu';
-import { Section, SettingsView, SwitchRow } from './src/CuteView';
+import { Section, SettingRow, SettingsView, SwitchRow } from './src/CuteView';
+import {
+  RECORDER_GENRE,
+  Recording,
+  askDnd,
+  deleteRecording,
+  dndAllowed,
+  recorderAvailable,
+  recorderSettings,
+  recordingsByPath,
+} from './src/recorder';
 import { ui } from './src/log';
 import { lanFresh, useLan } from './src/network';
 import { startUpdater } from './src/updater';
@@ -197,6 +229,24 @@ function Main() {
   const [reveal, setReveal] = useState<Reveal | undefined>(); // the play bar's Artist / Album / Year / Song
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [recorderOpen, setRecorderOpen] = useState(false); // the menu's Recorder…
+  const [myName, setMyName] = useState(''); // Settings…: the recordings' artist
+  // Settings…: the phone in Do Not Disturb while recording (Android), and whether the app has that access yet (looked
+  // at again when the user comes back from Android's page for it)
+  const [silenceRecording, setSilenceRecording] = useState(false);
+  const [dndOk, setDndOk] = useState(false);
+  useEffect(() => {
+    if (!settingsOpen) {
+      return;
+    }
+    recorderSettings.artist().then(setMyName);
+    recorderSettings.silence().then(setSilenceRecording);
+    dndAllowed().then(setDndOk);
+    const sub = AppState.addEventListener(
+      'change',
+      s => s === 'active' && dndAllowed().then(setDndOk),
+    );
+    return () => sub.remove();
+  }, [settingsOpen]);
   const digitalMeters = useDigitalMeters();
   const lyricsLine = useLyricsLine(); // Settings… (the menu)
   const [tab, setTab] = useState<Tab>('library');
@@ -451,6 +501,126 @@ function Main() {
     : undefined;
   useLibrariesMenu(() => setPicking(true), libraryLabel);
 
+  // The menu on the player: what plays's own actions above the app's (AppMenu: useSongMenu); the browser's: the
+  // app's alone. A recording of the Recorder's (the phone's My Memos) can be deleted there.
+  const song = active?.source;
+  const songLibrary = libraryOf(active);
+  const [memo, setMemo] = useState<Recording | null>(null);
+  useEffect(() => {
+    let live = true;
+    setMemo(null);
+    if (
+      song &&
+      songLibrary?.kind === 'local' &&
+      song.genres.includes(RECORDER_GENRE)
+    ) {
+      recordingsByPath().then(
+        recordings => live && setMemo(recordings.get(song.rel) || null),
+      );
+    }
+    return () => {
+      live = false;
+    };
+  }, [song, songLibrary]);
+  const reloadLocal = () => {
+    forgetRows();
+    if (library?.kind === 'local') {
+      connect(
+        { id: library.id, name: library.name, address: library.address },
+        true,
+      );
+    }
+  };
+  const deleteMemo = (r: Recording) =>
+    showActions(
+      `Delete “${r.name}”?`,
+      [
+        {
+          text: 'Delete recording',
+          destructive: true,
+          onPress: async () => {
+            try {
+              // off the queue first: not played while its file goes
+              const queue = await TrackPlayer.getQueue();
+              const index = await TrackPlayer.getActiveTrackIndex();
+              if (queue.length > 1 && index !== undefined) {
+                await (index < queue.length - 1
+                  ? TrackPlayer.skipToNext()
+                  : TrackPlayer.skipToPrevious());
+                await TrackPlayer.remove(index);
+              } else {
+                await TrackPlayer.reset();
+              }
+              await deleteRecording(r);
+              reloadLocal();
+            } catch (e: any) {
+              setError(`Cannot delete ${r.name}: ${e?.message || e}`);
+            }
+          },
+        },
+      ],
+      'Its audio, levels and photos are removed from the phone. This cannot be undone.',
+    );
+  const songItems: MenuItem[] = [];
+  if (song && view === 'player') {
+    songItems.push({
+      text: 'Share…',
+      onPress: () => {
+        ui('share', song.rel);
+        shareTrack(songLibrary, song).catch(e =>
+          ui('not shared', e?.message || String(e)),
+        );
+      },
+    });
+    if (library && active?.library === library.address) {
+      songItems.push({
+        text: 'Show in library',
+        onPress: () => {
+          ui('reveal', `song: ${song.rel}`);
+          setReveal({ what: 'song', track: song, seq: Date.now() });
+          setTab('library');
+          setView('browser');
+        },
+      });
+    }
+    if (songLibrary && songLibrary.kind !== 'local') {
+      const saveId =
+        songLibrary.kind === 'saved' ? songLibrary.savedFrom! : songLibrary.id;
+      const saved = savedCount(saveId, [song]) > 0;
+      if (!saved && songLibrary.kind !== 'saved') {
+        songItems.push({
+          text: 'Save to this phone',
+          onPress: () => {
+            ui('save to phone', song.rel);
+            saveTracks(songLibrary, [song]);
+          },
+        });
+      } else if (saved) {
+        songItems.push({
+          text: 'Remove from this phone',
+          onPress: () => {
+            ui('remove from phone', song.rel);
+            removeSaved(saveId, [song]);
+          },
+        });
+      }
+    }
+    if (memo) {
+      songItems.push({
+        text: 'Delete recording…',
+        onPress: () => {
+          ui('recording delete asked', memo.name);
+          deleteMemo(memo);
+        },
+      });
+    }
+  }
+  useSongMenu(
+    songItems.length
+      ? { title: song ? displayTitle(song) : '', items: songItems }
+      : null,
+  );
+
   const libraries = (
     <Libraries
       found={found}
@@ -635,6 +805,17 @@ function Main() {
             onClose={() => {
               ui('recorder', 'closed');
               setRecorderOpen(false);
+              // the phone's music read again: the recordings just saved in it (by year, album, My Memos)
+              if (library?.kind === 'local') {
+                connect(
+                  {
+                    id: library.id,
+                    name: library.name,
+                    address: library.address,
+                  },
+                  true,
+                );
+              }
             }}
           />
         ) : settingsOpen ? (
@@ -659,6 +840,56 @@ function Main() {
                 setLyricsLine(on);
               }}
             />
+            <Section p={palette} title="Recorder" />
+            <SettingRow
+              p={palette}
+              label="Your name"
+              detail="The recordings' artist in the library"
+            >
+              <TextInput
+                value={myName}
+                onChangeText={setMyName}
+                onEndEditing={() => {
+                  ui('recorder artist', myName);
+                  recorderSettings.setArtist(myName);
+                }}
+                placeholder="Name"
+                placeholderTextColor={palette.placeholder}
+                style={[
+                  styles.nameField,
+                  { color: palette.text, borderColor: palette.line },
+                ]}
+              />
+            </SettingRow>
+            {Platform.OS === 'android' && recorderAvailable && (
+              <SwitchRow
+                p={palette}
+                label="Silence the phone while recording"
+                detail={
+                  silenceRecording && !dndOk
+                    ? "Not yet: allow AG CuteMusic in Android's Do Not Disturb access (switch off and on to open it)"
+                    : 'Do Not Disturb, alarms only, back as it was after'
+                }
+                value={silenceRecording}
+                onChange={on => {
+                  ui('recorder silence', on ? 'on' : 'off');
+                  setSilenceRecording(on);
+                  recorderSettings.setSilence(on);
+                  if (on) {
+                    dndAllowed().then(ok => {
+                      setDndOk(ok);
+                      if (!ok) {
+                        ui(
+                          'recorder silence',
+                          'asking for Do Not Disturb access',
+                        );
+                        askDnd();
+                      }
+                    });
+                  }
+                }}
+              />
+            )}
             <Section p={palette} title="Meters" />
             <SwitchRow
               p={palette}
@@ -749,4 +980,12 @@ const styles = StyleSheet.create({
   },
   libraryName: { flex: 1, fontSize: 13 },
   flex: { flex: 1 },
+  nameField: {
+    minWidth: 140,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: 6,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    fontSize: 15,
+  },
 });

@@ -42,27 +42,29 @@ export type MeterState = {
   barPeaks: number[];
 };
 
-const rest = (bars: number): MeterState => ({
-  rms: [FLOOR, FLOOR],
-  peaks: [FLOOR, FLOOR],
+const rest = (bars: number, floor: number): MeterState => ({
+  rms: [floor, floor],
+  peaks: [floor, floor],
   needles: [needleRatio(VU_MIN - 2), needleRatio(VU_MIN - 2)],
   peakLit: [false, false],
   bars: Array(bars).fill(DB_LOW),
   barPeaks: Array(bars).fill(DB_LOW),
 });
 
-// bars: how many spectrum bars are drawn (0: none)
+// bars: how many spectrum bars are drawn (0: none); floor: the lowest level shown (dB: the music's FLOOR, the
+// Recorder's METER_FLOOR)
 export function useMeter(
   read: () => Frame | null,
   bars: number,
   active = true,
+  floor = FLOOR,
 ): MeterState {
-  const [state, setState] = useState<MeterState>(() => rest(bars));
+  const [state, setState] = useState<MeterState>(() => rest(bars, floor));
   const s = useRef({
-    rms: [FLOOR, FLOOR],
+    rms: [floor, floor],
     peaks: [
-      [FLOOR, 0],
-      [FLOOR, 0],
+      [floor, 0],
+      [floor, 0],
     ] as [number, number][],
     needles: [needleRatio(VU_MIN - 2), needleRatio(VU_MIN - 2)],
     speeds: [0, 0],
@@ -97,7 +99,7 @@ export function useMeter(
       const elapsed = Math.min(0.1, now - m.last);
       m.last = now;
       const level = read();
-      const target = level ? level.rms : [FLOOR, FLOOR];
+      const target = level ? level.rms : [floor, floor];
       const fall = Math.exp(-elapsed / RELEASE);
       let moved = false;
       for (let c = 0; c < 2; c++) {
@@ -108,13 +110,13 @@ export function useMeter(
             : target[c] + (value - target[c]) * fall;
         moved ||= Math.abs(next - value) > 0.01;
         m.rms[c] = next;
-        const peak = level ? level.peak[c] : FLOOR;
+        const peak = level ? level.peak[c] : floor;
         if (peak >= m.peaks[c][0] || now - m.peaks[c][1] > HOLD) {
           if (peak >= m.peaks[c][0]) {
             m.peaks[c] = [peak, now];
-          } else if (m.peaks[c][0] > FLOOR) {
+          } else if (m.peaks[c][0] > floor) {
             m.peaks[c] = [
-              Math.max(FLOOR, m.peaks[c][0] - 30 * elapsed),
+              Math.max(floor, m.peaks[c][0] - 30 * elapsed),
               m.peaks[c][1],
             ];
             moved = true;
@@ -133,7 +135,7 @@ export function useMeter(
       const dt = elapsed / steps;
       for (let c = 0; c < 2; c++) {
         const goal =
-          target[c] > FLOOR
+          target[c] > floor
             ? needleRatio(target[c] - m.reference)
             : needleRatio(VU_MIN - 2);
         let position = m.needles[c];
@@ -224,6 +226,6 @@ export function useMeter(
       cancelAnimationFrame(frame);
       clearTimeout(timer);
     };
-  }, [read, bars, active, foreground]);
+  }, [read, bars, active, foreground, floor]);
   return state;
 }

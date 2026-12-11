@@ -7,6 +7,7 @@ package com.agprojects.cutemusic
 // without a library on the LAN. Covers and levels are kept in the app's cache.
 
 import android.content.ContentUris
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.AudioFormat
@@ -279,6 +280,38 @@ class MediaLibraryModule(private val context: ReactApplicationContext) : ReactCo
     // A file's technical data, as GET /fileinfo (cutemusic/library.py file_details): {codec, rate, bits, channels,
     // bitrate, size}, 0 for what is not known; null when it cannot be read. uri: content://... (the phone's own songs)
     // or file://... (saved ones)
+    // A song of the phone's (content://) handed to another app: Android's share sheet
+    @ReactMethod
+    fun share(uri: String, mime: String, title: String, promise: Promise) {
+        try {
+            val send = Intent(Intent.ACTION_SEND).apply {
+                type = mime.ifBlank { "audio/*" }
+                putExtra(Intent.EXTRA_STREAM, Uri.parse(uri))
+                putExtra(Intent.EXTRA_SUBJECT, title)
+                putExtra(Intent.EXTRA_TITLE, title)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            val chooser = Intent.createChooser(send, title).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            val activity = context.currentActivity
+            if (activity != null) activity.startActivity(chooser)
+            else context.startActivity(chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            promise.resolve(true)
+        } catch (e: Exception) {
+            promise.reject("share", "cannot share $uri: ${e.message}")
+        }
+    }
+
+    // A song of the phone's that this app made (a recording) deleted from it: the number of rows gone
+    @ReactMethod
+    fun delete(id: Double, promise: Promise) {
+        try {
+            val uri = ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, id.toLong())
+            promise.resolve(context.contentResolver.delete(uri, null, null))
+        } catch (e: Exception) {
+            promise.reject("delete", "cannot delete $id: ${e.message}")
+        }
+    }
+
     @ReactMethod
     fun info(uri: String, promise: Promise) {
         worker.execute {
