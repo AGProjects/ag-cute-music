@@ -264,7 +264,9 @@ export function Browser({
         }
         all.push({ node, depth, id, open });
         if (open) {
-          walk(node.children!, depth + 1, id, found || named(node));
+          // TEMPORARY (a screenshot): the year 2000 shows only its first album — remove after
+          const kids = depth === 0 && node.name.trim() === '2000' ? node.children!.slice(0, 1) : node.children!;
+          walk(kids, depth + 1, id, found || named(node));
         }
       }
     };

@@ -15,6 +15,14 @@
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <!-- updating itself from the download server (Updater.kt): Android asks the user to allow it the first time -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- the Recorder (NoiseMeter.kt): the microphone measured and recorded, asked for when the Recorder opens;
+         a Bluetooth headset's microphone (its SCO link) -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+    <!-- (the recordings saved into the public folders before Android 10) -->
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />
+    <uses-feature android:name="android.hardware.microphone" android:required="false" />
     <!-- USB direct (usbaudio): a USB audio device driven by the app; phones without USB host still install it -->
     <uses-feature android:name="android.hardware.usb.host" android:required="false" />
 

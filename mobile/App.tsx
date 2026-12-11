@@ -38,6 +38,7 @@ import {
   AboutHost,
   MenuButton,
   useLibrariesMenu,
+  useRecorderMenu,
   useSettingsMenu,
 } from './src/AppMenu';
 import {
@@ -74,6 +75,7 @@ import { Section, SettingsView, SwitchRow } from './src/CuteView';
 import { ui } from './src/log';
 import { lanFresh, useLan } from './src/network';
 import { startUpdater } from './src/updater';
+import { RecorderView } from './src/RecorderView';
 
 type Tab = 'library' | 'queue' | 'history';
 const TABS: [Tab, string][] = [
@@ -194,6 +196,7 @@ function Main() {
   const [view, setView] = useState<'player' | 'browser'>('player');
   const [reveal, setReveal] = useState<Reveal | undefined>(); // the play bar's Artist / Album / Year / Song
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [recorderOpen, setRecorderOpen] = useState(false); // the menu's Recorder…
   const digitalMeters = useDigitalMeters();
   const lyricsLine = useLyricsLine(); // Settings… (the menu)
   const [tab, setTab] = useState<Tab>('library');
@@ -361,6 +364,20 @@ function Main() {
   }, [found, library, connecting, connect]);
 
   useEffect(() => {
+    if (!recorderOpen) {
+      return;
+    }
+    const subscription = BackHandler.addEventListener(
+      'hardwareBackPress',
+      () => {
+        setRecorderOpen(false);
+        return true;
+      },
+    );
+    return () => subscription.remove();
+  }, [recorderOpen]);
+
+  useEffect(() => {
     if (!settingsOpen) {
       return;
     }
@@ -408,6 +425,7 @@ function Main() {
     settings.set('view/theme', value);
   };
   useSettingsMenu(() => setSettingsOpen(true));
+  useRecorderMenu(() => setRecorderOpen(true));
   // where the user is, with the library shown and its songs (the release logs: release-logs.sh)
   const libraryNow = library
     ? `${library.name}: ${library.tracks.length} songs${
@@ -416,7 +434,9 @@ function Main() {
     : connecting
     ? `connecting to ${connecting}`
     : 'no library';
-  const screen = picking
+  const screen = recorderOpen
+    ? 'recorder'
+    : picking
     ? 'libraries'
     : settingsOpen
     ? 'settings'
@@ -604,12 +624,20 @@ function Main() {
         style={{
           flex: 1,
           backgroundColor:
-            player && !picking && !settingsOpen
+            player && !picking && !settingsOpen && !recorderOpen
               ? palette.visual
               : palette.window,
         }}
       >
-        {settingsOpen ? (
+        {recorderOpen ? (
+          // Recorder…: a view of its own, as Settings (its recordings go to the library's Recordings)
+          <RecorderView
+            onClose={() => {
+              ui('recorder', 'closed');
+              setRecorderOpen(false);
+            }}
+          />
+        ) : settingsOpen ? (
           // Settings…: a view of its own, as Libraries
           <SettingsView
             p={palette}

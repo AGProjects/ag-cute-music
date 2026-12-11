@@ -18,6 +18,7 @@ class MainApplication : Application(), ReactApplication {
           add(SystemBarsPackage())        // full screen in landscape (SystemBars.kt)
           add(AudioOutputPackage())       // where the music plays (AudioOutput.kt)
           add(UpdaterPackage())           // updating itself from the download server (Updater.kt)
+          add(NoiseMeterPackage())        // the Recorder's microphone (NoiseMeter.kt)
         },
     )
   }

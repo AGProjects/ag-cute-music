@@ -47,7 +47,11 @@
 		<string>_agcutemusic._tcp</string>
 	</array>
 	<key>NSPhotoLibraryUsageDescription</key>
-	<string>AG CuteMusic does not use your photo library. (A file library it includes can copy files from Photos, a feature this app never uses.)</string>
+	<string>AG CuteMusic adds the photos you choose to your recordings, to remember where they were made.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>AG CuteMusic takes a photo for a recording, to remember where it was made.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>AG CuteMusic's Recorder records and measures the sound level with the microphone.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>AG CuteMusic finds and plays the music libraries shared on your local network.</string>
 	<key>RCTNewArchEnabled</key>

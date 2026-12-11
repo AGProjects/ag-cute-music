@@ -8,6 +8,13 @@
 import { NativeModules, PermissionsAndroid, Platform } from 'react-native';
 
 import type { Library, Track } from './protocol';
+import {
+  RECORDER_ARTIST,
+  RECORDER_GENRE,
+  photoPath,
+  recordingAt,
+  recordingsByPath,
+} from './recorder';
 import { settings } from './settings';
 
 const native = NativeModules.MediaLibrary as
@@ -145,6 +152,10 @@ export const isMusicPath = (path: string) =>
   sourceOfRow(path, ['music']) === 'music';
 
 let rowsCache: { at: number; rows: any[] } | null = null;
+// read again at the next load (a recording just saved)
+export const forgetRows = () => {
+  rowsCache = null;
+};
 async function allRows(): Promise<any[]> {
   if (rowsCache && Date.now() - rowsCache.at < 5000) {
     return rowsCache.rows;
@@ -208,27 +219,50 @@ export async function loadLocal(address: string = LOCAL): Promise<Library> {
   const rows = (await allRows()).filter(
     row => sourceOfRow(row.path, row.kinds || [], row.source) === source,
   );
-  const tracks: Track[] = rows.map(row => ({
-    rel: row.path,
-    title: row.title || '',
-    artist: row.artist || '',
-    albumartist: row.albumartist || '',
-    album: row.album || '',
-    genres: row.genre
-      ? String(row.genre)
-          .split(/\s*[;/]\s*/)
-          .filter(Boolean)
-      : [],
-    year: row.year || 0,
-    track: row.track || 0,
-    disc: row.disc || 0,
-    duration: row.duration || 0,
-    colors: [],
-    mediaId: row.id,
-    albumId: row.albumId,
-    modified: row.modified,
-    url: row.url,
-  }));
+  // the Recorder's recordings (recorder.ts): their name, album and year as given there, whatever the file says
+  const recordings = await recordingsByPath();
+  const tracks: Track[] = rows.map(row => {
+    const recording = recordings.get(row.path);
+    return recording
+      ? {
+          rel: row.path,
+          title: recording.name,
+          artist: RECORDER_ARTIST,
+          albumartist: RECORDER_ARTIST,
+          album: recording.album,
+          genres: [RECORDER_GENRE],
+          year: new Date(recording.started).getFullYear(),
+          track: 0,
+          disc: 0,
+          duration: row.duration || recording.duration,
+          colors: [],
+          mediaId: row.id,
+          albumId: row.albumId,
+          modified: row.modified,
+          url: row.url,
+        }
+      : {
+          rel: row.path,
+          title: row.title || '',
+          artist: row.artist || '',
+          albumartist: row.albumartist || '',
+          album: row.album || '',
+          genres: row.genre
+            ? String(row.genre)
+                .split(/\s*[;/]\s*/)
+                .filter(Boolean)
+            : [],
+          year: row.year || 0,
+          track: row.track || 0,
+          disc: row.disc || 0,
+          duration: row.duration || 0,
+          colors: [],
+          mediaId: row.id,
+          albumId: row.albumId,
+          modified: row.modified,
+          url: row.url,
+        };
+  });
   const [, label] = SOURCES.find(([key]) => key === source)!;
   return {
     name: await sourceName(source, label),
@@ -289,6 +323,11 @@ export async function localCover(
   track: Track,
   size: number,
 ): Promise<string | null> {
+  // a recording's: its first photo (where it was made)
+  const recording = recordingAt(track.rel);
+  if (recording?.photos.length) {
+    return `file://${photoPath(recording, recording.photos[0])}`;
+  }
   return native && track.mediaId
     ? native
         .cover(track.mediaId, track.albumId || (IOS ? '' : 0), Math.round(size))
