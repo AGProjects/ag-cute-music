@@ -2701,15 +2701,26 @@ class MainWindow(QMainWindow):
             self.queue.move(1)
             self._play_current()
 
-    def _following(self):
-        """Following another player (Play -> Follow): its controls are its own for now (said in the status line)."""
-        if self.mirror.active:
-            self.browser.status.setText(f'Following {self.mirror.entry["name"]}: Play -> Follow -> This computer to play here')
-            return True
-        return False
+    def _following(self, op, **args):
+        """Following another player: the command sent to it (its control from the LAN allowed), not done here."""
+        if not self.mirror.active:
+            return False
+        entry = self.mirror.entry
+        import threading
+        from cutemusic.sync import send_command
+        log.info(f'[sync] {op} sent to {entry["name"]}')
+
+        def send():
+            answer = send_command(entry['address'], dict(args, op=op))
+            if not answer.get('ok'):
+                text = f'{entry["name"]}: {answer.get("error")}'
+                util.call_in_gui_thread(self.browser.status.setText, text)
+                log.info(f'[sync] {text}')
+        threading.Thread(target=send, name='remote command', daemon=True).start()
+        return True
 
     def toggle(self):
-        if self._following():
+        if self._following('toggle'):
             return
         log.info(f'[ui] play/pause ({self.player.state}, at {self._position_seconds:.1f} s)')
         if self.player.state == 'stopped':
@@ -2721,14 +2732,14 @@ class MainWindow(QMainWindow):
             self.player.toggle()
 
     def stop(self):
-        if self._following():
+        if self._following('pause'):
             return
         log.info('[ui] stop')
         self.player.stop()
         self._update_track(None)
 
     def next(self):
-        if self._following():
+        if self._following('next'):
             return
         log.info('[ui] next')
         if self.queue.move(1) is not None:
@@ -2744,7 +2755,7 @@ class MainWindow(QMainWindow):
                 self._follow_in_library()
 
     def previous(self):
-        if self._following():
+        if self._following('previous'):
             return
         log.info(f'[ui] previous (at {self._position_seconds:.1f} s)')
         if self._position_seconds > 3 or self.queue.peek(-1) is None:
@@ -2776,7 +2787,7 @@ class MainWindow(QMainWindow):
         self._seek(self._position_seconds + seconds)
 
     def _seek(self, seconds):
-        if self._following():
+        if self._following('seek', pos=max(0.0, float(seconds))):
             return
         self.player.seek(seconds)
         self._position_seconds = max(0.0, seconds)

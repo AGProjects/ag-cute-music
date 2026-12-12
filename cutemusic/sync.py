@@ -258,6 +258,31 @@ class PlayerSync(QObject):
             self.window._set_output(name)
             self._changed()
             return dict(ok=True)
+        window, player = self.window, self.window.player
+        if op in ('toggle', 'play', 'pause', 'next', 'previous', 'seek'):
+            if window.mirror.active:        # following another one itself: not the owner
+                return dict(ok=False, error=f'{device_name()} follows {window.mirror.entry["name"]}')
+            log.info(f'[sync] {who}: {op}' + (f' {command.get("pos")}' if op == 'seek' else ''))
+            if op == 'toggle':
+                window.toggle()
+            elif op == 'play':
+                if player.state != 'playing':
+                    window.toggle()
+            elif op == 'pause':
+                player.pause()
+            elif op == 'next':
+                window.next()
+            elif op == 'previous':
+                window.previous()
+            else:
+                try:
+                    pos = max(0.0, float(command.get('pos') or 0))
+                except (TypeError, ValueError):
+                    return dict(ok=False, error='seek: no pos')
+                window._seek(pos)
+                self._anchor = (pos, time.time())
+                self._changed()         # (the position jumps: told now, not at the next tick)
+            return dict(ok=True)
         return dict(ok=False, error=f'unknown command {op!r}')
 
     def _send(self, events):
