@@ -85,8 +85,8 @@ def discover():
                 return
             properties = {key.decode(): (value or b'').decode() for key, value in (info.properties or {}).items()}
             identifier = properties.get('dev') or properties.get('id')
-            if not identifier or identifier == own:
-                return
+            if not identifier or identifier == own or properties.get('version') == 'mobile':
+                return          # (a phone: no ssh there, its logs from release-logs.sh)
             start(identifier, properties.get('name') or name.split('.')[0], info.parsed_addresses()[0])
 
         def update_service(self, zc, kind, name):

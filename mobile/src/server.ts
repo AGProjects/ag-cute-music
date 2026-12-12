@@ -163,7 +163,7 @@ async function snapshot(outputs = false) {
     device: dev,
     name: deviceName(),
     control,
-    owner: dev,
+    owner: followed()?.player.dev || dev, // (following: whose music it is, its followers follow that one)
     output: { device_id: dev, output_id: '' },
     state: playing ? 'playing' : queue.length ? 'paused' : 'stopped',
     anchor: { pos: position, at: now },

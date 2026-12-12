@@ -10,7 +10,14 @@ import { useEffect, useState } from 'react';
 import Zeroconf, { Service } from 'react-native-zeroconf';
 import TrackPlayer, { State } from 'react-native-track-player';
 
-import { Library, Track, coverUrl, displayTitle, phoneId } from './protocol';
+import {
+  Library,
+  Track,
+  clientReady,
+  coverUrl,
+  displayTitle,
+  phoneId,
+} from './protocol';
 import { onSwitch, readSwitch } from './settings';
 import { showActions } from './ActionSheet';
 import { ui } from './log';
@@ -128,11 +135,13 @@ export function followedPosition(): number {
   if (!f) {
     return 0;
   }
+  // (the player sends where it is as it sends it: counted from when it arrived here, a LAN's few ms late; no
+  // clock offset to get wrong)
   const anchor = f.state.anchor || {};
   let position = Number(anchor.pos) || 0;
   if (f.playing) {
-    const offset = seen[f.player.dev]?.offset || 0;
-    position += Date.now() / 1000 - ((Number(anchor.at) || 0) - offset);
+    position +=
+      Date.now() / 1000 - (Number(f.state._received) || Date.now() / 1000);
   }
   const duration = Number(f.state.duration) || 0;
   return Math.max(0, duration ? Math.min(position, duration) : position);
@@ -509,9 +518,14 @@ function watch(player: Player) {
     try {
       s.offset = await clockOffset(player.address);
     } catch {
-      lost();
-      again();
+      if (!stopped) {
+        lost();
+        again();
+      }
       return;
+    }
+    if (stopped) {
+      return; // (stopped meanwhile: not opened)
     }
     const request = new XMLHttpRequest();
     xhr = request;
@@ -606,12 +620,35 @@ function got(player: Player, kind: string, message: any) {
   if (kind !== 'state') {
     return;
   }
+  // it follows another player itself: that one followed instead (this phone: none, the music is here)
+  const owner = message.owner;
+  if (player.dev === followedDev && owner && owner !== player.dev) {
+    if (owner === phoneId()) {
+      console.log(
+        `[follow] ${player.name} follows this phone: no longer following it`,
+      );
+      unfollow();
+      return;
+    }
+    const real = Object.values(players).find(p => p.dev === owner);
+    if (real) {
+      console.log(
+        `[follow] ${player.name} follows ${real.name}: following ${real.name}`,
+      );
+      follow(real);
+      return;
+    }
+  }
   const before = s.state;
-  s.state = message;
+  s.state = { ...message, _received: Date.now() / 1000 };
   if (player.dev === followedDev) {
     notify();
   }
-  if (message.state === 'playing' && (!before || before.state !== 'playing')) {
+  if (
+    message.state === 'playing' &&
+    (!message.owner || message.owner === player.dev) && // (a follower: not the music)
+    (!before || before.state !== 'playing')
+  ) {
     started[player.dev] = Date.now();
     startedPlaying(player, !before);
   }
@@ -663,6 +700,13 @@ export function startFollowing(lan: boolean) {
   if (zeroconf) {
     return;
   }
+  clientReady().then(() => startScan());
+}
+
+function startScan() {
+  if (zeroconf) {
+    return;
+  }
   readSwitch(FOLLOW, false).then(on => {
     followOn = on;
     update();
@@ -693,6 +737,14 @@ export function startFollowing(lan: boolean) {
       control: txt.control === '1',
     };
     const before = players[service.name];
+    if (
+      before &&
+      (service.ipv4 || []).some(
+        ip => before.address === `http://${ip}:${service.port}`,
+      )
+    ) {
+      player.address = before.address;
+    }
     players = { ...players, [service.name]: player };
     if (!before) {
       console.log(`[follow] found the player of ${player.name} at ${where}`);

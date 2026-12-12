@@ -250,4 +250,10 @@ playback:
   playTracks). Following a player, it goes to that player's queue: songs only on the phone sent with `source` (the
   phone's player address) and offered there (`/queue/<phone id>/file`, follow.ts `offer`); the desktop's
   play_tracks / enqueue / play_now fetch them from it as in a handoff.
+- Chains (done): a player that follows another one publishes `owner` = the one it follows (desktop and phone).
+  A follower that sees its player's owner is another one follows that one instead (the music's own player); one
+  that sees itself as the owner stops following (a loop broken); a follower's "playing" never starts the
+  auto-follow. The phone counts the followed position from when each state arrived (the player sends where it is
+  as it sends it), no clock offset; a stream stopped while measuring is not opened; a player's address is kept
+  while it still announces it.
 - Then part 2: outputs with stable ids, device ▸ output menu in the amplifier, handoff.

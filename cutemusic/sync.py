@@ -193,6 +193,7 @@ class PlayerSync(QObject):
         expected = pos + (now - at) if self.window.player.state == 'playing' else pos
         self._anchor = (seconds, now)
         if self._subscribers and abs(seconds - expected) > SEEK_JUMP:
+            log.info(f'[sync] published: a jump to {seconds:.1f} s (expected {expected:.1f} s)')
             self._changed()
 
     def _current_anchor(self):
@@ -221,7 +222,10 @@ class PlayerSync(QObject):
         self._queue()
         own = device_id()
         current = queue.current
-        return dict(seq=self.seq, device=own, name=device_name(), control=control_allowed(), owner=own,
+        # owner: the player whose music this is: this one, or the one it follows (its followers follow that one)
+        mirror = getattr(self.window, 'mirror', None)
+        owner = mirror.entry['dev'] if mirror is not None and mirror.active else own
+        return dict(seq=self.seq, device=own, name=device_name(), control=control_allowed(), owner=owner,
                     output=dict(device_id=own, output_id=player.output or ''), state=player.state,
                     anchor=self._current_anchor(),
                     duration=float(getattr(self.window, '_duration', 0) or (current or {}).get('duration') or 0),
@@ -251,6 +255,14 @@ class PlayerSync(QObject):
         if not self._subscribers:
             return
         state = self.state()
+        # (what followers are told, when it is not just the time going on: the transitions, for the log)
+        told = (state['state'], state['index'], state['owner'], state['queue_seq'])
+        if told != getattr(self, '_told', None):
+            self._told = told
+            log.info(f'[sync] published #{state["seq"]}: {state["state"]} at {state["anchor"]["pos"]:.1f} s, '
+                     f'track {state["index"] + 1} of {len(state["queue"])}, queue #{state["queue_seq"]}, owner '
+                     f'{"this one" if state["owner"] == state["device"] else state["owner"]}, '
+                     f'{len(self._subscribers)} following')
         events = [('state', {key: value for key, value in state.items() if key != 'queue'})]
         if self.queue_seq != self._sent_queue_seq:      # (also when /player/state saw the change first)
             self._sent_queue_seq = self.queue_seq
@@ -1042,6 +1054,7 @@ class Mirror(QObject):
         self._stream, self.entry = None, None
         self._timer.stop()
         self._state, self._queue, self._queue_seq, self._shown, self._levels, self._levels_for = {}, [], None, None, None, None
+        self._told = None
         self.outputs, self.kinds, self.output = None, None, None
         self._followed = None
         if quiet:
@@ -1103,8 +1116,38 @@ class Mirror(QObject):
             self._apply()
 
     def _got_state(self, state):
+        self._log_state(state)
+        owner = state.get('owner')
+        if owner and owner != self.entry['dev']:        # it follows another one itself: that one followed instead
+            if owner == device_id():                    # (this one: the music is here, nothing to follow)
+                log.info(f'[sync] {self.entry["name"]} follows this one: no longer following it')
+                self.stop()
+                return
+            entry = next((e for e in self.window.player_discovery.players.values() if e['dev'] == owner), None)
+            if entry is not None:
+                log.info(f'[sync] {self.entry["name"]} follows {entry["name"]}: following {entry["name"]}')
+                self.follow(entry)
+                return
         self._state = state
         self._apply()
+
+    def _log_state(self, state):
+        """A state received from the player followed: logged when it changed (play state, track, owner, queue) or
+        when its position is not where it was counted to be here (more than 2 s off: a seek, or a bad anchor)."""
+        anchor = state.get('anchor') or {}
+        told = (state.get('state'), state.get('index'), state.get('owner'), state.get('queue_seq'))
+        counted = self._position() if self._state else None
+        position = float(anchor.get('pos') or 0)
+        if state.get('state') == 'playing':
+            position += time.time() - (float(anchor.get('at') or 0) - self._offset)
+        off = counted is not None and self._state.get('state') == 'playing' and abs(position - counted) > 2
+        if told != getattr(self, '_told', None) or off:
+            self._told = told
+            log.info(f'[sync] from {self.entry["name"]} #{state.get("seq")}: {state.get("state")} at {position:.1f} s'
+                     + (f' (counted here {counted:.1f} s)' if off else '')
+                     + f', track {int(state.get("index", -1)) + 1}, queue #{state.get("queue_seq")}, owner '
+                     f'{"itself" if state.get("owner") == self.entry["dev"] else state.get("owner")}, '
+                     f'clock offset {self._offset:+.3f} s')
 
     def _position(self):
         state = self._state
@@ -1269,7 +1312,7 @@ class AutoFollow(QObject):
     def _state(self, dev, state):
         before = self._states.get(dev)
         self._states[dev] = state
-        if state.get('state') != 'playing':
+        if state.get('state') != 'playing' or state.get('owner', dev) != dev:     # (a follower: not the music)
             return
         mirror, player = self.window.mirror, self.window.player
         if before is None:          # playing when first seen: followed only when idle here
