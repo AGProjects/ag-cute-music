@@ -56,6 +56,7 @@ import {
   Recording,
   Weighting,
   addPhoto,
+  deleteRecording,
   discardRecording,
   encodeFrames,
   formatOf,
@@ -93,6 +94,16 @@ const FLOOR_MARGIN = 2; // dB over the lowest this mic has read: its own noise, 
 const CLIP = -1; // dBFS: a peak over it, clipping
 const PREROLL = 30; // s: what was heard before Record, in the recording (NoiseMeter.kt keeps the audio)
 const RED = '#ff6b5e';
+
+// what each profile is for, under the switch: in plain words
+const ABOUT: Record<Profile, string> = {
+  voice: 'A normal recorder for speech: the phone cleans up the sound.',
+  loudest: 'Find the loudest moment: MAX shows the peak and when it happened.',
+  quietest:
+    'Find the quietest spot: 30-second takes, ranked by their steady background noise.',
+  nature:
+    'Raw sound for birds, rain, wind: stereo if possible, mark the moments you hear.',
+};
 
 // dB shown whole (a tenth is noise to the eye, and to a phone's microphone); −0 as 0
 export const fmt = (v: number | null | undefined) =>
@@ -947,6 +958,35 @@ export function RecorderView({ onClose }: { onClose: () => void }) {
       });
     }
     list.push({ text: 'Add a photo', onPress: () => offerPhoto(r) });
+    list.push({
+      text: 'Delete recording…',
+      destructive: true,
+      onPress: () =>
+        showActions(
+          `Delete “${r.name}”?`,
+          [
+            {
+              text: 'Delete recording',
+              destructive: true,
+              onPress: async () => {
+                if (playing === r.id) {
+                  stopPlaying();
+                }
+                if (referenceId === r.id) {
+                  setReference(null);
+                }
+                try {
+                  await deleteRecording(r);
+                  forgetRows();
+                } catch (e: any) {
+                  ui('recording not deleted', e?.message || String(e));
+                }
+              },
+            },
+          ],
+          'Its audio, levels and photos are removed from the phone. This cannot be undone.',
+        ),
+    });
     showActions(r.name, list);
   };
 
@@ -963,7 +1003,7 @@ export function RecorderView({ onClose }: { onClose: () => void }) {
 
   const r = reading.current;
   const cal = (v: number | null) => (v === null ? null : v + calibration);
-  const unit = unitOf(weighting, calibration);
+  const unit = 'dB'; // (the weighting is chosen above: dB(A) / dB(Z))
   const measuring = !!live.level.current;
   const now = measuring ? cal(recentLeq(r.seconds, RECENT)) : null;
   const background = measuring ? percentile(r.seconds, 90) : null; // dBFS
@@ -1101,6 +1141,9 @@ export function RecorderView({ onClose }: { onClose: () => void }) {
           onChange={value => !recording && chooseProfile(value)}
         />
       </View>
+      <Text style={[styles.about, { color: p.visualDim }]}>
+        {ABOUT[profile]}
+      </Text>
       {inputId === BOTH ? (
         <Strips
           labels={['MIC 1', 'MIC 2']}
@@ -1129,11 +1172,24 @@ export function RecorderView({ onClose }: { onClose: () => void }) {
         />
       )}
       {profile === 'nature' && (
-        <Text style={[styles.peak, { color: clipping ? RED : p.visualDim }]}>
-          {clipping
-            ? 'CLIPPING: too loud for the microphone'
-            : `peak ${fmt(peak)} dBFS`}
-        </Text>
+        // a line of a fixed height, its number a fixed width: nothing moves as it changes
+        <View style={styles.peakRow}>
+          {clipping ? (
+            <Text numberOfLines={1} style={[styles.peak, { color: RED }]}>
+              CLIPPING: too loud for the microphone
+            </Text>
+          ) : (
+            <>
+              <Text style={[styles.peak, { color: p.visualDim }]}>peak </Text>
+              <Text
+                style={[styles.peak, styles.peakValue, { color: p.visualDim }]}
+              >
+                {fmt(peak)}
+              </Text>
+              <Text style={[styles.peak, { color: p.visualDim }]}> dBFS</Text>
+            </>
+          )}
+        </View>
       )}
       {(numbers || profile === 'nature') && (
         <View style={styles.train}>
@@ -1153,9 +1209,15 @@ export function RecorderView({ onClose }: { onClose: () => void }) {
           <Text
             style={[
               styles.big,
+              // (Voice, Nature not recording: "Ready", a word, not a number to read from afar)
+              big === 'Ready' && styles.ready,
               {
                 color:
-                  profile === 'loudest' && r.high !== null ? RED : p.visualText,
+                  big === 'Ready'
+                    ? p.visualDim
+                    : profile === 'loudest' && r.high !== null
+                    ? RED
+                    : p.visualText,
               },
             ]}
           >
@@ -1170,7 +1232,7 @@ export function RecorderView({ onClose }: { onClose: () => void }) {
           <View style={styles.stats}>
             {line.map(([label, v]) => (
               <View key={label} style={styles.statCell}>
-                <Text style={[styles.stat, { color: p.visualDim }]}>
+                <Text style={[styles.statLabel, { color: p.visualDim }]}>
                   {label}{' '}
                 </Text>
                 <Text
@@ -1534,6 +1596,13 @@ const styles = StyleSheet.create({
   flex: { flex: 1 },
   row: { flexDirection: 'row', alignItems: 'center', padding: 10, gap: 10 },
   profiles: { paddingHorizontal: 10, paddingBottom: 6 },
+  about: {
+    textAlign: 'center',
+    fontSize: 13,
+    paddingHorizontal: 16,
+    paddingTop: 8,
+    paddingBottom: 8,
+  },
   disabled: { opacity: 0.5 },
   inputButton: {
     flex: 1,
@@ -1546,6 +1615,13 @@ const styles = StyleSheet.create({
   headerWeighting: { marginRight: 10 },
   train: { marginTop: 18, marginBottom: 6 }, // apart from the meter above and the reading below
   peak: { textAlign: 'center', fontSize: 12, fontVariant: ['tabular-nums'] },
+  peakRow: {
+    height: 18,
+    flexDirection: 'row',
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  peakValue: { width: 44, textAlign: 'right' }, // (−120.0 fits)
   reading: {
     flexDirection: 'row',
     alignItems: 'baseline',
@@ -1553,6 +1629,7 @@ const styles = StyleSheet.create({
   },
   // the numbers that change as they are measured: their digits as wide as each other, in a box as wide as the
   // longest ("−100"), right aligned against their unit: nothing around them moves as they change
+  ready: { fontSize: 20, fontWeight: '400', paddingVertical: 8 },
   big: {
     fontSize: 64,
     fontWeight: '200',
@@ -1573,8 +1650,14 @@ const styles = StyleSheet.create({
     justifyContent: 'space-around',
     paddingBottom: 6,
   },
-  stat: { fontSize: 14, fontVariant: ['tabular-nums'] },
-  statCell: { flex: 1, flexDirection: 'row', justifyContent: 'center' },
+  stat: { fontSize: 16, fontVariant: ['tabular-nums'] },
+  statCell: {
+    flex: 1,
+    flexDirection: 'row',
+    justifyContent: 'center',
+    alignItems: 'baseline',
+  },
+  statLabel: { fontSize: 9, letterSpacing: 0.5 }, // much smaller than its value
   statValue: { minWidth: 36, textAlign: 'right' },
   baselineDiff: {
     minWidth: 86,

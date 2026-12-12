@@ -7,7 +7,7 @@ package com.agprojects.cutemusic
 //             unprocessed where the phone can (no gain control, no noise suppression: what a level meter and a
 //             field recording need), else as for speech recognition (the least processed source otherwise)
 //   stereo    two channels where the input has them (nature), else one
-// BOTH (an input id of its own, "Phone: both microphones"): the phone's built-in microphones together, as one
+// BOTH (an input id of its own, "Both phone microphones"): the phone's built-in microphones together, as one
 // stereo stream (unprocessed where it can, else the camcorder's source: the ones that give the two mics apart), each
 // channel's level sent; "same" in the levels when the two sides are one microphone twice (the phone gives no stereo)
 //   lowCut    a 2nd order high-pass at LOW_CUT Hz (wind, handling), before everything else
@@ -121,8 +121,9 @@ class NoiseMeterModule(context: ReactApplicationContext) : ReactContextBaseJavaM
         val product = device.productName?.toString()?.takeIf { it.isNotBlank() && it != Build.MODEL }
         val address = device.address?.takeIf { it.isNotBlank() && it.length < 16 }
         return when (device.type) {
+            // where it is on the phone, as Android tells it ("bottom", "back"): "Bottom microphone"
             AudioDeviceInfo.TYPE_BUILTIN_MIC ->
-                "Phone microphone" + (address?.let { " (${it.replaceFirstChar(Char::uppercase)})" } ?: "")
+                address?.let { "${it.replaceFirstChar(Char::uppercase)} microphone" } ?: "Phone microphone"
             AudioDeviceInfo.TYPE_WIRED_HEADSET -> "Headset microphone"
             AudioDeviceInfo.TYPE_BLUETOOTH_SCO, 26 -> "Bluetooth: ${product ?: "headset"}"
             AudioDeviceInfo.TYPE_USB_DEVICE, AudioDeviceInfo.TYPE_USB_HEADSET, 22 -> "USB: ${product ?: "microphone"}"
@@ -143,7 +144,7 @@ class NoiseMeterModule(context: ReactApplicationContext) : ReactContextBaseJavaM
                 devices.any { it.type == AudioDeviceInfo.TYPE_BUILTIN_MIC && (it.channelCounts.maxOrNull() ?: 1) >= 2 }) {
             pushMap(Arguments.createMap().apply {
                 putInt("id", BOTH)
-                putString("name", "Phone: both microphones")
+                putString("name", "Both phone microphones")
                 putString("kind", "phone")
                 putInt("channels", 2)
             })
@@ -349,7 +350,7 @@ class NoiseMeterModule(context: ReactApplicationContext) : ReactContextBaseJavaM
             putBoolean("unprocessed", unprocessed)
             putBoolean("both", both)
             if (both) {
-                putString("name", if (count == 2) "Phone: both microphones" else "Phone microphone (no stereo here)")
+                putString("name", if (count == 2) "Both phone microphones" else "Phone microphone (no stereo here)")
             } else {
                 routed?.let { putInt("id", it.id); putString("name", label(it)) }
             }

@@ -41,6 +41,7 @@ import { Dots, IconButton, Segmented } from './ui';
 import { Icon } from './icons';
 import { ui } from './log';
 import { showActions } from './ActionSheet';
+import { Recording, recordingAt } from './recorder';
 import {
   removeSaved,
   savedCount,
@@ -115,10 +116,12 @@ export function Browser({
   library,
   playingRel,
   reveal,
+  onDeleteRecording,
 }: {
   library: Library;
   playingRel?: string;
   reveal?: Reveal;
+  onDeleteRecording?: (recording: Recording) => void; // (App.tsx: asked, then gone)
 }) {
   const p = usePalette();
   const [mode, setMode] = useState<Mode>('artist');
@@ -265,7 +268,10 @@ export function Browser({
         all.push({ node, depth, id, open });
         if (open) {
           // TEMPORARY (a screenshot): the year 2000 shows only its first album — remove after
-          const kids = depth === 0 && node.name.trim() === '2000' ? node.children!.slice(0, 1) : node.children!;
+          const kids =
+            depth === 0 && node.name.trim() === '2000'
+              ? node.children!.slice(0, 1)
+              : node.children!;
           walk(kids, depth + 1, id, found || named(node));
         }
       }
@@ -315,11 +321,22 @@ export function Browser({
   const menu = (node: Node) => {
     ui('menu', node.name.trim() + where(node));
     const tracks: Track[] = node.track ? [node.track] : node.tracks;
+    // a recording of the Recorder's (this phone's): deleted from here too
+    const recording =
+      library.kind === 'local' && node.track
+        ? recordingAt(node.track.rel)
+        : null;
     actions(node.name.trim(), [
       ['Play', () => playTracks(library, tracks, 0)],
       ['Play next', () => enqueue(library, tracks, true)],
       ['Add to queue', () => enqueue(library, tracks, false)],
       ...keepMenu(tracks),
+      ...(recording && onDeleteRecording
+        ? ([['Delete recording…', () => onDeleteRecording(recording)]] as [
+            string,
+            () => void,
+          ][])
+        : []),
     ]);
   };
 

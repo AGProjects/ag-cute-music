@@ -95,7 +95,6 @@ import { Icon } from './src/icons';
 import { LOGO_SIZE } from './src/CuteMenu';
 import { Section, SettingRow, SettingsView, SwitchRow } from './src/CuteView';
 import {
-  RECORDER_GENRE,
   Recording,
   askDnd,
   deleteRecording,
@@ -509,11 +508,8 @@ function Main() {
   useEffect(() => {
     let live = true;
     setMemo(null);
-    if (
-      song &&
-      songLibrary?.kind === 'local' &&
-      song.genres.includes(RECORDER_GENRE)
-    ) {
+    // (by its path, not its genre: a recording queued before it had its tags is one too)
+    if (song && songLibrary?.kind === 'local') {
       recordingsByPath().then(
         recordings => live && setMemo(recordings.get(song.rel) || null),
       );
@@ -540,16 +536,23 @@ function Main() {
           destructive: true,
           onPress: async () => {
             try {
-              // off the queue first: not played while its file goes
-              const queue = await TrackPlayer.getQueue();
-              const index = await TrackPlayer.getActiveTrackIndex();
-              if (queue.length > 1 && index !== undefined) {
-                await (index < queue.length - 1
-                  ? TrackPlayer.skipToNext()
-                  : TrackPlayer.skipToPrevious());
-                await TrackPlayer.remove(index);
-              } else {
-                await TrackPlayer.reset();
+              // off the queue first, where it is there: not played while its file goes
+              const queue = (await TrackPlayer.getQueue()) as QueuedTrack[];
+              const index = queue.findIndex(
+                t => t.rel === r.file && sourceOf(t.library || '') !== null,
+              );
+              if (index >= 0) {
+                const current = await TrackPlayer.getActiveTrackIndex();
+                if (queue.length === 1) {
+                  await TrackPlayer.reset();
+                } else {
+                  if (index === current) {
+                    await (index < queue.length - 1
+                      ? TrackPlayer.skipToNext()
+                      : TrackPlayer.skipToPrevious());
+                  }
+                  await TrackPlayer.remove(index);
+                }
               }
               await deleteRecording(r);
               reloadLocal();
@@ -757,6 +760,7 @@ function Main() {
       ) : library ? (
         <Browser
           library={library}
+          onDeleteRecording={deleteMemo}
           playingRel={
             active?.library === library.address ? active?.rel : undefined
           }
