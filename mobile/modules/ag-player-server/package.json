@@ -1,0 +1,8 @@
+{
+  "name": "ag-player-server",
+  "version": "0.1.0",
+  "description": "AG CuteMusic's player server on the LAN on iOS (src/server.ts; Android: android/.../PlayerServer.kt)",
+  "main": "index.js",
+  "license": "GPL-3.0-or-later",
+  "private": true
+}
