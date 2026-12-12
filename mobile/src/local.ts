@@ -367,9 +367,16 @@ export async function localCover(
   if (recording?.photos.length) {
     return `file://${photoPath(recording, recording.photos[0])}`;
   }
+  // songs shared from other apps (SharedAudio.kt): each its own picture (a video's frame), not their folder's
+  // "album" (one for all of them): asked by the song
+  const shared = !IOS && track.rel.startsWith('Music/AG CuteMusic/Shared/');
   return native && track.mediaId
     ? native
-        .cover(track.mediaId, track.albumId || (IOS ? '' : 0), Math.round(size))
+        .cover(
+          track.mediaId,
+          shared ? 0 : track.albumId || (IOS ? '' : 0),
+          Math.round(size),
+        )
         .catch(() => null)
     : null;
 }

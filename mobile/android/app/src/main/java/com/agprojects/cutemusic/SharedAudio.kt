@@ -155,9 +155,38 @@ class SharedAudioModule(context: ReactApplicationContext) : ReactContextBaseJava
                         (input ?: throw IllegalStateException("cannot open the video")).copyTo(output, 256 * 1024)
                     }
                 }
-                return soundOfFile(video)
+                val sound = soundOfFile(video)
+                // a frame of the video as its cover, in the file (the phone's library and the players it is handed
+                // over to read it there)
+                try {
+                    frameOf(video)?.let { Mp4Cover.embed(sound, it) }
+                } catch (e: Exception) {
+                    Log.w("SharedAudio", "no cover from the video: ${e.message}")
+                }
+                return sound
             } finally {
                 video.delete()
+            }
+        }
+
+        // A frame a little into the video (its own picture when it has one), square, as JPEG
+        private fun frameOf(video: File): ByteArray? {
+            val retriever = android.media.MediaMetadataRetriever()
+            try {
+                retriever.setDataSource(video.absolutePath)
+                retriever.embeddedPicture?.let { return it }
+                val length = retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+                val at = minOf(length / 10, 5000L) * 1000L      // 10% in, 5 s at most (past a black start)
+                val frame = retriever.getFrameAtTime(at, android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                    ?: return null
+                val side = minOf(frame.width, frame.height)
+                var square = android.graphics.Bitmap.createBitmap(frame, (frame.width - side) / 2, (frame.height - side) / 2, side, side)
+                if (side > 800) square = android.graphics.Bitmap.createScaledBitmap(square, 800, 800, true)
+                val out = java.io.ByteArrayOutputStream()
+                square.compress(android.graphics.Bitmap.CompressFormat.JPEG, 88, out)
+                return out.toByteArray()
+            } finally {
+                retriever.release()
             }
         }
 
