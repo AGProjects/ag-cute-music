@@ -416,6 +416,7 @@ class AmpView(AnalogFaces, QWidget):
     default_output_name = None      # the device the system's default output is now (macOS), for its tooltip
     unavailable_outputs = frozenset()      # positions kept for outputs not there now (the headphones unplugged): grey
     other_outputs = ()      # the outputs past the fixed positions: the last position's menu
+    remote_outputs = None   # (menu): the other players' outputs added to it (the window's)
     usb_outputs = ()        # the USB outputs, the last used first: their position's menu when more than one
 
     def set_outputs(self, names, current, unavailable=(), others=(), usb=()):
@@ -685,6 +686,8 @@ class AmpView(AnalogFaces, QWidget):
             action = menu.addAction(name, lambda name=name: self.output_chosen.emit(name))
             action.setCheckable(True)
             action.setChecked(name == current)
+        if self.remote_outputs is not None:         # the other players' outputs on the LAN (the window's, sync.py)
+            self.remote_outputs(menu)
         menu.exec(position)
 
     def _choose_output(self, index, event, step=0):

@@ -328,6 +328,8 @@ class MainWindow(QMainWindow):
         self.player_sync = PlayerSync(self)     # this player's state on the LAN (sync.py, doc/player-sync.md)
         self.player_discovery = PlayerDiscovery(self)       # the other players on the LAN
         self.mirror = Mirror(self)              # another one followed (Play -> Follow)
+        from cutemusic.sync import AutoFollow
+        self.auto_follow = AutoFollow(self)     # with control from the LAN allowed: the one playing last followed
         self.downloader = Downloader(self)
         self.downloader.done.connect(self._downloaded)
         self.downloader.idle.connect(self._downloads_idle)
@@ -493,6 +495,8 @@ class MainWindow(QMainWindow):
         self.discovery.start()
         self.player_sync.start()
         self.player_discovery.start()
+        self.player_discovery.changed.connect(lambda players: self._fill_follow_menu())
+        self.mirror.following.connect(lambda name: self._fill_follow_menu())
         # the cover view shows what is picked in the library, also while something else plays (until the next track)
         self.browser.selected.connect(lambda track, lines: self.visuals.cover.show_track(track, lines))
         self.browser.set_font_step(self.browser.font_step)      # A− A+ as left last time
@@ -562,6 +566,7 @@ class MainWindow(QMainWindow):
         # the amplifier's output selector: a position an output, as the Output device menu
         amp.output_chosen.connect(lambda name: (self._used_usb(name) if name in amp.usb_outputs else None,
                                                 self._set_output(name or None)))
+        amp.remote_outputs = self._add_remote_outputs     # the other players' outputs in its Other outputs menu
         amp.mute_toggled.connect(self._set_muted)
         # the mixer: the mic (its own pipeline, on the music's output), the music's fader the volume, VOCAL CUT
         from cutemusic.mic import Mic
@@ -1179,6 +1184,7 @@ class MainWindow(QMainWindow):
         menu.addSeparator()
         self.follow_menu = menu.addMenu('Follow')       # another player on the LAN, mirrored (sync.py)
         self.follow_menu.aboutToShow.connect(self._fill_follow_menu)
+        self._fill_follow_menu()        # (never empty: an empty submenu is not shown on every desktop)
         action = menu.addAction('Allow control from the LAN')
         action.setCheckable(True)
         action.setChecked(util.settings().value('sync/control', False, type=bool))
@@ -2439,6 +2445,7 @@ class MainWindow(QMainWindow):
         util.settings().setValue('sync/control', on)
         log.info(f'[sync] control from the LAN {"allowed" if on else "not allowed"}')
         self.player_sync.control_changed()
+        self.auto_follow.update()
 
     def _fill_output_menu(self):
         menu = self.output_menu
@@ -2456,6 +2463,51 @@ class MainWindow(QMainWindow):
         if self.player.output and self.player.output not in names:      # chosen, not connected now
             action = menu.addAction(f'{self.player.output} (not connected)')
             action.setEnabled(False)
+        self._add_remote_outputs(menu)
+
+    def _add_remote_outputs(self, menu):
+        """The other players on the LAN, a submenu each: their outputs (read when it opens), the one played on
+        ticked; chosen, that player plays there (its control from the LAN allowed)."""
+        players = sorted(self.player_discovery.players.values(), key=lambda entry: entry['name'].lower())
+        if not players:
+            return
+        menu.addSeparator()
+        for entry in players:
+            if not entry.get('control'):
+                menu.addAction(f'{entry["name"]} (control not allowed)').setEnabled(False)
+                continue
+            submenu = menu.addMenu(entry['name'])
+            submenu.addAction('Reading its outputs...').setEnabled(False)       # (not empty: shown everywhere)
+            submenu.aboutToShow.connect(lambda submenu=submenu, entry=entry: self._fill_remote_outputs(submenu, entry))
+
+    def _fill_remote_outputs(self, menu, entry):
+        from cutemusic.sync import remote_state
+        state = remote_state(entry['address'])
+        menu.clear()
+        if state is None:
+            menu.addAction('Not reachable').setEnabled(False)
+            return
+        current = (state.get('output') or {}).get('output_id') or ''
+        group = QActionGroup(menu)
+        for name in [''] + list(state.get('outputs') or []):
+            action = menu.addAction(name or 'System default')
+            action.setCheckable(True)
+            action.setChecked(name == current)
+            action.triggered.connect(lambda checked, name=name: self._set_remote_output(entry, name))
+            group.addAction(action)
+
+    def _set_remote_output(self, entry, name):
+        import threading
+        from cutemusic.sync import send_command
+        log.info(f'[sync] {entry["name"]}: output {name or "System default"} asked')
+
+        def send():
+            answer = send_command(entry['address'], dict(op='output', output=name))
+            text = (f'{entry["name"]} plays on {name or "its system default"}' if answer.get('ok')
+                    else f'{entry["name"]}: {answer.get("error")}')
+            util.call_in_gui_thread(self.browser.status.setText, text)
+            log.info(f'[sync] {text}')
+        threading.Thread(target=send, name='remote output', daemon=True).start()
 
     def _set_output(self, name):
         value = self._output_volumes().get(name or '')
@@ -4077,6 +4129,7 @@ class MainWindow(QMainWindow):
         self.library_server.stop()
         self.web.stop()
         self.discovery.stop()
+        self.auto_follow.stop()
         self.mirror.stop(quiet=True)
         self.player_discovery.stop()
         self.player_sync.stop()

@@ -13,7 +13,7 @@ import os
 from cutemusic.library import LOSSLESS, song_key
 
 __all__ = ['device_id', 'device_name', 'fingerprint', 'ref', 'Resolver', 'PlayerSync', 'PlayerDiscovery', 'Mirror',
-           'control_allowed', 'PORT']
+           'AutoFollow', 'control_allowed', 'PORT']
 
 
 def device_id():
@@ -111,6 +111,7 @@ import socketserver
 import threading
 import time
 import urllib.parse
+import urllib.error
 import urllib.request
 
 from PyQt6.QtCore import QObject, QTimer
@@ -209,7 +210,8 @@ class PlayerSync(QObject):
             return True
         return False
 
-    def state(self):
+    def state(self, outputs=False):
+        """outputs: the player's outputs too ({outputs: [name...]}; '' the system's default), /player/state only."""
         player, queue = self.window.player, self.window.queue
         self._queue()
         own = device_id()
@@ -220,7 +222,8 @@ class PlayerSync(QObject):
                     duration=float(getattr(self.window, '_duration', 0) or (current or {}).get('duration') or 0),
                     index=queue.position, shuffle=queue.shuffle, repeat=queue.repeat,
                     volume=round(getattr(player, '_volume', 1.0), 3), muted=bool(player.muted),
-                    track=_shown(current), queue_seq=self.queue_seq, queue=self._queue_refs)
+                    track=_shown(current), queue_seq=self.queue_seq, queue=self._queue_refs,
+                    **({'outputs': sorted(player.output_devices(), key=str.lower)} if outputs else {}))
 
     def _changed(self):
         """Something changed: seq raised, the followers told (the queue too when it changed)."""
@@ -243,6 +246,19 @@ class PlayerSync(QObject):
         if volume != self._volume_key or key != self._queue_key:
             self._volume_key = volume
             self._changed()
+
+    def command(self, command, who):
+        """A command from the LAN (control allowed): {ok, error}. output: {output: a name, '' the system's default}."""
+        op = command.get('op') if isinstance(command, dict) else None
+        if op == 'output':
+            name = command.get('output') or None
+            if name is not None and name not in self.window.player.output_devices():
+                return dict(ok=False, error=f'no output {name!r} here')
+            log.info(f'[sync] {who}: output {name or "System default"}')
+            self.window._set_output(name)
+            self._changed()
+            return dict(ok=True)
+        return dict(ok=False, error=f'unknown command {op!r}')
 
     def _send(self, events):
         with self._lock:
@@ -391,7 +407,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             if url.path == '/player/time':
                 self._json(dict(now=time.time()))
             elif url.path == '/player/state':
-                state = sync.ask(sync.state)
+                state = sync.ask(sync.state, True)
                 if state is None:
                     self.send_error(503)
                 else:
@@ -404,6 +420,26 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 self.send_error(404)
         except (BrokenPipeError, ConnectionResetError):
             pass
+
+    def do_POST(self):
+        sync = self.server.sync
+        if not _on_lan(self.client_address[0]):
+            self.send_error(403, 'LAN only')
+            return
+        if urllib.parse.urlsplit(self.path).path != '/player/command':
+            self.send_error(404)
+            return
+        try:
+            length = int(self.headers.get('Content-Length') or 0)
+            command = json.loads(self.rfile.read(min(length, 65536)) or b'{}')
+        except ValueError:
+            self.send_error(400)
+            return
+        if not control_allowed():
+            self._json(dict(ok=False, error='control from the LAN not allowed'), 403)
+            return
+        answer = sync.ask(sync.command, command, self.client_address[0])
+        self._json(answer or dict(ok=False, error='no answer'), 200 if answer and answer.get('ok') else 400)
 
     def _levels(self, sync, query):
         path = None
@@ -813,3 +849,102 @@ class Mirror(QObject):
             return
         rms, peak = levels['rms'][frame * 2:frame * 2 + 2], levels['peak'][frame * 2:frame * 2 + 2]
         window.player.levels.emit([-value / 2.0 for value in rms], [-value / 2.0 for value in peak])
+
+
+
+class AutoFollow(QObject):
+    """With control from the LAN allowed here, the players on the LAN that allow it too are one player: the one that
+    started playing last is followed (Mirror), its own player paused; playing here makes this one followed by the
+    others. Each such player watched through its events (_Stream)."""
+
+    def __init__(self, window):
+        super().__init__(window)
+        self.window = window
+        self._watched = {}          # dev: (_Stream, entry)
+        self._states = {}           # dev: its last state
+        self._started = {}          # dev: when (our clock) it was seen starting to play
+        self._local = 0.0           # when this one started playing here
+        window.player_discovery.changed.connect(lambda players: self.update())
+        window.player.state_changed.connect(self._local_state)
+
+    def update(self):
+        """The players watched: those that allow control, while this one does."""
+        wanted = {}
+        if control_allowed():
+            wanted = {entry['dev']: entry for entry in self.window.player_discovery.players.values() if entry.get('control')}
+        for dev in list(self._watched):
+            stream, entry = self._watched[dev]
+            if dev not in wanted or wanted[dev]['address'] != entry['address']:
+                stream.stop()
+                stream.deleteLater()
+                del self._watched[dev]
+                self._states.pop(dev, None)
+                if self.window.mirror.active and self.window.mirror.entry['dev'] == dev and dev not in wanted:
+                    log.info(f'[sync] {entry["name"]} no longer in the group: not followed')
+                    self.window.mirror.stop()
+        for dev, entry in wanted.items():
+            if dev not in self._watched:
+                log.info(f'[sync] {entry["name"]} watched: followed when it plays')
+                stream = _Stream(entry['address'], self)
+                stream.state.connect(lambda state, dev=dev: self._state(dev, state))
+                self._watched[dev] = (stream, entry)
+
+    def stop(self):
+        for stream, _ in self._watched.values():
+            stream.stop()
+        self._watched = {}
+
+    def _local_state(self, state):
+        if state == 'playing' and not self.window.mirror.active:
+            self._local = time.time()
+
+    def _state(self, dev, state):
+        before = self._states.get(dev)
+        self._states[dev] = state
+        if state.get('state') != 'playing':
+            return
+        mirror, player = self.window.mirror, self.window.player
+        if before is None:          # playing when first seen: followed only when idle here
+            if player.state == 'playing' or mirror.active:
+                return
+        elif before.get('state') == 'playing':
+            return
+        self._started[dev] = time.time()
+        if mirror.active and mirror.entry['dev'] == dev:
+            return
+        if not control_allowed() or dev not in self._watched:
+            return
+        entry = self._watched[dev][1]
+        log.info(f'[sync] {entry["name"]} started playing: followed' +
+                 (' (this one paused)' if player.state == 'playing' else ''))
+        mirror.follow(entry)
+
+
+
+def remote_state(address, timeout=2):
+    """A player's /player/state (with its outputs), or None."""
+    try:
+        with _get(address, '/player/state', timeout=timeout) as response:
+            data = response.read()
+            if response.headers.get('Content-Encoding') == 'gzip':
+                data = gzip.decompress(data)
+            return json.loads(data)
+    except Exception as e:
+        log.info(f'[sync] {address}: {e}')
+        return None
+
+
+def send_command(address, command, timeout=5):
+    """{ok, error} of a command posted to a player."""
+    request = urllib.request.Request(address + '/player/command', data=json.dumps(command).encode(),
+                                     headers={'Content-Type': 'application/json'}, method='POST')
+    try:
+        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request, timeout=timeout) as response:
+            return json.loads(response.read())
+    except urllib.error.HTTPError as e:
+        try:
+            return json.loads(e.read())
+        except ValueError:
+            return dict(ok=False, error=str(e))
+    except Exception as e:
+        return dict(ok=False, error=str(e))
