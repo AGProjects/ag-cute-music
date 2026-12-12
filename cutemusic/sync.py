@@ -1,0 +1,471 @@
+"""Player sync between AG CuteMusic instances on the LAN (doc/player-sync.md).
+
+This part: the device's identity and track refs. A device is known by the id it already has as a library
+(sharing.library_id(), kept in the settings) and its name (sharing.library_name()), so the player service and the
+library service of one instance carry the same id. A track travels as a ref {library_id, rel, fp}: the library it
+comes from, its path as that library tells it, and its tags' fingerprint (the duplicates' song_key plus the
+length). Each device resolves a ref on its own (Resolver): by library and path when it has that library, else by
+the fingerprint (the same song in another library, the best copy); None when neither works ("not available here").
+"""
+
+import os
+
+from cutemusic.library import LOSSLESS, song_key
+
+__all__ = ['device_id', 'device_name', 'fingerprint', 'ref', 'Resolver', 'PlayerSync', 'control_allowed', 'PORT']
+
+
+def device_id():
+    from cutemusic.sharing import library_id
+    return library_id()
+
+
+def device_name():
+    from cutemusic.sharing import library_name
+    return library_name()
+
+
+def fingerprint(track):
+    """[artist, album, disc, track, title, length] (folded as for duplicates), or None when the tags cannot tell."""
+    key = song_key(track)
+    if key is None:
+        return None
+    return [key[0], key[1], int(key[2] or 0), int(key[3] or 0), key[4], round(float(track.get('duration') or 0), 1)]
+
+
+def _relative(track, root):
+    """track's path as its library tells it: 'rel' for a remote one, else relative to root ('/'-separated)."""
+    if track.get('rel'):
+        return track['rel']
+    if not root:
+        return None
+    relative = os.path.relpath(track['path'], root)
+    if relative == '.' or relative.startswith('..' + os.sep) or relative == '..':
+        return None
+    return relative.replace(os.sep, '/')
+
+
+def ref(track, root=None):
+    """The ref of track: a remote one's library (fetch_library tags it), else this device's, its path relative to
+    root (the music folder) for a local one."""
+    return dict(library_id=track.get('library') or device_id(), rel=_relative(track, root), fp=fingerprint(track))
+
+
+class Resolver(object):
+    """The tracks this device can play (its own library, a library on the LAN it has read), to resolve refs."""
+
+    def __init__(self):
+        self._by_rel = {}
+        self._by_key = {}
+
+    def add(self, tracks, root=None, library_id=None):
+        """tracks of one library: library_id (None: each track's 'library', else this device's); root: the folder
+        their paths are relative to (local tracks)."""
+        own = device_id()
+        for track in tracks:
+            identifier = library_id or track.get('library') or own
+            relative = _relative(track, root)
+            if relative:
+                self._by_rel.setdefault((identifier, relative), track)
+            key = song_key(track)
+            if key is not None:
+                self._by_key.setdefault(key, []).append(track)
+
+    def resolve(self, ref):
+        """The Track a ref names here, or None."""
+        if not isinstance(ref, dict):
+            return None
+        track = self._by_rel.get((ref.get('library_id'), ref.get('rel')))
+        if track is not None:
+            return track
+        fp = ref.get('fp')
+        if not isinstance(fp, (list, tuple)) or len(fp) != 6:
+            return None
+        key, length = (fp[0], fp[1], fp[2], fp[3], fp[4]), fp[5] or 0
+        found = [track for track in self._by_key.get(key, ())
+                 if not length or not track.get('duration') or abs(track['duration'] - length) <= 2]
+        if not found:
+            return None
+        # a local copy before a remote one (nothing to fetch), lossless before lossy
+        return max(found, key=lambda track: (not track.get('remote'), os.path.splitext(track['path'])[1].lower() in LOSSLESS))
+
+
+# The player service: this instance's player state on the LAN (patch 2: read-only)
+#
+# A server of its own on PORT, never tunnelled: only peers on the LAN (private, link-local, loopback) are served.
+#   GET /player/state        {seq, device, name, control, owner, output, state, anchor: {pos, at}, duration, index,
+#                             shuffle, repeat, volume, muted, queue: [ref...] (in play order), queue_seq}
+#   GET /player/events       SSE: 'state' (all but the queue) and 'queue' ({seq, queue_seq, queue, index}) events,
+#                            both at once first; a comment every KEEPALIVE s
+#   GET /player/levels       ?index=<n> (into the queue's play order) or ?ref=<json>: the precomputed levels (levels.py)
+#   GET /player/time         {now}: for the followers' clock offset (NTP-style ping/pong)
+# Announced as _agcutemusic-player._tcp (TXT: dev, name, control, version).
+
+import http.server
+import ipaddress
+import json
+import queue as _queue
+import socket
+import socketserver
+import threading
+import time
+import urllib.parse
+
+from PyQt6.QtCore import QObject, QTimer
+
+from cutemusic import __version__, util
+from cutemusic.util import log
+
+try:
+    import zeroconf
+except ImportError:
+    zeroconf = None
+
+PORT = 47102
+SERVICE = '_agcutemusic-player._tcp.local.'
+KEEPALIVE = 15
+SEEK_JUMP = 1.0         # s off the extrapolated position: a seek, a new anchor
+WAIT = 5                # s for the window to answer a request
+
+
+def control_allowed():
+    """Whether others on the LAN may control this player (Settings; off by default)."""
+    return util.settings().value('sync/control', False, type=bool)
+
+
+def _on_lan(address):
+    try:
+        ip = ipaddress.ip_address(address)
+    except ValueError:
+        return False
+    if getattr(ip, 'ipv4_mapped', None) is not None:
+        ip = ip.ipv4_mapped
+    return ip.is_private or ip.is_link_local or ip.is_loopback
+
+
+class PlayerSync(QObject):
+    """The window's player state published (built in the GUI thread, served from the server's threads)."""
+
+    def __init__(self, window):
+        super().__init__(window)
+        self.window = window
+        self.seq = 0
+        self.queue_seq = 0
+        self._sent_queue_seq = 0        # the last told to the followers
+        self._anchor = (0.0, time.time())
+        self._queue_key = None
+        self._queue_refs = []
+        self._paths = []                # the queue's files in play order (/player/levels)
+        self._volume_key = None
+        self._subscribers = []
+        self._lock = threading.Lock()
+        self._server = None
+        self._zeroconf = None
+        self._info = None
+        self.port = None
+        self._poll = QTimer(self, interval=1000)        # the queue, the volume: looked at only while followed
+        self._poll.timeout.connect(self._look)
+        player = window.player
+        player.state_changed.connect(lambda state: self._changed())
+        player.started.connect(lambda uri: QTimer.singleShot(0, self._changed))      # (after the window moved the queue)
+        player.position.connect(self._position)
+
+    # state (GUI thread)
+
+    def _position(self, seconds, duration):
+        now = time.time()
+        pos, at = self._anchor
+        expected = pos + (now - at) if self.window.player.state == 'playing' else pos
+        self._anchor = (seconds, now)
+        if self._subscribers and abs(seconds - expected) > SEEK_JUMP:
+            self._changed()
+
+    def _current_anchor(self):
+        pos, at = self._anchor
+        if self.window.player.state == 'playing':
+            now = time.time()
+            return dict(pos=round(pos + (now - at), 3), at=now)
+        return dict(pos=round(pos, 3), at=time.time())
+
+    def _queue(self):
+        """The queue's refs in play order, rebuilt when it changed (queue_seq raised)."""
+        queue = self.window.queue
+        key = (id(queue.tracks), len(queue.tracks), tuple(queue.order), queue.shuffle, queue.repeat)
+        if key != self._queue_key:
+            self._queue_key = key
+            tracks = [queue.tracks[index] for index in queue.order]
+            self._queue_refs = [self.window.track_ref(track) for track in tracks]
+            self._paths = [track.path for track in tracks]
+            self.queue_seq += 1
+            return True
+        return False
+
+    def state(self):
+        player, queue = self.window.player, self.window.queue
+        self._queue()
+        own = device_id()
+        current = queue.current
+        return dict(seq=self.seq, device=own, name=device_name(), control=control_allowed(), owner=own,
+                    output=dict(device_id=own, output_id=player.output or ''), state=player.state,
+                    anchor=self._current_anchor(),
+                    duration=float(getattr(self.window, '_duration', 0) or (current or {}).get('duration') or 0),
+                    index=queue.position, shuffle=queue.shuffle, repeat=queue.repeat,
+                    volume=round(getattr(player, '_volume', 1.0), 3), muted=bool(player.muted),
+                    queue_seq=self.queue_seq, queue=self._queue_refs)
+
+    def _changed(self):
+        """Something changed: seq raised, the followers told (the queue too when it changed)."""
+        self.seq += 1
+        if not self._subscribers:
+            return
+        state = self.state()
+        events = [('state', {key: value for key, value in state.items() if key != 'queue'})]
+        if self.queue_seq != self._sent_queue_seq:      # (also when /player/state saw the change first)
+            self._sent_queue_seq = self.queue_seq
+            events.append(('queue', dict(seq=state['seq'], queue_seq=state['queue_seq'], queue=state['queue'],
+                                         index=state['index'])))
+        self._send(events)
+
+    def _look(self):
+        player = self.window.player
+        volume = (round(getattr(player, '_volume', 1.0), 3), bool(player.muted), control_allowed())
+        queue = self.window.queue
+        key = (id(queue.tracks), len(queue.tracks), tuple(queue.order), queue.shuffle, queue.repeat)
+        if volume != self._volume_key or key != self._queue_key:
+            self._volume_key = volume
+            self._changed()
+
+    def _send(self, events):
+        with self._lock:
+            subscribers = list(self._subscribers)
+        for subscriber in subscribers:
+            try:
+                subscriber.put_nowait(events)
+            except _queue.Full:         # not reading: dropped (it connects again)
+                self._unsubscribe(subscriber)
+
+    # from the server's threads
+
+    def ask(self, function, *args):
+        """function(*args) run in the GUI thread, its result (None when it does not answer in WAIT s)."""
+        done, answer = threading.Event(), []
+
+        def run():
+            try:
+                answer.append(function(*args))
+            finally:
+                done.set()
+        util.call_in_gui_thread(run)
+        return answer[0] if done.wait(WAIT) and answer else None
+
+    def subscribe(self):
+        subscriber = _queue.Queue(maxsize=100)
+        with self._lock:
+            self._subscribers.append(subscriber)
+        util.call_in_gui_thread(self._followed)
+        return subscriber
+
+    def _unsubscribe(self, subscriber):
+        with self._lock:
+            if subscriber in self._subscribers:
+                self._subscribers.remove(subscriber)
+        util.call_in_gui_thread(self._followed)
+
+    unsubscribe = _unsubscribe
+
+    def _followed(self):
+        if self._subscribers and not self._poll.isActive():
+            self._poll.start()
+        elif not self._subscribers:
+            self._poll.stop()
+
+    def path(self, index):
+        paths = self._paths
+        return paths[index] if 0 <= index < len(paths) else None
+
+    # the server
+
+    def start(self, port=PORT):
+        if self._server is not None:
+            return True
+        for candidate in (port, 0):         # taken: any free one (it is announced)
+            try:
+                self._server = _Server(('', candidate), _Handler)
+                break
+            except OSError as e:
+                log.warning(f'[sync] port {candidate}: {e}')
+        if self._server is None:
+            return False
+        self._server.sync = self
+        self.port = self._server.server_address[1]
+        threading.Thread(target=self._server.serve_forever, name='player sync', daemon=True).start()
+        log.info(f'[sync] player service on port {self.port} (LAN only), control from the LAN '
+                 f'{"allowed" if control_allowed() else "not allowed"}')
+        self._announce()
+        return True
+
+    def _announce(self):
+        if zeroconf is None:
+            log.info('[sync] no python3-zeroconf: the player not announced')
+            return
+        try:
+            from cutemusic.sharing import _addresses
+            addresses = _addresses()
+            own, name = device_id(), device_name()
+            self._info = zeroconf.ServiceInfo(SERVICE, f'{name} ({own}).{SERVICE}', port=self.port,
+                                              addresses=[socket.inet_aton(address) for address in addresses],
+                                              server=f'{socket.gethostname().split(".")[0]}.local.',
+                                              properties={'dev': own, 'name': name, 'version': __version__,
+                                                          'control': '1' if control_allowed() else '0'})
+            self._zeroconf = zeroconf.Zeroconf()
+            self._zeroconf.register_service(self._info, allow_name_change=True)
+            log.info(f'[sync] player announced on {", ".join(addresses)}')
+        except Exception as e:
+            log.warning(f'[sync] cannot announce the player: {e}')
+            self._zeroconf = None
+
+    def stop(self):
+        if self._zeroconf is not None:
+            try:
+                self._zeroconf.unregister_service(self._info)
+                self._zeroconf.close()
+            except Exception:
+                pass
+            self._zeroconf = None
+        if self._server is not None:
+            with self._lock:
+                subscribers, self._subscribers = list(self._subscribers), []
+            for subscriber in subscribers:
+                try:
+                    subscriber.put_nowait(None)         # its stream ended
+                except _queue.Full:
+                    pass
+            self._server.shutdown()
+            self._server.server_close()
+            self._server = None
+            log.info('[sync] player service stopped')
+
+
+class _Handler(http.server.BaseHTTPRequestHandler):
+    server_version = f'AGCuteMusic/{__version__}'
+    protocol_version = 'HTTP/1.1'
+
+    def log_message(self, format, *args):
+        pass
+
+    def _json(self, data, status=200):
+        body = json.dumps(data).encode('utf-8')
+        self.send_response(status)
+        self.send_header('Content-Type', 'application/json')
+        self.send_header('Content-Length', str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        sync = self.server.sync
+        if not _on_lan(self.client_address[0]):
+            self.send_error(403, 'LAN only')
+            return
+        url = urllib.parse.urlsplit(self.path)
+        query = urllib.parse.parse_qs(url.query)
+        try:
+            if url.path == '/player/time':
+                self._json(dict(now=time.time()))
+            elif url.path == '/player/state':
+                state = sync.ask(sync.state)
+                if state is None:
+                    self.send_error(503)
+                else:
+                    self._json(state)
+            elif url.path == '/player/events':
+                self._events(sync)
+            elif url.path == '/player/levels':
+                self._levels(sync, query)
+            else:
+                self.send_error(404)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+    def _levels(self, sync, query):
+        path = None
+        if query.get('index'):
+            try:
+                path = sync.path(int(query['index'][0]))
+            except ValueError:
+                pass
+        elif query.get('ref'):
+            try:
+                wanted = json.loads(query['ref'][0])
+            except ValueError:
+                wanted = None
+            track = sync.ask(sync.window.resolve_ref, wanted) if wanted else None
+            path = track.path if track is not None else None
+        from cutemusic.library import AUDIO_EXTENSIONS
+        from cutemusic.levels import levels
+        data = levels(path) if path and os.path.splitext(path)[1].lower() in AUDIO_EXTENSIONS and os.path.isfile(path) else None
+        if data is None:
+            self.send_error(404)
+            return
+        gzipped = 'gzip' in (self.headers.get('Accept-Encoding') or '')
+        if gzipped:
+            import gzip
+            data = gzip.compress(data, compresslevel=6)
+        self.send_response(200)
+        self.send_header('Content-Type', 'application/json')
+        if gzipped:
+            self.send_header('Content-Encoding', 'gzip')
+            self.send_header('Vary', 'Accept-Encoding')
+        self.send_header('Content-Length', str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _events(self, sync):
+        state = sync.ask(sync.state)
+        if state is None:
+            self.send_error(503)
+            return
+        subscriber = sync.subscribe()
+        who = self.client_address[0]
+        log.info(f'[sync] {who} follows the player')
+        self.close_connection = True
+        try:
+            self.send_response(200)
+            self.send_header('Content-Type', 'text/event-stream')
+            self.send_header('Cache-Control', 'no-cache')
+            self.send_header('Connection', 'close')
+            self.end_headers()
+            self._event('state', {key: value for key, value in state.items() if key != 'queue'})
+            self._event('queue', dict(seq=state['seq'], queue_seq=state['queue_seq'], queue=state['queue'], index=state['index']))
+            sync._sent_queue_seq = max(sync._sent_queue_seq, state['queue_seq'])
+            while True:
+                try:
+                    events = subscriber.get(timeout=KEEPALIVE)
+                except _queue.Empty:
+                    self.wfile.write(b': keepalive\n\n')
+                    self.wfile.flush()
+                    continue
+                if events is None:
+                    break
+                for kind, data in events:
+                    self._event(kind, data)
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            pass
+        finally:
+            sync.unsubscribe(subscriber)
+            log.info(f'[sync] {who} no longer follows the player')
+
+    def _event(self, kind, data):
+        self.wfile.write(f'event: {kind}\ndata: {json.dumps(data, separators=(",", ":"))}\n\n'.encode('utf-8'))
+        self.wfile.flush()
+
+
+class _Server(socketserver.ThreadingMixIn, http.server.HTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+    def handle_error(self, request, client_address):
+        import sys
+        error = sys.exc_info()[1]
+        if isinstance(error, (ConnectionError, TimeoutError)):
+            return
+        log.warning(f'[sync] request from {client_address[0]}: {error!r}')

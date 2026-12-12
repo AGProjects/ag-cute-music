@@ -324,6 +324,8 @@ class MainWindow(QMainWindow):
         self._access_timer.timeout.connect(self._access_look)
         self.library_server = LibraryServer()
         self.discovery = Discovery(self)
+        from cutemusic.sync import PlayerSync
+        self.player_sync = PlayerSync(self)     # this player's state on the LAN (sync.py, doc/player-sync.md)
         self.downloader = Downloader(self)
         self.downloader.done.connect(self._downloaded)
         self.downloader.idle.connect(self._downloads_idle)
@@ -487,6 +489,7 @@ class MainWindow(QMainWindow):
         self.browser.trash.connect(self.move_to_trash)
         self.discovery.changed.connect(self._libraries_found)
         self.discovery.start()
+        self.player_sync.start()
         # the cover view shows what is picked in the library, also while something else plays (until the next track)
         self.browser.selected.connect(lambda track, lines: self.visuals.cover.show_track(track, lines))
         self.browser.set_font_step(self.browser.font_step)      # A− A+ as left last time
@@ -4016,6 +4019,7 @@ class MainWindow(QMainWindow):
         self.library_server.stop()
         self.web.stop()
         self.discovery.stop()
+        self.player_sync.stop()
         if self.mpris is not None:
             self.mpris.close()
         docked = self.dock.isVisible()
