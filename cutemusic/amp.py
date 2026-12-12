@@ -374,7 +374,7 @@ class AmpView(AnalogFaces, QWidget):
         action = menu.addAction('Show file info', lambda: SongInfo.set_enabled(not SongInfo.enabled()))
         action.setCheckable(True)
         action.setChecked(SongInfo.enabled())
-        menu.exec(position)
+        util.popup_menu(menu, position)
 
     def set_meter_style(self, style):
         self.meter_style = style
@@ -671,7 +671,7 @@ class AmpView(AnalogFaces, QWidget):
             action = menu.addAction(name, lambda name=name: self.output_chosen.emit(name))
             action.setCheckable(True)
             action.setChecked(name == current)
-        menu.exec(position)
+        util.popup_menu(menu, position)
 
     def _unchoosable(self, name):
         return name in self.unavailable_outputs or name == OTHER_OUTPUTS
@@ -688,8 +688,7 @@ class AmpView(AnalogFaces, QWidget):
             action.setChecked(name == current)
         if self.remote_outputs is not None:         # the other players' outputs on the LAN (the window's, sync.py)
             self.remote_outputs(menu)
-        menu.setStyleSheet('QMenu { menu-scrollable: 1; }')        # (longer than the screen: scrolled)
-        menu.exec(position)
+        util.popup_menu(menu, position)
 
     def _choose_output(self, index, event, step=0):
         """index; step (the wheel: its direction) past the grey positions (and the menu's with none chosen), else

@@ -1196,7 +1196,6 @@ class MainWindow(QMainWindow):
         menu.addSeparator()
         self.output_menu = menu.addMenu('Output device')
         self.output_menu.aboutToShow.connect(self._fill_output_menu)
-        self.output_menu.setStyleSheet('QMenu { menu-scrollable: 1; }')     # (longer than the screen: scrolled)
         action = menu.addAction('Play on a new output when plugged in')
         action.setCheckable(True)
         action.setChecked(util.settings().value('player/auto_switch_outputs', True, type=bool))
@@ -2498,14 +2497,9 @@ class MainWindow(QMainWindow):
         up to stay on the screen (filled as it opened, it was placed by its empty size and ran off the bottom), and
         scrolled when taller than the screen."""
         self._fill_output_menu()
-        menu = self.output_menu
-        menu.adjustSize()
-        at = self.device_name.mapToGlobal(self.device_name.rect().bottomLeft())
-        screen = (self.screen() or QApplication.primaryScreen()).availableGeometry()
-        height = min(menu.sizeHint().height(), screen.height())
-        if at.y() + height > screen.bottom():
-            at.setY(max(screen.top(), screen.bottom() - height))
-        menu.exec(at)
+        label = self.device_name
+        util.popup_menu(self.output_menu, label.mapToGlobal(label.rect().bottomLeft()),
+                        above=label.mapToGlobal(label.rect().topLeft()).y())
 
     def _fill_output_menu(self):
         menu = self.output_menu

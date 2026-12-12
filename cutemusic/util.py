@@ -293,6 +293,27 @@ def self_executable():
     return sys.executable
 
 
+def popup_menu(menu, at, above=None):
+    """menu opened at the global point at, placed by its real size (filled first) on the screen there: below at
+    when it fits, else above it (above: the y it then ends at, e.g. the top of what it opens from; else at's own y),
+    else as high as the screen lets it; scrolled when taller than the screen. Its chosen action (QMenu.exec)."""
+    from PyQt6.QtCore import QPoint
+    from PyQt6.QtWidgets import QApplication
+    menu.setStyleSheet('QMenu { menu-scrollable: 1; }')
+    menu.ensurePolished()
+    menu.adjustSize()
+    screen = (QApplication.screenAt(at) or QApplication.primaryScreen()).availableGeometry()
+    size = menu.sizeHint()
+    height, width = min(size.height(), screen.height()), min(size.width(), screen.width())
+    x, y = at.x(), at.y()
+    if y + height > screen.bottom():
+        top = (above if above is not None else y) - height
+        y = top if top >= screen.top() else max(screen.top(), screen.bottom() - height)
+    if x + width > screen.right():
+        x = max(screen.left(), screen.right() - width)
+    return menu.exec(QPoint(x, y))
+
+
 def on_screen(widget):
     """Whether widget can be seen now: shown, not covered entirely, its window neither minimized nor unmapped. The
     animated views draw and compute only then (a hidden or minimized view uses no CPU)."""
