@@ -1099,8 +1099,7 @@ class MainWindow(QMainWindow):
         small.setPointSizeF(small.pointSizeF() * 0.85)
         self.device_name.setFont(small)
         self.device_name.setTextInteractionFlags(Qt.TextInteractionFlag.LinksAccessibleByMouse)
-        self.device_name.linkActivated.connect(lambda link: self.output_menu.exec(
-            self.device_name.mapToGlobal(self.device_name.rect().bottomLeft())))
+        self.device_name.linkActivated.connect(lambda link: self._show_output_menu())
         top.addWidget(self.device_name)
         row.addSpacing(18)
         volume_box = QWidget()
@@ -1197,6 +1196,7 @@ class MainWindow(QMainWindow):
         menu.addSeparator()
         self.output_menu = menu.addMenu('Output device')
         self.output_menu.aboutToShow.connect(self._fill_output_menu)
+        self.output_menu.setStyleSheet('QMenu { menu-scrollable: 1; }')     # (longer than the screen: scrolled)
         action = menu.addAction('Play on a new output when plugged in')
         action.setCheckable(True)
         action.setChecked(util.settings().value('player/auto_switch_outputs', True, type=bool))
@@ -2492,6 +2492,20 @@ class MainWindow(QMainWindow):
         log.info(f'[sync] control from the LAN {"allowed" if on else "not allowed"}')
         self.player_sync.control_changed()
         self.auto_follow.update()
+
+    def _show_output_menu(self):
+        """The Output device menu under the output's name: filled first, so it is placed by its real size -- moved
+        up to stay on the screen (filled as it opened, it was placed by its empty size and ran off the bottom), and
+        scrolled when taller than the screen."""
+        self._fill_output_menu()
+        menu = self.output_menu
+        menu.adjustSize()
+        at = self.device_name.mapToGlobal(self.device_name.rect().bottomLeft())
+        screen = (self.screen() or QApplication.primaryScreen()).availableGeometry()
+        height = min(menu.sizeHint().height(), screen.height())
+        if at.y() + height > screen.bottom():
+            at.setY(max(screen.top(), screen.bottom() - height))
+        menu.exec(at)
 
     def _fill_output_menu(self):
         menu = self.output_menu

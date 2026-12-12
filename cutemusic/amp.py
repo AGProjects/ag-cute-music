@@ -688,6 +688,7 @@ class AmpView(AnalogFaces, QWidget):
             action.setChecked(name == current)
         if self.remote_outputs is not None:         # the other players' outputs on the LAN (the window's, sync.py)
             self.remote_outputs(menu)
+        menu.setStyleSheet('QMenu { menu-scrollable: 1; }')        # (longer than the screen: scrolled)
         menu.exec(position)
 
     def _choose_output(self, index, event, step=0):
