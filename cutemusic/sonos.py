@@ -45,7 +45,7 @@ from cutemusic import util
 from cutemusic.util import log
 
 
-__all__ = ['PREFIX', 'room_of', 'output_name', 'rooms', 'refresh', 'Renderer', 'SonosError']
+__all__ = ['PREFIX', 'room_of', 'output_name', 'rooms', 'refresh', 'group', 'Renderer', 'SonosError']
 
 
 PREFIX = 'Sonos: '
@@ -245,6 +245,24 @@ def rooms(fresh=False):
         refresh(wait=fresh)
     with _rooms_lock:
         return dict(_rooms)
+
+
+def group(member, coordinator, on=True):
+    """member (a room) made to play with coordinator's group (on: x-rincon:<its coordinator>, the room then plays
+    what that group plays, in sync), or on its own again (off: BecomeCoordinatorOfStandaloneGroup). Done on the room
+    itself, whoever drives the group; the rooms looked for again after it. Blocking: not from the GUI thread."""
+    found = rooms(fresh=True)
+    if member not in found or (on and coordinator not in found):
+        raise SonosError(f'room {member if member not in found else coordinator} not found')
+    if on:
+        _soap(found[member]['address'], 'AVTransport', 'SetAVTransportURI', InstanceID=0,
+              CurrentURI=f'x-rincon:{found[coordinator]["coordinator_uuid"]}', CurrentURIMetaData='')
+        log.info(f'[sonos] {member} plays with {coordinator} now')
+    else:
+        _soap(found[member]['address'], 'AVTransport', 'BecomeCoordinatorOfStandaloneGroup', InstanceID=0)
+        log.info(f'[sonos] {member} plays on its own now')
+    time.sleep(0.5)         # (the household's topology updated)
+    _look()
 
 
 # The files, served to the rooms
@@ -646,10 +664,11 @@ class Renderer(QObject):
             room = rooms().get(self.room)
         if room is None:
             raise SonosError(f'room {self.room} not found', unreachable=True)
+        self._group = len(room['group'])          # (rooms added to its group, or taken out: its group's volume then)
         if room['coordinator'] != self._address:
             if self._address is not None:
                 self._loaded = False        # (another coordinator now: its queue is another one)
-            self._address, self._uuid, self._group = room['coordinator'], room['coordinator_uuid'], len(room['group'])
+            self._address, self._uuid = room['coordinator'], room['coordinator_uuid']
             log.info(f'[sonos] {self.describe()}')
             try:
                 self._report_volume(force=True)

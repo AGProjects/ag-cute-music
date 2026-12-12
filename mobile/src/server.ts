@@ -61,6 +61,7 @@ import { onSwitch, readSwitch, settings } from './settings';
 import {
   PREFIX as SONOS,
   freshRooms,
+  groupRoom,
   playHere,
   playOnRoom,
   roomOf,
@@ -1043,6 +1044,30 @@ export async function showDevices() {
       },
     }),
   );
+  // the other rooms, to play with the one playing (a Sonos group: in sync); on a room the phone found only
+  if (playingRoom && rooms[playingRoom]) {
+    const others = Object.keys(rooms)
+      .filter(name => name !== playingRoom)
+      .sort((a, b) => a.localeCompare(b));
+    others.forEach((name, i) => {
+      const grouped = rooms[playingRoom].group.includes(name);
+      actions.push({
+        section: i === 0 ? `Also play on (with ${playingRoom})` : undefined,
+        text: grouped ? `${name} · grouped` : name,
+        icon: 'speaker',
+        checked: grouped,
+        onPress: () => {
+          groupRoom(name, playingRoom, !grouped).catch((e: any) =>
+            showActions(
+              name,
+              [{ text: 'OK', onPress: () => {} }],
+              String(e?.message || e),
+            ),
+          );
+        },
+      });
+    });
+  }
   showActions(
     'Devices',
     actions,

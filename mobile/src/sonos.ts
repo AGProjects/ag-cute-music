@@ -268,6 +268,42 @@ export function useSonosRooms(): Record<string, Room> {
   return rooms;
 }
 
+// member (a room) made to play with coordinator's group (on: in sync, what that group plays), or on its own again
+// (off). Done on the room itself, whoever drives the group (this phone, a desktop); the rooms looked at again.
+export async function groupRoom(
+  member: string,
+  coordinator: string,
+  on: boolean,
+) {
+  ui('sonos group', `${member} ${on ? 'with' : 'without'} ${coordinator}`);
+  const found = await freshRooms();
+  const m = found[member];
+  const c = found[coordinator];
+  if (!m || (on && !c)) {
+    throw new SonosError(`room ${!m ? member : coordinator} not found`);
+  }
+  if (on) {
+    await soap(m.address, 'AVTransport', 'SetAVTransportURI', [
+      ['InstanceID', 0],
+      ['CurrentURI', `x-rincon:${c.uuid}`],
+      ['CurrentURIMetaData', ''],
+    ]);
+  } else {
+    await soap(m.address, 'AVTransport', 'BecomeCoordinatorOfStandaloneGroup', [
+      ['InstanceID', 0],
+    ]);
+  }
+  console.log(
+    `[sonos] ${member} ${
+      on ? `plays with ${coordinator}` : 'plays on its own'
+    } now`,
+  );
+  await new Promise<void>(resolve => setTimeout(() => resolve(), 500));
+  if (lastSeen) {
+    await look(lastSeen);
+  }
+}
+
 // The session: the room played on now, and what it was given
 
 export type Entry = {
@@ -405,6 +441,7 @@ async function find(): Promise<string> {
   if (!found) {
     throw new SonosError(`room ${room} not found`, true);
   }
+  groupSize = found.group.length; // (rooms added to its group, or taken out: its group's volume then)
   if (found.coordinator !== address) {
     if (address) {
       loaded = false; // (another coordinator: another queue)

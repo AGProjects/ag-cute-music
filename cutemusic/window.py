@@ -2555,6 +2555,33 @@ class MainWindow(QMainWindow):
             action.setChecked(name == current)
             action.triggered.connect(lambda checked, name=name: self._set_output(name))
             group.addAction(action)
+        playing = sonos.room_of(current)
+        if playing in found and len(found) > 1:
+            # the other rooms, to play with it (a Sonos group: in sync, its queue; the group's volume then)
+            submenu.addSeparator()
+            submenu.addAction('Also play on:').setEnabled(False)
+            for room in sorted(found, key=str.lower):
+                if room == playing:
+                    continue
+                action = submenu.addAction(room)
+                action.setCheckable(True)
+                action.setChecked(room in found[playing]['group'])
+                action.triggered.connect(lambda checked, room=room, playing=playing: self._group_room(room, playing, checked))
+
+    def _group_room(self, room, playing, on):
+        """A Sonos room added to the group of the room played on (on), or taken out of it."""
+        import threading
+        from cutemusic import sonos
+        self.browser.status.setText(f'{room}: {"joining " + playing if on else "on its own"}...')
+
+        def run():
+            try:
+                sonos.group(room, playing, on)
+                text = f'{room} plays with {playing}' if on else f'{room} plays on its own'
+            except sonos.SonosError as e:
+                text = f'{room}: {e}'
+            util.call_in_gui_thread(self.browser.status.setText, text)
+        threading.Thread(target=run, name='sonos group', daemon=True).start()
 
     def _add_player_outputs(self, menu):
         """The other players on the LAN, a submenu each: their outputs (read when it opens), the one played on

@@ -56,6 +56,17 @@ Not done:
 - Live audio (system capture as a stream): not planned, the files are bit-perfect and need no buffering here.
 - The mobile app as a direct Sonos controller.
 
+## Groups
+
+Rooms played together, in sync: a Sonos group. The room played on is its coordinator; the others join it
+(SetAVTransportURI x-rincon:<coordinator>, on the joining room itself) and play its queue; taken out, a room plays
+on its own again (BecomeCoordinatorOfStandaloneGroup). Done by whoever asks (desktop or phone), whoever drives the
+group: grouping is the rooms' own. Desktop: Output device -> Sonos -> "Also play on:", the other rooms checkable
+(sonos.group, in a thread; the rooms looked at again). Phone: the Devices sheet's "Also play on (with <room>)"
+section (sonos.ts groupRoom). The volume is then the group's (GroupRenderingControl), the size of the group read
+again at each command. A room chosen as the output while it is in another room's group: the whole group plays,
+through its coordinator.
+
 ## The mobile app (mobile/src/sonos.ts)
 
 The same model, the phone the room's remote; the room goes on by itself whatever the phone does (asleep, in the
