@@ -2004,7 +2004,7 @@ class MainWindow(QMainWindow):
                 self.downloader.fetch(following, following.path, ('next', following.path))
         else:
             self.player.set_next_file(following.path if following is not None else None)
-        self.queue_view.refresh(self.queue)
+        self._refresh_queue_view()
         self._show_next_up(following)
         self._mpris_update()
 
@@ -2402,12 +2402,25 @@ class MainWindow(QMainWindow):
         self.next_up.setText(f'<a href="queue" style="color: {dim}; text-decoration: none">{_html(text)}</a>')
         self.next_up.setToolTip(tip)
 
+    def _refresh_queue_view(self):
+        """The Queue tab: this computer's queue, or the followed player's while following (sync.py)."""
+        followed = self.mirror.followed_queue() if self.mirror.active else None
+        self.queue_view.refresh(followed if followed is not None else self.queue)
+
+    def _queue_command(self, op, **args):
+        """Following: a Queue tab action sent to the followed player, on the queue shown (its queue_seq)."""
+        return self._following(op, base_seq=self.mirror.queue_seq, **args)
+
     def _jump(self, position):
+        if self._queue_command('jump', position=position):
+            return
         if 0 <= position < len(self.queue.order):
             self.queue.position = position
             self._play_current()
 
     def _remove_from_queue(self, indexes):
+        if self._queue_command('remove', positions=list(indexes)):      # (shown in play order: positions)
+            return
         playing = self.queue.current
         self.queue.remove(indexes)
         if self.queue.current is not playing:       # the one playing was removed: on to the next one, or none
@@ -2424,6 +2437,8 @@ class MainWindow(QMainWindow):
         self._save_queue()
 
     def _reorder_queue(self, order):
+        if self._queue_command('reorder', order=list(order)):
+            return
         self.queue.reorder(order)
         self._prepare_next()
         self._save_queue()
@@ -2893,7 +2908,7 @@ class MainWindow(QMainWindow):
     def _list_font_changed(self, font):
         """A− A+ in the library: the queue and the history in the same size."""
         self.queue_view.tree.setFont(font)
-        self.queue_view.refresh(self.queue)
+        self._refresh_queue_view()
         self.history_view.tree.setFont(font)
         self.history_view.refresh()
         if hasattr(self, 'playlist_view'):

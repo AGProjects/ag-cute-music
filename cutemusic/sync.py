@@ -338,6 +338,37 @@ class PlayerSync(QObject):
                 window._play_now(tracks)
             self._changed()
             return dict(ok=True, missing=len(missing))
+        if op in ('jump', 'remove', 'reorder'):
+            if window.mirror.active:
+                return dict(ok=False, error=f'{device_name()} follows {window.mirror.entry["name"]}')
+            self._queue()
+            if command.get('base_seq') != self.queue_seq:       # edited on the queue as it was: not this one now
+                self._changed()
+                return dict(ok=False, error='the queue changed meanwhile: try again')
+            queue = window.queue
+            count = len(queue.order)
+            try:
+                if op == 'jump':
+                    position = int(command.get('position'))
+                    if not 0 <= position < count:
+                        raise ValueError
+                    log.info(f'[sync] {who}: play queue position {position}')
+                    window._jump(position)
+                elif op == 'remove':
+                    positions = sorted({int(p) for p in command.get('positions') or [] if 0 <= int(p) < count})
+                    log.info(f'[sync] {who}: remove {len(positions)} from the queue')
+                    window._remove_from_queue([queue.order[p] for p in positions])
+                else:
+                    order = [int(p) for p in command.get('order') or []]
+                    if sorted(order) != list(range(count)):
+                        raise ValueError
+                    log.info(f'[sync] {who}: queue reordered')
+                    window._reorder_queue([queue.order[p] for p in order])
+            except (TypeError, ValueError):
+                return dict(ok=False, error=f'{op}: not a position of the queue')
+            window._refresh_queue_view()
+            self._changed()
+            return dict(ok=True)
         if op in ('toggle', 'play', 'pause', 'next', 'previous', 'seek'):
             if window.mirror.active:        # following another one itself: not the owner
                 return dict(ok=False, error=f'{device_name()} follows {window.mirror.entry["name"]}')
@@ -787,6 +818,19 @@ class _Stream(QObject):
             signal.emit(value)
 
 
+class _Shown(object):
+    """A followed queue as the Queue tab reads a Queue: tracks, order (the play order already), position."""
+
+    def __init__(self, tracks, position):
+        self.tracks = tracks
+        self.order = list(range(len(tracks)))
+        self.position = position
+
+    @property
+    def current(self):
+        return self.tracks[self.position] if 0 <= self.position < len(self.tracks) else None
+
+
 class Mirror(QObject):
     """This window showing another instance's player: its track, position, play state, lyrics and meters; the local
     pipeline left alone (paused). following(name or '') when it starts and stops."""
@@ -839,9 +883,11 @@ class Mirror(QObject):
         self._timer.stop()
         self._state, self._queue, self._queue_seq, self._shown, self._levels, self._levels_for = {}, [], None, None, None, None
         self.outputs, self.kinds, self.output = None, None, None
+        self._followed = None
         if quiet:
             return
         window = self.window
+        window._refresh_queue_view()
         window.show_followed_volume(window.player._volume, window.player.muted)     # this computer's again
         window._output_tooltip()
         window._amp_outputs()
@@ -863,9 +909,35 @@ class Mirror(QObject):
     def _offset(self):
         return self._stream.offset if self._stream is not None else 0.0
 
+    @property
+    def queue_seq(self):
+        return self._queue_seq
+
+    def followed_queue(self):
+        """The followed player's queue for the Queue tab: an object as Queue (tracks, order, position), its tracks
+        resolved here, else made of their tags and marked unavailable (greyed); None before it is known."""
+        if self._queue_seq is None:
+            return None
+        if self._followed is None or self._followed[0] != self._queue_seq:
+            tracks = []
+            for item in self._queue:
+                track = self.window.resolve_ref(item) if isinstance(item, dict) else None
+                if track is None:
+                    track = Track(path='', title='', artist='', albumartist='', album='', genres=[], year=0, track=0,
+                                  disc=0, duration=0.0, colors=[], unavailable=True)
+                    track.update({key: value for key, value in ((item or {}).get('tags') or {}).items() if key in TAGS})
+                tracks.append(track)
+            self._followed = (self._queue_seq, tracks)
+        tracks = self._followed[1]
+        index = self._state.get('index', -1)
+        return _Shown(tracks, index if isinstance(index, int) and -1 <= index < len(tracks) else -1)
+
+    _followed = None
+
     def _got_queue(self, message):
         self._queue = message.get('queue') or []
         self._queue_seq = message.get('queue_seq')
+        self.window._refresh_queue_view()
         if self._state:         # the track shown resolved again against this queue
             self._shown = None
             self._apply()
@@ -890,6 +962,7 @@ class Mirror(QObject):
         if shown != self._shown and self._queue_seq is not None:       # (its queue comes right after the first state)
             self._shown = shown
             self._show_track(index)
+            window._refresh_queue_view()
         window._state_changed(state.get('state') or 'stopped')
         window.show_followed_volume(float(state.get('volume') or 0), bool(state.get('muted')))
         output = (state.get('output') or {}).get('output_id') or None

@@ -193,9 +193,11 @@ class QueueView(QWidget):
                 for column in range(5):
                     item.setFont(column, font)
                 item.setText(0, marker)
-            elif position < queue.position:
+            elif position < queue.position or track.get('unavailable'):
                 for column in range(5):
                     item.setForeground(column, self.palette().color(self.palette().ColorRole.PlaceholderText))
+            if track.get('unavailable'):        # a followed player's track that is not here (sync.py)
+                item.setToolTip(1, f'{track.get("album") or ""}\nNot available on this computer'.strip())
             elif position == queue.position + 1:
                 item.setText(0, 'Next')      # what plays after the one playing
                 item.setToolTip(0, 'Plays next')
