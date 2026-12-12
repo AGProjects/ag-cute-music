@@ -100,7 +100,7 @@ class Resolver(object):
 #                            both at once first; a comment every KEEPALIVE s
 #   GET /player/levels       ?index=<n> (into the queue's play order) or ?ref=<json>: the precomputed levels (levels.py)
 #   GET /player/time         {now}: for the followers' clock offset (NTP-style ping/pong)
-# Announced as _agcutemusic-player._tcp (TXT: dev, name, control, version).
+# Announced as _agcuteplayer._tcp (TXT: dev, name, control, version).
 
 import http.server
 import ipaddress
@@ -124,7 +124,7 @@ except ImportError:
     zeroconf = None
 
 PORT = 47102
-SERVICE = '_agcutemusic-player._tcp.local.'
+SERVICE = '_agcuteplayer._tcp.local.'
 KEEPALIVE = 15
 SEEK_JUMP = 1.0         # s off the extrapolated position: a seek, a new anchor
 WAIT = 5                # s for the window to answer a request
@@ -506,7 +506,7 @@ TICK = 40               # ms: the meters while it plays
 
 
 class PlayerDiscovery(QObject):
-    """The players on the LAN (_agcutemusic-player._tcp): changed([{name, dev, address, control}]), not this one."""
+    """The players on the LAN (_agcuteplayer._tcp): changed([{name, dev, address, control}]), not this one."""
 
     changed = pyqtSignal(list)
 
