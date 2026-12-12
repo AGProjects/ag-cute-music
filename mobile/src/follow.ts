@@ -114,6 +114,9 @@ export function useFollowed(): Followed | null {
   return followed();
 }
 
+export const players_ = (): Player[] =>
+  Object.values(players).sort((a, b) => a.name.localeCompare(b.name));
+
 export function usePlayers(): Player[] {
   useChanges();
   return Object.values(players).sort((a, b) => a.name.localeCompare(b.name));
@@ -234,9 +237,11 @@ export function refOf(library: Library | undefined, track: Track): Ref {
       ? library.savedFrom || library.id
       : library.id
     : '';
+  // (the phone's own songs: its id and their path in its music, fetched from this phone when handed over: server.ts)
+  const local = !library || library.kind === 'local';
   return {
-    library_id: library && library.kind !== 'local' ? id : 'phone',
-    rel: library && library.kind !== 'local' ? track.rel : null,
+    library_id: local ? phoneId() : id,
+    rel: local ? track.rel || null : track.rel,
     fp:
       album && title
         ? [

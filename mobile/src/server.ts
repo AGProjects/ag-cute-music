@@ -6,22 +6,30 @@
 //   GET /player/events    SSE: 'state' on each change, 'queue' when the queue changed, both at once first
 //   GET /player/levels    ?index=: the precomputed levels of a queued song (its library's /levels, or the phone's)
 //   GET /player/time      {now}: the followers' clock offset
+//   GET /queue/<library>/file?path=  a song of this queue, for the player it is handed over to (the phone's own,
+//                         a saved one: streamed from here by the native side; a LAN library's: from that library)
 //   POST /player/command  with "Follow the LAN players" on (this phone in the group): play/pause, next, previous,
 //                         seek, volume, mute, songs played or queued (refs), the queue's edits
 // The phone chooses its output itself (Android's switcher, AirPlay): output commands are refused.
 
 import { NativeEventEmitter, NativeModules } from 'react-native';
+import NetInfo from '@react-native-community/netinfo';
 import Zeroconf from 'react-native-zeroconf';
 import TrackPlayer, { Event, State } from 'react-native-track-player';
 
 import {
   PLAYER_TYPE,
+  Player,
   Ref,
+  follow,
   followed,
   knownLibraries,
   libraryById,
+  players_ as foundPlayers,
   refOf,
 } from './follow';
+import { showActions } from './ActionSheet';
+import { ui } from './log';
 import { rawLevels } from './levels';
 import {
   QueuedTrack,
@@ -193,6 +201,122 @@ async function publish() {
   }
 }
 
+const MIME: Record<string, string> = {
+  mp3: 'audio/mpeg',
+  flac: 'audio/flac',
+  ogg: 'audio/ogg',
+  oga: 'audio/ogg',
+  opus: 'audio/ogg',
+  m4a: 'audio/mp4',
+  mp4: 'audio/mp4',
+  aac: 'audio/aac',
+  wav: 'audio/wav',
+};
+const mimeOf = (rel: string) =>
+  MIME[(rel.split('.').pop() || '').toLowerCase()] ||
+  'application/octet-stream';
+
+// The handoff: this queue played by another player (on one of its outputs) from where it is; the songs only here
+// fetched from this phone (/queue/.../file); this phone then paused, following it
+export async function handoff(target: Player, output: string) {
+  const queue = (await TrackPlayer.getQueue()) as QueuedTrack[];
+  const index = await TrackPlayer.getActiveTrackIndex();
+  if (!queue.length || index === undefined) {
+    return;
+  }
+  const { position } = await TrackPlayer.getProgress();
+  const playing =
+    (await TrackPlayer.getPlaybackState()).state === State.Playing;
+  const net: any = await NetInfo.fetch();
+  const ip = net?.details?.ipAddress;
+  if (!ip || !port) {
+    console.warn('[server] handoff: no address on the LAN');
+    return;
+  }
+  const sent = Date.now();
+  const command = {
+    op: 'transfer',
+    refs: queue.map(item => refOf(libraryAt(item.library), item.source)),
+    index,
+    pos: position,
+    playing,
+    output,
+    source: `http://${ip}:${port}`,
+    from_dev: phoneId(),
+    from_name: deviceName(),
+  };
+  ui(
+    'handoff',
+    `${target.name} ${output || 'default output'}: ${
+      queue.length
+    } songs at ${Math.round(position)}s`,
+  );
+  try {
+    command.pos = position + (playing ? (Date.now() - sent) / 1000 : 0);
+    const response = await fetch(`${target.address}/player/command`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(command),
+    });
+    const answer = await response
+      .json()
+      .catch(() => ({ ok: false, error: response.status }));
+    if (!answer.ok) {
+      console.warn(`[server] not moved to ${target.name}: ${answer.error}`);
+      showActions(
+        `Not moved to ${target.name}`,
+        [{ text: 'OK', onPress: () => {} }],
+        String(answer.error),
+      );
+      return;
+    }
+    console.log(`[server] handed over to ${target.name}`);
+    await TrackPlayer.pause();
+    follow(target);
+  } catch (e: any) {
+    console.warn(`[server] handoff to ${target.name}: ${e?.message || e}`);
+  }
+}
+
+// Play on… (the menu): a player, then one of its outputs; the music moved there
+export function chooseHandoff() {
+  const list = foundPlayers().filter(p => p.control);
+  if (!list.length) {
+    showActions(
+      'Play on…',
+      [{ text: 'OK', onPress: () => {} }],
+      'No player on the LAN allows control',
+    );
+    return;
+  }
+  showActions(
+    'Play on…',
+    list.map(player => ({
+      text: player.name,
+      onPress: async () => {
+        let outputs: string[] = [];
+        try {
+          const state = await (
+            await fetch(`${player.address}/player/state`)
+          ).json();
+          outputs = state.outputs || [];
+        } catch {
+          // (its default output only)
+        }
+        showActions(
+          `${player.name}: output`,
+          ['', ...outputs].map(name => ({
+            text: name || 'System default',
+            onPress: () => {
+              handoff(player, name);
+            },
+          })),
+        );
+      },
+    })),
+  );
+}
+
 function reply(id: number, status: number, data: any) {
   native.respond(id, status, 'application/json', JSON.stringify(data));
 }
@@ -310,6 +434,17 @@ async function command(body: any, who: string): Promise<[number, any]> {
           400,
           { ok: false, error: `${deviceName()} chooses its output itself` },
         ];
+      case 'handoff': {
+        const target = foundPlayers().find(p => p.dev === body.target);
+        if (!target) {
+          return [
+            400,
+            { ok: false, error: `${deviceName()} does not see that player` },
+          ];
+        }
+        handoff(target, String(body.output || ''));
+        return [200, { ok: true }];
+      }
       case 'play_tracks':
       case 'enqueue':
       case 'play_now': {
@@ -415,7 +550,11 @@ async function request(r: {
     query
       .split('&')
       .filter(Boolean)
-      .map(pair => pair.split('=').map(decodeURIComponent)),
+      .map(pair =>
+        pair
+          .split('=')
+          .map(part => decodeURIComponent(part.replace(/\+/g, ' '))),
+      ),
   );
   try {
     if (r.method === 'POST' && path === '/player/command') {
@@ -428,6 +567,24 @@ async function request(r: {
       }
       const [status, answer] = await command(body, r.remote);
       reply(r.id, status, answer);
+    } else if (path.startsWith('/queue/') && path.endsWith('/extras')) {
+      reply(r.id, 200, []);
+    } else if (path.startsWith('/queue/') && path.endsWith('/file')) {
+      const library = decodeURIComponent(
+        path.slice('/queue/'.length, -'/file'.length),
+      );
+      const queue = (await TrackPlayer.getQueue()) as QueuedTrack[];
+      const item = queue.find(q => {
+        const ref = refOf(libraryAt(q.library), q.source);
+        return ref.library_id === library && ref.rel === args.path;
+      });
+      const url = item ? String(item.url || '') : '';
+      if (item && url && !/^https?:/.test(url)) {
+        console.log(`[server] ${r.remote} fetches ${args.path}`);
+        native.respondFile(r.id, url, mimeOf(args.path));
+      } else {
+        reply(r.id, 404, { error: 'not here' });
+      }
     } else if (path === '/player/time') {
       reply(r.id, 200, { now: Date.now() / 1000 });
     } else if (path === '/player/state') {
