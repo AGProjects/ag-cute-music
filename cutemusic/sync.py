@@ -12,7 +12,8 @@ import os
 
 from cutemusic.library import LOSSLESS, song_key
 
-__all__ = ['device_id', 'device_name', 'fingerprint', 'ref', 'Resolver', 'PlayerSync', 'control_allowed', 'PORT']
+__all__ = ['device_id', 'device_name', 'fingerprint', 'ref', 'Resolver', 'PlayerSync', 'PlayerDiscovery', 'Mirror',
+           'control_allowed', 'PORT']
 
 
 def device_id():
@@ -110,6 +111,7 @@ import socketserver
 import threading
 import time
 import urllib.parse
+import urllib.request
 
 from PyQt6.QtCore import QObject, QTimer
 
@@ -126,6 +128,13 @@ SERVICE = '_agcutemusic-player._tcp.local.'
 KEEPALIVE = 15
 SEEK_JUMP = 1.0         # s off the extrapolated position: a seek, a new anchor
 WAIT = 5                # s for the window to answer a request
+
+
+def _shown(track):
+    """What a follower shows of the track playing when it cannot resolve it: its tags."""
+    if track is None:
+        return None
+    return {key: track.get(key) for key in ('title', 'artist', 'albumartist', 'album', 'year', 'track', 'disc', 'duration')}
 
 
 def control_allowed():
@@ -211,7 +220,7 @@ class PlayerSync(QObject):
                     duration=float(getattr(self.window, '_duration', 0) or (current or {}).get('duration') or 0),
                     index=queue.position, shuffle=queue.shuffle, repeat=queue.repeat,
                     volume=round(getattr(player, '_volume', 1.0), 3), muted=bool(player.muted),
-                    queue_seq=self.queue_seq, queue=self._queue_refs)
+                    track=_shown(current), queue_seq=self.queue_seq, queue=self._queue_refs)
 
     def _changed(self):
         """Something changed: seq raised, the followers told (the queue too when it changed)."""
@@ -323,6 +332,16 @@ class PlayerSync(QObject):
         except Exception as e:
             log.warning(f'[sync] cannot announce the player: {e}')
             self._zeroconf = None
+
+    def control_changed(self):
+        """The control setting changed: the announcement and the followers told."""
+        if self._zeroconf is not None and self._info is not None:
+            try:
+                self._info.properties = dict(self._info.properties, control=('1' if control_allowed() else '0'))
+                self._zeroconf.update_service(self._info)
+            except Exception as e:
+                log.warning(f'[sync] cannot update the announcement: {e}')
+        self._changed()
 
     def stop(self):
         if self._zeroconf is not None:
@@ -469,3 +488,328 @@ class _Server(socketserver.ThreadingMixIn, http.server.HTTPServer):
         if isinstance(error, (ConnectionError, TimeoutError)):
             return
         log.warning(f'[sync] request from {client_address[0]}: {error!r}')
+
+
+
+# Following another instance (patch 3: a mirror, read-only)
+
+import base64
+import gzip
+
+from PyQt6.QtCore import pyqtSignal
+
+from cutemusic.library import Track
+
+RETRY = 3               # s between attempts to reach the player followed
+SILENT = 35             # s without anything from it (a keepalive comes every KEEPALIVE s): gone, shown paused
+TICK = 40               # ms: the meters while it plays
+
+
+class PlayerDiscovery(QObject):
+    """The players on the LAN (_agcutemusic-player._tcp): changed([{name, dev, address, control}]), not this one."""
+
+    changed = pyqtSignal(list)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.players = {}           # service name: entry
+        self._zeroconf = None
+
+    def start(self):
+        if zeroconf is None or self._zeroconf is not None:
+            return
+        own, discovery = device_id(), self
+
+        class Listener(object):
+            def add_service(self, zc, kind, name):
+                info = zc.get_service_info(kind, name, timeout=2000)
+                if info is None:
+                    return
+                properties = {key.decode(): (value or b'').decode() for key, value in (info.properties or {}).items()}
+                addresses = info.parsed_addresses()
+                if properties.get('dev') == own or not addresses:
+                    return
+                entry = dict(name=properties.get('name') or name.split('.')[0], dev=properties.get('dev', name),
+                             address=f'http://{addresses[0]}:{info.port}', control=properties.get('control') == '1')
+                util.call_in_gui_thread(discovery._add, name, entry)
+
+            def update_service(self, zc, kind, name):
+                self.add_service(zc, kind, name)
+
+            def remove_service(self, zc, kind, name):
+                util.call_in_gui_thread(discovery._remove, name)
+        try:
+            self._zeroconf = zeroconf.Zeroconf()
+            self._browser = zeroconf.ServiceBrowser(self._zeroconf, SERVICE, Listener())
+        except Exception as e:
+            log.warning(f'[sync] cannot look for players: {e}')
+            self._zeroconf = None
+
+    def _add(self, name, entry):
+        if self.players.get(name) != entry:
+            if name not in self.players:
+                log.info(f'[sync] found the player of {entry["name"]} at {entry["address"]}')
+            self.players[name] = entry
+            self.changed.emit(list(self.players.values()))
+
+    def _remove(self, name):
+        if self.players.pop(name, None) is not None:
+            self.changed.emit(list(self.players.values()))
+
+    def stop(self):
+        if self._zeroconf is not None:
+            try:
+                self._zeroconf.close()
+            except Exception:
+                pass
+            self._zeroconf = None
+
+
+def _get(address, path, timeout=5):
+    request = urllib.request.Request(address + path, headers={'Accept-Encoding': 'gzip'})
+    return urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request, timeout=timeout)
+
+
+def clock_offset(address, samples=3):
+    """The followed player's clock minus ours (s), from the sample with the shortest round trip; None unreachable."""
+    best = None
+    for _ in range(samples):
+        sent = time.time()
+        with _get(address, '/player/time') as response:
+            now = json.loads(response.read())['now']
+        back = time.time()
+        if best is None or back - sent < best[0]:
+            best = (back - sent, now - (sent + back) / 2)
+    return best[1]
+
+
+def _decode_levels(data):
+    """{interval (s), frames, rms, peak (bytes: L R a frame, -dB x 2)} of /player/levels' JSON, or None."""
+    try:
+        levels = json.loads(data)
+        if not levels.get('frames'):
+            return None
+        return dict(interval=levels['interval'] / 1000.0, frames=levels['frames'],
+                    rms=base64.b64decode(levels['rms']), peak=base64.b64decode(levels['peak']))
+    except (ValueError, KeyError, TypeError):
+        return None
+
+
+class _Stream(QObject):
+    """The followed player's events, read in a thread: state(dict), queue(dict) in the GUI thread, reached(bool)."""
+
+    state = pyqtSignal(dict)
+    queue = pyqtSignal(dict)
+    reached = pyqtSignal(bool)
+
+    def __init__(self, address, parent=None):
+        super().__init__(parent)
+        self.address = address
+        self.offset = 0.0
+        self._stop = threading.Event()
+        threading.Thread(target=self._run, name='player followed', daemon=True).start()
+
+    def stop(self):
+        self._stop.set()
+
+    def _run(self):
+        while not self._stop.is_set():
+            try:
+                self.offset = clock_offset(self.address)
+                with _get(self.address, '/player/events', timeout=SILENT) as response:
+                    util.call_in_gui_thread(self._emit, self.reached, True)
+                    kind, data = None, []
+                    for raw in response:
+                        if self._stop.is_set():
+                            return
+                        line = raw.decode('utf-8').rstrip('\r\n')
+                        if line.startswith('event:'):
+                            kind = line[6:].strip()
+                        elif line.startswith('data:'):
+                            data.append(line[5:].lstrip())
+                        elif not line and kind and data:
+                            try:
+                                message = json.loads('\n'.join(data))
+                            except ValueError:
+                                message = None
+                            if message is not None and kind in ('state', 'queue'):
+                                util.call_in_gui_thread(self._emit, getattr(self, kind), message)
+                            kind, data = None, []
+            except Exception as e:
+                if self._stop.is_set():
+                    return
+                log.info(f'[sync] {self.address}: {e}')
+            util.call_in_gui_thread(self._emit, self.reached, False)
+            self._stop.wait(RETRY)
+
+    def _emit(self, signal, value):
+        if not self._stop.is_set():
+            signal.emit(value)
+
+
+class Mirror(QObject):
+    """This window showing another instance's player: its track, position, play state, lyrics and meters; the local
+    pipeline left alone (paused). following(name or '') when it starts and stops."""
+
+    following = pyqtSignal(str)
+
+    def __init__(self, window):
+        super().__init__(window)
+        self.window = window
+        self.entry = None
+        self._stream = None
+        self._state = {}
+        self._queue = []
+        self._queue_seq = None
+        self._shown = None          # (queue_seq, index) of the track shown
+        self._levels = None
+        self._levels_for = None
+        self._timer = QTimer(self, interval=TICK)
+        self._timer.timeout.connect(self._tick)
+        self._ticks = 0
+
+    @property
+    def active(self):
+        return self.entry is not None
+
+    def follow(self, entry):
+        self.stop(quiet=True)
+        self.entry = entry
+        log.info(f'[sync] following {entry["name"]} at {entry["address"]}')
+        window = self.window
+        if window.player.state == 'playing':
+            window.player.pause()
+        self._stream = _Stream(entry['address'], self)
+        self._stream.state.connect(self._got_state)
+        self._stream.queue.connect(self._got_queue)
+        self._stream.reached.connect(self._reached)
+        window.now_playing.setText(f'Following {entry["name"]}...')
+        self.following.emit(entry['name'])
+
+    def stop(self, quiet=False):
+        if self.entry is None:
+            return
+        log.info(f'[sync] no longer following {self.entry["name"]}')
+        self._stream.stop()
+        self._stream.deleteLater()
+        self._stream, self.entry = None, None
+        self._timer.stop()
+        self._state, self._queue, self._queue_seq, self._shown, self._levels, self._levels_for = {}, [], None, None, None, None
+        if quiet:
+            return
+        window = self.window
+        window.player.levels.emit([], [])
+        window._update_track(window.queue.current)          # this computer's own again, where it was left
+        window._state_changed(window.player.state)
+        self.following.emit('')
+
+    # what it tells
+
+    def _reached(self, reached):
+        if not reached and self._state.get('state') == 'playing':      # gone: shown paused where it was
+            self._state = dict(self._state, state='paused', anchor=dict(pos=self._position(), at=time.time() + self._offset))
+            self._apply()
+        if not reached:
+            self.window.browser.status.setText(f'{self.entry["name"]}: not reachable, trying again')
+
+    @property
+    def _offset(self):
+        return self._stream.offset if self._stream is not None else 0.0
+
+    def _got_queue(self, message):
+        self._queue = message.get('queue') or []
+        self._queue_seq = message.get('queue_seq')
+        if self._state:         # the track shown resolved again against this queue
+            self._shown = None
+            self._apply()
+
+    def _got_state(self, state):
+        self._state = state
+        self._apply()
+
+    def _position(self):
+        state = self._state
+        anchor = state.get('anchor') or {}
+        pos = float(anchor.get('pos') or 0)
+        if state.get('state') == 'playing':
+            pos += time.time() - (float(anchor.get('at') or 0) - self._offset)
+        duration = float(state.get('duration') or 0)
+        return max(0.0, min(pos, duration) if duration else pos)
+
+    def _apply(self):
+        window, state = self.window, self._state
+        index = state.get('index', -1)
+        shown = (state.get('queue_seq'), index)
+        if shown != self._shown and self._queue_seq is not None:       # (its queue comes right after the first state)
+            self._shown = shown
+            self._show_track(index)
+        window._state_changed(state.get('state') or 'stopped')
+        self._show_position()
+        if state.get('state') == 'playing':
+            self._timer.start()
+        else:
+            self._timer.stop()
+            window.player.levels.emit([], [])
+
+    def _show_track(self, index):
+        window, state = self.window, self._state
+        ref_ = self._queue[index] if 0 <= index < len(self._queue) else None
+        info = state.get('track')
+        if ref_ is None and info is None:
+            window._update_track(None)
+            return
+        track = window.resolve_ref(ref_) if ref_ is not None else None
+        here = track is not None
+        if track is None:       # not here: its tags only (the cover and lyrics as found online)
+            track = Track(path=os.path.join(util.CONFIG_DIR, 'remote', '-', 'unavailable'), title='', artist='',
+                          albumartist='', album='', genres=[], year=0, track=0, disc=0, duration=0.0, colors=[])
+            track.update({key: value for key, value in (info or {}).items() if value is not None})
+        window._update_track(track, lyrics=False)
+        window.next_up.setText('')
+        name = self.entry['name']
+        window.browser.status.setText(f'Following {name}' + ('' if here else f': {track.display_title} is not available here'))
+        self._levels, self._levels_for = None, (state.get('queue_seq'), index)
+        wanted = self._levels_for
+        address = self.entry['address']
+
+        def fetch():
+            try:
+                with _get(address, f'/player/levels?index={index}', timeout=60) as response:
+                    data = response.read()
+                    if response.headers.get('Content-Encoding') == 'gzip':
+                        data = gzip.decompress(data)
+                levels = _decode_levels(data)
+            except Exception as e:
+                log.info(f'[sync] no levels for {index} from {address}: {e}')
+                levels = None
+            util.call_in_gui_thread(self._got_levels, wanted, levels)
+        threading.Thread(target=fetch, name='levels followed', daemon=True).start()
+
+    def _got_levels(self, wanted, levels):
+        if wanted == self._levels_for:
+            self._levels = levels
+
+    def _show_position(self):
+        window = self.window
+        seconds = self._position()
+        duration = float(self._state.get('duration') or 0)
+        if duration:
+            window._duration = duration
+        window._show_position(seconds)
+
+    def _tick(self):
+        window = self.window
+        self._ticks += 1
+        if self._ticks % 6 == 0:            # the play bar, lyrics: a few times a second
+            self._show_position()
+        if window.isMinimized() or not window.isVisible():
+            return
+        levels = self._levels
+        if levels is None:
+            return
+        frame = int(self._position() / levels['interval'])
+        if not 0 <= frame < levels['frames']:
+            window.player.levels.emit([], [])
+            return
+        rms, peak = levels['rms'][frame * 2:frame * 2 + 2], levels['peak'][frame * 2:frame * 2 + 2]
+        window.player.levels.emit([-value / 2.0 for value in rms], [-value / 2.0 for value in peak])

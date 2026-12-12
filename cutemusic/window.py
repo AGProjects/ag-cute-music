@@ -324,8 +324,10 @@ class MainWindow(QMainWindow):
         self._access_timer.timeout.connect(self._access_look)
         self.library_server = LibraryServer()
         self.discovery = Discovery(self)
-        from cutemusic.sync import PlayerSync
+        from cutemusic.sync import Mirror, PlayerDiscovery, PlayerSync
         self.player_sync = PlayerSync(self)     # this player's state on the LAN (sync.py, doc/player-sync.md)
+        self.player_discovery = PlayerDiscovery(self)       # the other players on the LAN
+        self.mirror = Mirror(self)              # another one followed (Play -> Follow)
         self.downloader = Downloader(self)
         self.downloader.done.connect(self._downloaded)
         self.downloader.idle.connect(self._downloads_idle)
@@ -490,6 +492,7 @@ class MainWindow(QMainWindow):
         self.discovery.changed.connect(self._libraries_found)
         self.discovery.start()
         self.player_sync.start()
+        self.player_discovery.start()
         # the cover view shows what is picked in the library, also while something else plays (until the next track)
         self.browser.selected.connect(lambda track, lines: self.visuals.cover.show_track(track, lines))
         self.browser.set_font_step(self.browser.font_step)      # A− A+ as left last time
@@ -1173,6 +1176,13 @@ class MainWindow(QMainWindow):
         self.repeat_action.setCheckable(True)
         self.repeat_action.setShortcut(QKeySequence('Ctrl+R'))
         self.repeat_action.toggled.connect(self._repeat_toggled)
+        menu.addSeparator()
+        self.follow_menu = menu.addMenu('Follow')       # another player on the LAN, mirrored (sync.py)
+        self.follow_menu.aboutToShow.connect(self._fill_follow_menu)
+        action = menu.addAction('Allow control from the LAN')
+        action.setCheckable(True)
+        action.setChecked(util.settings().value('sync/control', False, type=bool))
+        action.toggled.connect(self._control_toggled)
         menu.addSeparator()
         self.output_menu = menu.addMenu('Output device')
         self.output_menu.aboutToShow.connect(self._fill_output_menu)
@@ -1907,6 +1917,7 @@ class MainWindow(QMainWindow):
     def play_tracks(self, tracks, index=0):
         if not tracks:
             return
+        self.mirror.stop()          # played here: no longer following another player
         self.queue.set(tracks, index)
         self._play_current()
 
@@ -2404,6 +2415,31 @@ class MainWindow(QMainWindow):
         self._prepare_next()
         self._save_queue()
 
+    def _fill_follow_menu(self):
+        menu = self.follow_menu
+        menu.clear()
+        group = QActionGroup(menu)
+        followed = self.mirror.entry['dev'] if self.mirror.active else None
+        action = menu.addAction('This computer', self.mirror.stop)
+        action.setCheckable(True)
+        action.setChecked(followed is None)
+        group.addAction(action)
+        players = sorted(self.player_discovery.players.values(), key=lambda entry: entry['name'].lower())
+        if players:
+            menu.addSeparator()
+        for entry in players:
+            action = menu.addAction(entry['name'], lambda entry=entry: self.mirror.follow(entry))
+            action.setCheckable(True)
+            action.setChecked(entry['dev'] == followed)
+            group.addAction(action)
+        if not players:
+            menu.addAction('No other player on the LAN').setEnabled(False)
+
+    def _control_toggled(self, on):
+        util.settings().setValue('sync/control', on)
+        log.info(f'[sync] control from the LAN {"allowed" if on else "not allowed"}')
+        self.player_sync.control_changed()
+
     def _fill_output_menu(self):
         menu = self.output_menu
         menu.clear()
@@ -2613,7 +2649,16 @@ class MainWindow(QMainWindow):
             self.queue.move(1)
             self._play_current()
 
+    def _following(self):
+        """Following another player (Play -> Follow): its controls are its own for now (said in the status line)."""
+        if self.mirror.active:
+            self.browser.status.setText(f'Following {self.mirror.entry["name"]}: Play -> Follow -> This computer to play here')
+            return True
+        return False
+
     def toggle(self):
+        if self._following():
+            return
         log.info(f'[ui] play/pause ({self.player.state}, at {self._position_seconds:.1f} s)')
         if self.player.state == 'stopped':
             if self.queue.current is not None:
@@ -2624,11 +2669,15 @@ class MainWindow(QMainWindow):
             self.player.toggle()
 
     def stop(self):
+        if self._following():
+            return
         log.info('[ui] stop')
         self.player.stop()
         self._update_track(None)
 
     def next(self):
+        if self._following():
+            return
         log.info('[ui] next')
         if self.queue.move(1) is not None:
             self._play_current()
@@ -2643,6 +2692,8 @@ class MainWindow(QMainWindow):
                 self._follow_in_library()
 
     def previous(self):
+        if self._following():
+            return
         log.info(f'[ui] previous (at {self._position_seconds:.1f} s)')
         if self._position_seconds > 3 or self.queue.peek(-1) is None:
             self._seek(0)
@@ -2673,6 +2724,8 @@ class MainWindow(QMainWindow):
         self._seek(self._position_seconds + seconds)
 
     def _seek(self, seconds):
+        if self._following():
+            return
         self.player.seek(seconds)
         self._position_seconds = max(0.0, seconds)
         if self.mpris is not None:
@@ -2689,6 +2742,11 @@ class MainWindow(QMainWindow):
                 current['duration'] = duration      # the tags had none
         if time.monotonic() - self._saved_at > 10:
             self._save_queue()
+        self._show_position(seconds)
+
+    def _show_position(self, seconds):
+        """The play bar, the views and the dock at seconds (of _duration): the local player's, or the one followed."""
+        self._position_seconds = seconds
         self.visuals.set_position(seconds, self._duration)
         if self.dock.isVisible():
             self.dock.set_position(seconds, self._duration)
@@ -4019,6 +4077,8 @@ class MainWindow(QMainWindow):
         self.library_server.stop()
         self.web.stop()
         self.discovery.stop()
+        self.mirror.stop(quiet=True)
+        self.player_discovery.stop()
         self.player_sync.stop()
         if self.mpris is not None:
             self.mpris.close()
