@@ -1,3 +1,11 @@
+ag-cute-music (2.1.0) unstable; urgency=medium
+
+  * Player sync on the LAN: follow another player, control it, one shared queue
+  * Handoff: move the music to another device's output, songs only on the old one fetched from it
+  * Mobile: follows, controls and is followed by the desktop players; Play on… and the device sheet
+
+ -- AG Projects <support@ag-projects.com>  Sat, 12 Dec 2026 10:05:36 -0300
+
 ag-cute-music (2.0.4) unstable; urgency=medium
 
   * Music on the device on iOS; Libraries reworked; demo server
