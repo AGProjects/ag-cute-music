@@ -1,21 +1,24 @@
-"""Sonos rooms as outputs (doc/sonos.md): the music goes on there as a file the room fetches, not as a stream.
+"""Sonos rooms as outputs (doc/sonos.md): the music goes on there as files the room fetches, not as a stream.
 
-Sonos players are UPnP renderers: told a URL (AVTransport's SetAVTransportURI), they fetch the file themselves and
-play it, so what reaches them is the file as it is (bit-perfect, no capture, no lag added). A room is chosen as
-an output named "Sonos: <room>" (Player.set_output): the playbin is left at NULL and a Renderer drives the room
-instead -- play, pause, seek, volume and mute as SOAP calls, the position and the end of a song read back every
-POLL s. The window does not know the difference: the Player's signals are the same (started, finished, position,
-state_changed), the queue moves on at each end (no gapless: a short gap between songs, Sonos fetching the next).
+Sonos players are UPnP renderers with a queue of their own. A room chosen ("Sonos: <room>", Player.set_output) is
+given this player's queue, from the song playing on: the room's queue is replaced by it (AddURIToQueue, each song
+a URL), and plays it itself (x-rincon-queue:), gapless, on its own whatever this computer does meanwhile. This
+computer is the room's remote: play, pause, seek, next (a jump in the room's queue), volume and mute as SOAP calls,
+the queue's changes made there too, and the room looked at every POLL s for its position, the song it plays (the
+window's queue moved on with it: Player.started) and the end of its queue (Player.finished).
 
-- Rooms: SSDP (ZonePlayer:1) finds the players, one's ZoneGroupTopology tells the rooms, their groups and their
+- Rooms: SSDP (ZonePlayer:1) finds a player, its ZoneGroupTopology tells the rooms, their groups and their
   coordinators (a stereo pair is one room; a room grouped with others is played through its group's coordinator:
   the whole group plays). Hosts may be named by hand too (settings sonos/hosts, CUTEMUSIC_SONOS_HOSTS: a few IP
   addresses, comma separated), for networks where multicast does not pass (a VPN).
-- Files: served by a FileServer of this module (port 47103, else any free one) to the Sonos players only, each
-  file under a random token, with Range. Formats Sonos does not play (Opus, APE, WavPack, DSD...) and rates over
-  48 kHz are transcoded first to FLAC (16 bit, 44.1 or 48 kHz) into ~/.ag-cute-music/sonos/ (the last KEEP kept).
-- Meters: the room gives no levels; the song's precomputed ones (levels.py) are shown at the position the room
-  reports, as a follower shows another player's. No spectrum.
+- Where the room fetches each song from: the device that has it. A song of a library on the LAN not fetched here:
+  that library (its /file, ?client= this computer's id: its access rules apply, as to this computer); a file
+  here: the FileServer of this module (port 47103, else any free one), to the Sonos players only, a random token
+  each, with Range. Formats Sonos does not play (Opus, APE, WavPack, DSD...) and rates over 48 kHz, of the files
+  here: converted to FLAC (16 bit, 44.1 or 48 kHz) when the room first asks for them (the next ones ahead), into
+  ~/.ag-cute-music/sonos/ (the last KEEP kept).
+- Meters: the room gives no levels; the song's precomputed ones (levels.py, or its library's /levels) are shown at
+  the position the room reports. No spectrum.
 - Volume: the room's own (0..100, Sonos's scale is already as heard), its group's when grouped. The room's volume
   is reported when it is chosen and when it changes there (the Sonos app), so the window's slider follows it.
 """
@@ -195,7 +198,8 @@ def _topology(address):
         names = sorted(member['name'] for member in members)
         for member in members:
             if member['name'] and member['address']:
-                rooms[member['name']] = dict(member, coordinator=head['address'], group=names)
+                rooms[member['name']] = dict(member, coordinator=head['address'], coordinator_uuid=head['uuid'],
+                                             group=names)
     return rooms
 
 
@@ -264,6 +268,12 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             return
         parts = urllib.parse.urlsplit(self.path).path.split('/')
         path = server.files.get(parts[2]) if len(parts) > 3 and parts[1] == 's' else None
+        if callable(path):      # (converted when first asked for)
+            try:
+                path = path()
+            except Exception as e:
+                log.warning(f'[sonos] {e}')
+                path = None
         if path is None or not os.path.isfile(path):
             self.send_error(404)
             return
@@ -318,7 +328,7 @@ class FileServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
         except OSError:
             super().__init__(('', 0), _Handler)
         self.port = self.server_address[1]
-        self.files = {}         # {token: path}, the last 200
+        self.files = {}         # {token: path, or what makes it}, the last 2000
         threading.Thread(target=self.serve_forever, name='sonos files', daemon=True).start()
         log.info(f'[sonos] files served to the rooms on port {self.port}')
 
@@ -329,16 +339,17 @@ class FileServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
         known = rooms()
         return {room['address'] for room in known.values()} | {room['coordinator'] for room in known.values()} | set(_hosts())
 
-    def url(self, path, toward):
-        """The URL of path for the player at toward (this computer's address as seen from there)."""
+    def url(self, path, toward, name=None):
+        """The URL of path (or a function that makes it, called when first asked for) for the player at toward (this
+        computer's address as seen from there); name: the file name in it (its extension: what Sonos goes by)."""
         token = secrets.token_urlsafe(12)
         self.files[token] = path
-        while len(self.files) > 200:
+        while len(self.files) > 2000:
             self.files.pop(next(iter(self.files)))
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
             sock.connect((toward, 1400))
             own = sock.getsockname()[0]
-        return f'http://{own}:{self.port}/s/{token}/{urllib.parse.quote(os.path.basename(path))}'
+        return f'http://{own}:{self.port}/s/{token}/{urllib.parse.quote(name or os.path.basename(path))}'
 
 
 _server = None
@@ -431,44 +442,43 @@ def _cover(path):
     return os.path.join(folder, images[0]) if len(images) == 1 else None
 
 
-def _didl(url, path, media, cover_url, kind):
-    tags = {}
-    try:
-        import mutagen
-        easy = mutagen.File(path, easy=True)
-        tags = {key: (easy.get(key) or [''])[0] for key in ('title', 'artist', 'album')} if easy is not None else {}
-    except Exception:
-        pass
-    title = tags.get('title') or os.path.splitext(os.path.basename(path))[0]
-    duration = getattr(getattr(media, 'info', None), 'length', 0) or 0
+def _didl(url, entry, cover_url, kind):
+    title = entry.get('title') or os.path.splitext(os.path.basename(entry.get('path') or ''))[0]
     art = f'<upnp:albumArtURI>{escape(cover_url)}</upnp:albumArtURI>' if cover_url else ''
     return ('<DIDL-Lite xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/" '
             'xmlns:r="urn:schemas-rinconnetworks-com:metadata-1-0/" xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/">'
             '<item id="-1" parentID="-1" restricted="true">'
-            f'<dc:title>{escape(title)}</dc:title><dc:creator>{escape(tags.get("artist") or "")}</dc:creator>'
-            f'<upnp:album>{escape(tags.get("album") or "")}</upnp:album>{art}'
+            f'<dc:title>{escape(title)}</dc:title><dc:creator>{escape(entry.get("artist") or "")}</dc:creator>'
+            f'<upnp:album>{escape(entry.get("album") or "")}</upnp:album>{art}'
             '<upnp:class>object.item.audioItem.musicTrack</upnp:class>'
-            f'<res protocolInfo="http-get:*:{kind}:*" duration="{_clock(duration)}">{escape(url)}</res>'
+            f'<res protocolInfo="http-get:*:{kind}:*" duration="{_clock(entry.get("duration") or 0)}">{escape(url)}</res>'
             '</item></DIDL-Lite>')
 
 
 # A room played on
 
 class Renderer(QObject):
-    """A room driven as the player's output. Asked from the GUI thread (play, pause, resume, seek, stop, volume,
-    mute, close), done in a thread of its own: play, pause, resume and stop in order; seek, volume and mute
-    coalesced (only the last one asked for is sent: a slider dragged is one call, not a backlog of them).
+    """A room driven as the player's output: its queue made of this player's, from the song playing on.
 
-    Signals: playing(path) the first time the room plays a file, ended() at its end, lost(why) when the room plays
-    something else now (another app took it) or cannot be reached, failed(why) when a file cannot be played there,
-    volume(0..100) when chosen and changed there, status(text) what the room is doing while it is not yet doing what
-    was asked (converting, loading, buffering), '' once it is.
+    Entries: [{path: the file here (a remote one's cache path, not there yet), url: where else the room can fetch it
+    (a library on the LAN) or None, title, artist, album, duration, cover: its cover's URL elsewhere or None, levels:
+    its levels' URL elsewhere or None}], the first one the song to play.
+
+    Asked from the GUI thread (play, upcoming, pause, resume, seek, stop, volume, mute, close), done in a thread of
+    its own: play, pause, resume and stop in order; seek, the upcoming songs, volume and mute coalesced (only the last
+    one asked for is done: a slider dragged is one call, not a backlog). The room's queue is filled a few songs at a
+    time between looks (the first one at once: it plays while the rest go in).
+
+    Signals: playing(path) when the room starts a song of its queue (the first one, then each next), ended() at the
+    end of its queue, lost(why) when the room plays something else now (another app took it) or cannot be reached,
+    failed(why) when it cannot be played there, volume(0..100) when chosen and changed there, status(text) what the
+    room is doing while it is not yet doing what was asked (loading, buffering), '' once it is.
 
     The position: the room reports whole seconds (RelTime). It is carried on here between looks and set again only
     when a look says it is off: when the reported second changes, the position then is that second plus half the
     time since the look before (looks every LOOK_FAST s while waiting for the room, POLL s while playing). While the
-    room has not done what was asked (Play: TRANSITIONING, buffering) the position stays where it was: what is shown
-    does not run ahead of what is heard."""
+    room has not done what was asked (TRANSITIONING: buffering) the position stays where it was: what is shown does
+    not run ahead of what is heard."""
 
     playing = pyqtSignal(str)
     ended = pyqtSignal()
@@ -477,38 +487,50 @@ class Renderer(QObject):
     volume = pyqtSignal(int)
     status = pyqtSignal(str)
 
+    ADD = 5             # songs added to the room's queue between two looks
+
     def __init__(self, room, parent=None):
         super().__init__(parent)
         self.room = room
-        self.path = None                # the file the room plays (the one asked for, not a transcoded one)
+        self.path = None                # the song the room plays (its path here)
         self.duration = 0.0
         self.levels = None              # its precomputed levels ({interval, frames, rms, peak}), once worked out
         self._anchor = (0.0, time.monotonic(), False)       # (position, when, playing)
         self._lock = threading.Lock()
         self._commands = _queue.Queue()
-        self._wanted = {}               # seek, volume, mute: the last asked for, not sent yet
+        self._wanted = {}               # seek, upcoming, volume, mute: the last asked for, not done yet
         self._address = None            # the coordinator played through
+        self._uuid = None               # its id (its queue: x-rincon-queue:<uuid>#0)
         self._group = 1
-        self._uri = None                # the URL given to the room
-        self._token = None              # its token (how the room's TrackURI is known as ours)
-        self._played = False            # the room was seen playing it
+        self._entries = []              # the room's queue as it is to be: entry i its track i + 1
+        self._added = 0                 # how many of them are in it
+        self._index = -1                # the one it plays
+        self._loaded = False            # the room plays its queue, as given here
+        self._played = False            # the room was seen playing since it was loaded
         self._expect = None             # (transport state asked for, until when it is waited for)
         self._said = ''                 # the last status told
         self._last_rel = None           # (the last second reported, when it was looked at)
         self._volume = None
         self._volume_sent = 0.0         # when the last volume went: the room's then not taken back for a while
         self._muted = None
+        self._looks = 0
         self._thread = threading.Thread(target=self._run, name=f'sonos {room}', daemon=True)
         self._thread.start()
 
     # GUI thread
 
-    def play(self, path, start=0.0, paused=False):
+    def play(self, entries, start=0.0, paused=False):
+        """entries[0] played from start (s); the rest after it."""
         with self._lock:
-            self.path, self.levels, self.duration = path, None, 0.0
+            self.path, self.levels, self.duration = entries[0]['path'], None, float(entries[0].get('duration') or 0)
             self._anchor = (start, time.monotonic(), False)     # (running once the room plays)
             self._wanted.pop('seek', None)
-        self._commands.put(('play', path, start, paused))
+            self._wanted.pop('upcoming', None)
+        self._commands.put(('play', [dict(entry) for entry in entries], start, paused))
+
+    def upcoming(self, entries):
+        """The songs after the one playing, as they are now (the queue changed): the room's queue made so."""
+        self._want('upcoming', [dict(entry) for entry in entries])
 
     def pause(self):
         self._set_anchor(False)
@@ -528,6 +550,7 @@ class Renderer(QObject):
             self.path, self.levels = None, None
             self._anchor = (0.0, time.monotonic(), False)
             self._wanted.pop('seek', None)
+            self._wanted.pop('upcoming', None)
         self._commands.put(('stop',))
 
     def set_volume(self, value):
@@ -572,14 +595,16 @@ class Renderer(QObject):
             self.status.emit(text)
 
     def _interval(self):
-        if self._uri is None:
+        if self._loaded and self._added < len(self._entries):
+            return 0.05             # (the queue still being filled)
+        if not self._loaded:
             return 2.0
         if self._expect is not None:
             return LOOK_FAST
         return POLL if self._anchor[2] else 2.0
 
     def _run(self):
-        looks = 0
+        last_look = 0.0
         while True:
             try:
                 command = self._commands.get(timeout=self._interval())
@@ -590,20 +615,25 @@ class Renderer(QObject):
             try:
                 if command:
                     self._do(*command)
-                if self._uri is not None and self._commands.empty():
-                    looks += 1
-                    self._look(volume=looks % VOLUME_LOOK == 1)
+                if self._loaded and self._commands.empty():
+                    if self._added < len(self._entries):
+                        self._fill(self.ADD)
+                    now = time.monotonic()
+                    wait = LOOK_FAST if self._expect is not None else POLL if self._anchor[2] else 2.0
+                    if now - last_look >= wait - 0.01:
+                        last_look = now
+                        self._look()
             except SonosError as e:
                 log.warning(f'[sonos] {self.room}: {e}')
                 self._expect = None
                 if e.unreachable:
-                    if self._uri is not None or (command and command[0] in ('play', 'resume')):
-                        self._uri = None
+                    if self._loaded or (command and command[0] in ('play', 'resume')):
+                        self._loaded = False
                         self._set_anchor(False)
                         self._say('')
                         self.lost.emit(f'Sonos {self.room}: not reachable')
                 elif command and command[0] in ('play', 'resume'):
-                    self._uri = None
+                    self._loaded = False
                     self._say('')
                     self.failed.emit(str(e))
         self._say('')
@@ -617,7 +647,9 @@ class Renderer(QObject):
         if room is None:
             raise SonosError(f'room {self.room} not found', unreachable=True)
         if room['coordinator'] != self._address:
-            self._address, self._group = room['coordinator'], len(room['group'])
+            if self._address is not None:
+                self._loaded = False        # (another coordinator now: its queue is another one)
+            self._address, self._uuid, self._group = room['coordinator'], room['coordinator_uuid'], len(room['group'])
             log.info(f'[sonos] {self.describe()}')
             try:
                 self._report_volume(force=True)
@@ -633,23 +665,24 @@ class Renderer(QObject):
             return
         address = self._find()
         if op == 'play':
-            path, start, paused = args
-            self._load(address, path, start, paused)
+            entries, start, paused = args
+            self._play(address, entries, start, paused)
         elif op == 'pause':
-            if self._uri is not None:
+            if self._loaded:
                 self._expecting('PAUSED_PLAYBACK')
                 _soap(address, 'AVTransport', 'Pause', InstanceID=0)
         elif op == 'resume':
-            if self._uri is None and self.path:         # (lost meanwhile, or ended: loaded again where it was)
-                self._load(address, self.path, self.position_now(), False)
-            elif self._uri is not None:
+            if not self._loaded and self._entries and 0 <= self._index < len(self._entries):
+                # (lost meanwhile, or ended: loaded again where it was)
+                self._play(address, self._entries[self._index:], self.position_now(), False)
+            elif self._loaded:
                 self._expecting('PLAYING')
                 _soap(address, 'AVTransport', 'Play', InstanceID=0, Speed=1)
         elif op == 'stop':
             self._expect = None
             self._say('')
-            if self._uri is not None:
-                self._uri = None
+            if self._loaded:
+                self._loaded = False
                 try:
                     _soap(address, 'AVTransport', 'Stop', InstanceID=0)
                 except SonosError as e:
@@ -657,7 +690,9 @@ class Renderer(QObject):
         elif op == 'wanted':
             with self._lock:
                 wanted, self._wanted = self._wanted, {}
-            if 'seek' in wanted and self._uri is not None:
+            if 'upcoming' in wanted and self._loaded:
+                self._upcoming(address, wanted['upcoming'])
+            if 'seek' in wanted and self._loaded:
                 if self._anchor[2]:
                     self._expecting('PLAYING')      # (TRANSITIONING while it fetches from there: held)
                     self._set_anchor(False)
@@ -676,28 +711,78 @@ class Renderer(QObject):
                 else:
                     _soap(address, 'RenderingControl', 'SetMute', InstanceID=0, Channel='Master', DesiredMute=int(self._muted))
 
-    def _load(self, address, path, start, paused):
-        media = _info(path)
-        served = path
-        if _needs_transcoding(path, media):
-            rate = int(getattr(getattr(media, 'info', None), 'sample_rate', 0) or 0)
-            self._say(f'Converting {os.path.basename(path)} for {self.room}...')
-            served = _transcoded(path, 44100 if rate and rate % 44100 == 0 else 48000)
-        server = file_server()
-        url = server.url(served, address)
-        cover = _cover(path)
-        cover_url = server.url(cover, address) if cover else ''
-        from cutemusic.sharing import TYPES
-        kind = TYPES.get(os.path.splitext(served)[1].lower(), 'audio/flac')
-        with self._lock:
-            if self.path != path:       # (another one asked for meanwhile)
-                return
-            self.duration = float(getattr(getattr(media, 'info', None), 'length', 0) or 0)
-        self._uri, self._token, self._played, self._last_rel = url, url.split('/')[4], False, None
-        self._say(f'Loading on {self.room}...')
-        self._expecting('PLAYING' if not paused else 'STOPPED', 8.0)
-        _soap(address, 'AVTransport', 'SetAVTransportURI', timeout=10, InstanceID=0, CurrentURI=url,
-              CurrentURIMetaData=_didl(url, path, media, cover_url, kind))
+    # the room's queue
+
+    def _url(self, address, entry):
+        """(the URL the room fetches entry from, its MIME type, its cover's URL); None when it has none."""
+        path, server = entry['path'], file_server()
+        cover = _cover(path) if path and os.path.isfile(path) else None
+        cover_url = server.url(cover, address) if cover else entry.get('cover') or ''
+        if path and os.path.isfile(path):
+            media = _info(path)
+            if _needs_transcoding(path, media):
+                rate = int(getattr(getattr(media, 'info', None), 'sample_rate', 0) or 0)
+                rate = 44100 if rate and rate % 44100 == 0 else 48000
+                name = os.path.splitext(os.path.basename(path))[0] + '.flac'
+                return server.url(lambda: _transcoded(path, rate), address, name), 'audio/flac', cover_url
+            from cutemusic.sharing import TYPES
+            return server.url(path, address), TYPES.get(os.path.splitext(path)[1].lower(), 'audio/mpeg'), cover_url
+        if entry.get('url'):
+            from cutemusic.sharing import TYPES
+            return entry['url'], TYPES.get(os.path.splitext(path or '')[1].lower(), 'audio/mpeg'), cover_url
+        return None
+
+    def _add(self, address, entry, number):
+        found = self._url(address, entry)
+        if found is None:
+            raise SonosError(f'{os.path.basename(entry.get("path") or "")}: nowhere to fetch it from')
+        url, kind, cover_url = found
+        _soap(address, 'AVTransport', 'AddURIToQueue', timeout=10, InstanceID=0, EnqueuedURI=url,
+              EnqueuedURIMetaData=_didl(url, entry, cover_url, kind), DesiredFirstTrackNumberEnqueued=number,
+              EnqueueAsNext=0)
+
+    def _fill(self, count):
+        """count more of the entries into the room's queue (up to the end)."""
+        while count > 0 and self._added < len(self._entries):
+            try:
+                self._add(self._address, self._entries[self._added], self._added + 1)
+            except SonosError as e:
+                if e.unreachable:
+                    raise
+                log.warning(f'[sonos] {self.room}: {e}: left out')
+                del self._entries[self._added]
+                continue
+            self._added += 1
+            count -= 1
+
+    def _play(self, address, entries, start, paused):
+        """entries[0] from start: a jump in the room's queue when it has them as they are, else the room's queue
+        made of them."""
+        paths = [entry['path'] for entry in entries]
+        have = [entry['path'] for entry in self._entries]
+        at = None
+        if self._loaded and paths[0] in have:
+            index = have.index(paths[0])
+            if have[index:] == paths:
+                at = index
+        if at is None:
+            self._say(f'Loading on {self.room}...')
+            self._expecting('PLAYING' if not paused else 'STOPPED', 10.0)
+            _soap(address, 'AVTransport', 'RemoveAllTracksFromQueue', InstanceID=0)
+            self._entries, self._added, self._index = entries, 0, 0
+            self._fill(1)
+            if not self._added:
+                raise SonosError(f'{os.path.basename(paths[0])} cannot be played there')
+            _soap(address, 'AVTransport', 'SetAVTransportURI', InstanceID=0,
+                  CurrentURI=f'x-rincon-queue:{self._uuid}#0', CurrentURIMetaData='')
+            at = 0
+            log.info(f'[sonos] {self.room}: its queue made of {len(entries)} songs')
+        else:
+            self._expecting('PLAYING' if not paused else 'PAUSED_PLAYBACK', 6.0)
+            while self._added <= at:
+                self._fill(1)
+        self._loaded, self._played, self._index, self._last_rel = True, False, at, None
+        _soap(address, 'AVTransport', 'Seek', InstanceID=0, Unit='TRACK_NR', Target=at + 1)
         if start > 0.5:
             try:
                 _soap(address, 'AVTransport', 'Seek', InstanceID=0, Unit='REL_TIME', Target=_clock(start))
@@ -712,31 +797,69 @@ class Renderer(QObject):
         else:
             self._expect = None
             self._say('')
-        log.info(f'[sonos] {self.room}: {os.path.basename(path)}' + (f' from {start:.1f} s' if start > 0.5 else '') +
-                 (' (paused)' if paused else '') + (f', as {os.path.basename(served)}' if served != path else ''))
-        threading.Thread(target=self._work_out_levels, args=(path,), name='sonos levels', daemon=True).start()
+        log.info(f'[sonos] {self.room}: song {at + 1}, {os.path.basename(paths[0])}' +
+                 (f' from {start:.1f} s' if start > 0.5 else '') + (' (paused)' if paused else ''))
+        self._levels_of(self._entries[at])
 
-    def _work_out_levels(self, path):
-        from cutemusic.levels import levels
-        from cutemusic.sync import _decode_levels
-        data = levels(path)
-        decoded = _decode_levels(data) if data else None
-        with self._lock:
-            if self.path == path:
-                self.levels = decoded
+    def _upcoming(self, address, entries):
+        """The songs after the one playing made as entries (those already there and the same kept)."""
+        index = self._index
+        have = [entry['path'] for entry in self._entries[index + 1:]]
+        wanted = [entry['path'] for entry in entries]
+        if have == wanted:
+            return
+        same = 0
+        while same < min(len(have), len(wanted)) and have[same] == wanted[same]:
+            same += 1
+        first = index + 1 + same            # the first entry to change
+        if self._added > first:
+            _soap(address, 'AVTransport', 'RemoveTrackRangeFromQueue', InstanceID=0, UpdateID=0,
+                  StartingIndex=first + 1, NumberOfTracks=self._added - first)
+            self._added = first
+        self._entries = self._entries[:first] + entries[same:]
+        log.info(f'[sonos] {self.room}: {len(entries)} songs next ({len(entries) - same} changed)')
 
-    def _look(self, volume=False):
+    def _levels_of(self, entry):
+        path = entry['path']
+
+        def work():
+            from cutemusic.sync import _decode_levels
+            data = None
+            if path and os.path.isfile(path):
+                from cutemusic.levels import levels
+                data = levels(path)
+            elif entry.get('levels'):
+                try:
+                    request = urllib.request.Request(entry['levels'], headers={'Accept-Encoding': 'gzip'})
+                    with urllib.request.urlopen(request, timeout=20) as response:
+                        data = response.read()
+                        if response.headers.get('Content-Encoding') == 'gzip':
+                            import gzip
+                            data = gzip.decompress(data)
+                except (OSError, ValueError) as e:
+                    log.info(f'[sonos] levels of {os.path.basename(path or "")}: {e}')
+            decoded = _decode_levels(data) if data else None
+            with self._lock:
+                if self.path == path:
+                    self.levels = decoded
+        threading.Thread(target=work, name='sonos levels', daemon=True).start()
+
+    # looking at the room
+
+    def _look(self):
         address = self._address
         now = time.monotonic()
+        self._looks += 1
         transport = _soap(address, 'AVTransport', 'GetTransportInfo', InstanceID=0).get('CurrentTransportState')
         info = _soap(address, 'AVTransport', 'GetPositionInfo', InstanceID=0)
-        uri = info.get('TrackURI') or ''
         position, duration = _seconds(info.get('RelTime')), _seconds(info.get('TrackDuration'))
-        if duration:
-            self.duration = duration
+        try:
+            track = int(info.get('Track') or 0)
+        except ValueError:
+            track = 0
         expect = self._expect
         if expect is not None:
-            if transport == expect[0] or (expect[0] == 'PLAYING' and transport == 'PLAYING'):
+            if transport == expect[0]:
                 self._expect = expect = None
                 self._say('')
             elif now < expect[1]:
@@ -751,12 +874,37 @@ class Renderer(QObject):
                     self._say(f'{self.room} is slow to start...')
                     return
                 self._say('')
-        if uri and self._token not in uri:
-            log.info(f'[sonos] {self.room} plays something else now ({uri[:80]})')
-            self._uri = None
-            self._set_anchor(False)
-            self.lost.emit(f'{self.room} plays something else now')
+        if self._looks % VOLUME_LOOK == 1:
+            media = _soap(address, 'AVTransport', 'GetMediaInfo', InstanceID=0).get('CurrentURI') or ''
+            if not media.startswith(f'x-rincon-queue:{self._uuid}'):
+                log.info(f'[sonos] {self.room} plays something else now ({media[:80]})')
+                self._loaded = False
+                self._set_anchor(False)
+                self.lost.emit(f'{self.room} plays something else now')
+                return
+            self._report_volume()
+        if transport == 'STOPPED' and self._played and self._anchor[2]:
+            # it played and stopped by itself: the end of its queue (it is back on its first song, stopped)
+            self._loaded = False
+            self._set_anchor(False, 0.0)
+            log.info(f'[sonos] {self.room}: the end of its queue')
+            self.ended.emit()
             return
+        if (transport in ('PLAYING', 'PAUSED_PLAYBACK') and track and track - 1 != self._index
+                and track - 1 < len(self._entries)):
+            # the room went on to another song of its queue (the next, or chosen in the Sonos app)
+            self._index = track - 1
+            entry = self._entries[self._index]
+            with self._lock:
+                self.path, self.levels = entry['path'], None
+            self._last_rel = None
+            self._set_anchor(transport == 'PLAYING', position)
+            self._levels_of(entry)
+            log.info(f'[sonos] {self.room}: song {track}, {os.path.basename(entry["path"] or "")}')
+            if self._played:
+                self.playing.emit(entry['path'])
+        if duration:
+            self.duration = duration
         if transport == 'PLAYING':
             if not self._played:
                 self._played = True
@@ -765,14 +913,6 @@ class Renderer(QObject):
         elif transport == 'PAUSED_PLAYBACK':
             self._last_rel = None
             self._set_anchor(False, position if abs(self.position_now() - position) > 1.2 else None)
-        elif transport == 'STOPPED' and self._played and self._anchor[2]:
-            # it played and stopped by itself: the song's end
-            self._uri = None
-            self._set_anchor(False, 0.0)
-            self.ended.emit()
-            return
-        if volume:
-            self._report_volume()
 
     def _follow(self, position, now):
         """The position carried on here set from the room's whole second, when it is off."""
@@ -782,8 +922,6 @@ class Renderer(QObject):
             estimate = position + (now - last[1]) / 2       # (the second changed between the two looks)
             if abs(shown - estimate) > 0.3:
                 self._set_anchor(True, estimate)
-            elif not was_playing:
-                self._set_anchor(True)
         elif not was_playing:
             # just started: where it was held, when the room's second agrees, else that second
             self._set_anchor(True, shown if position - 0.05 <= shown < position + 1.0 else position)

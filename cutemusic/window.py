@@ -746,6 +746,7 @@ class MainWindow(QMainWindow):
         self.player.started.connect(self._started)
         self.player.volume_reported.connect(self._room_volume)
         self.player.remote_status.connect(self._room_status)
+        self.player.room_queue = self._room_queue
         self.player.finished.connect(self._finished)
         self.player.error.connect(self._error)
         self.scanner.progress.connect(self.browser.status.setText)
@@ -1981,8 +1982,9 @@ class MainWindow(QMainWindow):
         if track is None:
             self.stop()
             return
-        if track.get('remote') and not os.path.exists(track.path):
-            # from a library on the LAN: fetched into the cache first, played when there (_downloaded)
+        if track.get('remote') and not os.path.exists(track.path) and not self.player.remote_output:
+            # from a library on the LAN: fetched into the cache first, played when there (_downloaded); a Sonos
+            # room fetches it from there itself
             self.player.stop()
             self._update_track(track)
             from cutemusic.sharing import known_libraries, on_lan
@@ -2018,7 +2020,8 @@ class MainWindow(QMainWindow):
     def _prepare_next(self):
         # called after every change of the queue: the next track for the gapless start, and the Queue tab
         following = self.queue.peek(1)
-        if following is not None and following.get('remote') and not os.path.exists(following.path):
+        if (following is not None and following.get('remote') and not os.path.exists(following.path)
+                and not self.player.remote_output):
             self.player.set_next_file(None)         # fetched now; the next one when it is there (_downloaded)
             if following.path not in self._fetching:
                 self._fetching.add(following.path)
@@ -4124,6 +4127,34 @@ class MainWindow(QMainWindow):
         self._mpris_update()
 
     _room_said = ''
+
+    ROOM_QUEUE = 300        # songs a Sonos room is given at most
+
+    def _room_queue(self):
+        """The queue from the song playing on, as a Sonos room is given it (sonos.Renderer): a file here as it is, a
+        song of a library on the LAN not fetched here with where the room fetches it (the library's /file, this
+        computer's client id: its access rules apply as to this computer), its cover and levels."""
+        from cutemusic.sharing import library_id
+        queue, entries = self.queue, []
+        if queue.position < 0:
+            return entries
+        for index in queue.order[queue.position:queue.position + self.ROOM_QUEUE]:
+            track = queue.tracks[index]
+            entry = dict(path=track.path, url=None, title=track.get('title'), artist=track.get('artist'),
+                         album=track.get('album'), duration=track.get('duration'), cover=None, levels=None)
+            if track.get('remote') and track.get('rel') and not os.path.exists(track.path):
+                base = track['remote'].rstrip('/')
+
+                def at(endpoint, track=track, base=base):
+                    return f'{base}/{endpoint}?' + urllib.parse.urlencode(
+                        dict(path=track['rel'], client=library_id(), name=os.path.basename(track['rel'])))
+                entry.update(url=at('file'))
+                if '/queue/' not in base:       # (a library: its covers and levels; a player handing over: none)
+                    entry.update(cover=at('cover'), levels=at('levels'))
+            elif not os.path.exists(track.path):
+                continue
+            entries.append(entry)
+        return entries
 
     def _room_status(self, text):
         """A Sonos room converting, loading, buffering: said in the status line until it plays (then cleared, unless

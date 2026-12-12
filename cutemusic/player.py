@@ -271,6 +271,8 @@ class Player(QObject):
 
     _renderer = None        # the Sonos room played on (sonos.Renderer: the playbin left at NULL), None: here
     _ticks = 0
+    room_queue = None       # () -> the queue from the song playing on, as a Sonos room is given it (the window's:
+                            # [{path, url, title, artist, album, duration, cover, levels}], sonos.Renderer)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -621,7 +623,19 @@ class Player(QObject):
         self.output = name
         log.info(f'[player] output: {name}' + (f', from {position:.1f} s' if uri and state != 'stopped' else ''))
         if uri and state != 'stopped':
-            renderer.play(_local_path(uri), position, paused=state == 'paused')
+            renderer.play(self._room_entries(_local_path(uri)), position, paused=state == 'paused')
+
+    def _room_entries(self, path):
+        """The queue from path on, as the room is given it (path alone when the window does not tell it)."""
+        entries = None
+        if self.room_queue is not None:
+            try:
+                entries = self.room_queue()
+            except Exception as e:
+                log.warning(f'[player] the queue for the room: {e!r}')
+        if not entries or entries[0]['path'] != path:
+            entries = [dict(path=path)]
+        return entries
 
     def _leave_room(self):
         renderer, self._renderer = self._renderer, None
@@ -634,7 +648,9 @@ class Player(QObject):
         self.levels.emit([], [])
 
     def _room_playing(self, path):
-        if self.uri:
+        # the room started a song of its queue (the first one, or the next: the window's queue moves on)
+        if path:
+            self.uri = QUrl.fromLocalFile(path).toString(QUrl.ComponentFormattingOption.FullyEncoded)
             self.started.emit(self.uri)
 
     def _room_ended(self):
@@ -730,7 +746,7 @@ class Player(QObject):
                 self._gapless_uri = None
             self.uri = uri
             self._start = None
-            self._renderer.play(_local_path(uri), start, paused)
+            self._renderer.play(self._room_entries(_local_path(uri)), start, paused)
             self._set_state('paused' if paused else 'playing')
             return
         if not self.available:
@@ -754,6 +770,12 @@ class Player(QObject):
         self.play_uri(QUrl.fromLocalFile(path).toString(QUrl.ComponentFormattingOption.FullyEncoded), start, paused)
 
     def set_next_file(self, path):
+        if self._renderer is not None:      # (the queue changed: the room's made the same)
+            if self.uri and self.state != 'stopped':
+                entries = self._room_entries(_local_path(self.uri))
+                if len(entries) > 1 or path is None:
+                    self._renderer.upcoming(entries[1:])
+            return
         with self._lock:
             self._next_uri = QUrl.fromLocalFile(path).toString(QUrl.ComponentFormattingOption.FullyEncoded) if path else None
 

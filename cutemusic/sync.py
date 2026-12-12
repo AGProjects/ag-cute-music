@@ -494,7 +494,8 @@ class PlayerSync(QObject):
             return dict(ok=False, error=f'{device_name()} cannot get {title}')
         start = sum(self._kept[:index])
         output = command.get('output') or None
-        if output is not None and output not in window.player.output_devices():
+        from cutemusic import sonos
+        if output is not None and output not in window.player.output_devices() and sonos.room_of(output) is None:
             return dict(ok=False, error=f'no output {output!r} on {device_name()}')
         log.info(f'[sync] {command.get("from_name") or who} hands over {len(tracks)} tracks'
                  + (f' ({len(missing)} not available)' if missing else '') + f', from {source or "nowhere"}')
