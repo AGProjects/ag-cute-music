@@ -941,7 +941,7 @@ class _Stream(QObject):
             try:
                 self.offset = clock_offset(self.address)
                 with _get(self.address, '/player/events', timeout=SILENT) as response:
-                    util.call_in_gui_thread(self._emit, self.reached, True)
+                    util.call_in_gui_thread(self._emit, 'reached', True)
                     kind, data = None, []
                     for raw in response:
                         if self._stop.is_set():
@@ -957,18 +957,24 @@ class _Stream(QObject):
                             except ValueError:
                                 message = None
                             if message is not None and kind in ('state', 'queue'):
-                                util.call_in_gui_thread(self._emit, getattr(self, kind), message)
+                                util.call_in_gui_thread(self._emit, kind, message)
                             kind, data = None, []
             except Exception as e:
                 if self._stop.is_set():
                     return
                 log.info(f'[sync] {self.address}: {e}')
-            util.call_in_gui_thread(self._emit, self.reached, False)
+            util.call_in_gui_thread(self._emit, 'reached', False)
             self._stop.wait(RETRY)
 
-    def _emit(self, signal, value):
-        if not self._stop.is_set():
-            signal.emit(value)
+    def _emit(self, name, value):
+        """(in the GUI thread) the signal name emitted, unless stopped: the thread never touches the Qt object,
+        which may be gone by then (deleteLater once stopped)."""
+        if self._stop.is_set():
+            return
+        try:
+            getattr(self, name).emit(value)
+        except RuntimeError:        # (deleted meanwhile)
+            pass
 
 
 class _Shown(object):
