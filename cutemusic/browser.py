@@ -680,7 +680,7 @@ class Browser(QWidget):
         search.addWidget(box)
         layout.addLayout(search)
         self.tree = _LibraryTree()
-        self.tree.setHeaderLabels(['Name', 'Time'])
+        self.tree.setHeaderLabels(['Name', 'Time', 'Songs'])     # Songs: how many under a group (the last column)
         self.tree.setDragEnabled(True)          # to the Queue tab
         self.tree.setDragDropMode(QAbstractItemView.DragDropMode.DragOnly)
         self.tree.setUniformRowHeights(True)
@@ -690,6 +690,8 @@ class Browser(QWidget):
         self.tree.header().setStretchLastSection(False)
         self.tree.header().setSectionResizeMode(0, self.tree.header().ResizeMode.Stretch)
         self.tree.header().setSectionResizeMode(1, self.tree.header().ResizeMode.ResizeToContents)
+        self.tree.header().setSectionResizeMode(2, self.tree.header().ResizeMode.ResizeToContents)
+        self.tree.headerItem().setToolTip(2, 'How many songs the artist, album, year or folder has')
         self.tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         layout.addWidget(self.tree, 1)
         # what is selected, explicitly: a double click no longer replaces the queue
@@ -947,9 +949,9 @@ class Browser(QWidget):
     def show_made(self):
         """A Made column after Time: when each negative was made (its file written)."""
         self.made = True
-        self.tree.setColumnCount(4)
-        self.tree.setHeaderLabels(['Name', 'Time', 'Size', 'Made'])
-        for column in (2, 3):
+        self.tree.setColumnCount(5)
+        self.tree.setHeaderLabels(['Name', 'Time', 'Size', 'Made', 'Songs'])
+        for column in (2, 3, 4):
             self.tree.header().setSectionResizeMode(column, self.tree.header().ResizeMode.ResizeToContents)
         self.rebuild()
 
@@ -974,11 +976,18 @@ class Browser(QWidget):
         members = [track for track in members if not track.get('pending')]
         ordered = [track for track in ordered if not track.get('pending')] if ordered is not None else None
         item = QTreeWidgetItem(parent, [name, ''])
+        self._set_count(item, len(members))
         item.setData(0, TRACKS, ordered if ordered is not None else self._play_order(members))
         item.setData(0, COLORS, _common_colors(members))
         item.setToolTip(0, f'{name}: {len(members)} tracks')
         item.setFont(0, QFont(self.tree.font()))       # regular weight at every level, as macOS lists (no bold)
         return item
+
+    def _set_count(self, item, count):
+        """A group's number of songs, in the last column (Songs)."""
+        column = self.tree.columnCount() - 1
+        item.setText(column, str(count))
+        item.setTextAlignment(column, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
 
     @staticmethod
     def _play_order(tracks):
@@ -1096,6 +1105,7 @@ class Browser(QWidget):
                 self._add_track(parent, track, members)
         for path, item in items.items():
             under = [t for folder, members in folders.items() if folder == path or folder.startswith(path + os.sep) for t in members]
+            self._set_count(item, len([t for t in under if not t.get('pending')]))
             item.setData(0, TRACKS, sorted(under, key=lambda t: (os.path.dirname(t.path).lower(),) + t.sort_key()))
 
     def _expanded_paths(self):
