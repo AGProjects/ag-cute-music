@@ -31,6 +31,7 @@ import {
 } from './follow';
 import { Action, showActions } from './ActionSheet';
 import { showOutputPicker } from './output';
+import { IconName } from './icons';
 import { ui } from './log';
 import { rawLevels } from './levels';
 import {
@@ -759,6 +760,16 @@ export function stopServer() {
 // one in use ticked, the device playing named so. Chosen: this phone's own (its system's picker); the player
 // followed: its output; another player: the music moved there (a handoff: from here, or asked of the player
 // followed); nothing playing anywhere: that player's output only.
+// an output's kind (the player's /player/state kinds) -> its icon in the sheet
+const KIND_ICONS: Record<string, IconName> = {
+  bluetooth: 'bluetooth',
+  usb: 'usb',
+  headset: 'headset',
+  laptop: 'laptop',
+  wave: 'wave',
+  speaker: 'speaker',
+};
+
 export async function showDevices() {
   const f = followed();
   const list = foundPlayers();
@@ -819,10 +830,12 @@ export async function showDevices() {
     }
     const current = state.output?.output_id || '';
     const outputs: string[] = state.outputs || [];
+    const kinds: Record<string, string> = state.kinds || {};
     ['', ...outputs].forEach((name, i) =>
       actions.push({
         section: i === 0 ? header : undefined,
         text: name || 'System default',
+        icon: name ? KIND_ICONS[kinds[name]] || 'speaker' : 'default',
         checked: name === current && (playing || state.state === 'playing'),
         onPress: () => {
           if (!player.control) {

@@ -33,7 +33,13 @@ export type IconName =
   | 'calendar'
   | 'note'
   | 'edit'
-  | 'check';
+  | 'check'
+  | 'bluetooth'
+  | 'usb'
+  | 'headset'
+  | 'laptop'
+  | 'wave'
+  | 'default';
 
 export function Icon({
   name,
@@ -60,6 +66,44 @@ export function Icon({
   const shapes: Record<IconName, React.ReactNode> = {
     play: <Polygon points="7,4.5 19.5,12 7,19.5" {...solid} />,
     check: <Path d="M5 12.5l4.5 4.5L19 7.5" {...stroke} strokeWidth={2.4} />,
+    // the outputs' kinds, as the desktop's amplifier draws them (cutemusic/icons.py): the device sheet
+    bluetooth: <Path d="M7.5 8L16.5 16L12 20V4L16.5 8L7.5 16" {...stroke} />,
+    usb: (
+      <>
+        <Path d="M12 20V6.5M9.5 7.5L12 3.5L14.5 7.5Z" {...stroke} />
+        <Path d="M12 15.5L7.5 12.5V10.8M12 13L16.5 10.5V9.2" {...stroke} />
+        <Circle cx="7.5" cy="9.6" r="1.4" {...stroke} />
+        <Rect x="15.3" y="6.8" width="2.4" height="2.4" {...stroke} />
+        <Circle cx="12" cy="20" r="1.5" {...stroke} />
+      </>
+    ),
+    headset: (
+      <>
+        <Path d="M5 11.5a7 7 0 0 1 14 0" {...stroke} />
+        <Rect x="4.5" y="11.5" width="3.5" height="6" rx="1.2" {...stroke} />
+        <Rect x="16" y="11.5" width="3.5" height="6" rx="1.2" {...stroke} />
+        <Path d="M17.5 17.5C17.5 20 15 20.5 12.5 20.5" {...stroke} />
+      </>
+    ),
+    laptop: (
+      <>
+        <Rect x="6" y="6" width="12" height="9" rx="1" {...stroke} />
+        <Path d="M3.5 18H20.5L19 15.5H5Z" {...stroke} />
+      </>
+    ),
+    wave: (
+      <Path
+        d="M4 12L6.5 7L9 17L11.5 5L14 19L16.5 8L19 15L20.5 12"
+        {...stroke}
+      />
+    ),
+    default: (
+      <>
+        <Path d="M15.5 5.9A7 7 0 1 0 19 11" {...stroke} />
+        <Path d="M19.6 7.4L18.9 11.6L15.2 9.6" {...stroke} />
+        <Circle cx="12" cy="12" r="1.4" {...stroke} />
+      </>
+    ),
     edit: <Path d="M4 20h4L19 9l-4-4L4 16zM13 7l4 4" {...stroke} />,
     pause: (
       <>

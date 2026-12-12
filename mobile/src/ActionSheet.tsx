@@ -14,6 +14,7 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { usePalette } from './theme';
+import { Icon, IconName } from './icons';
 
 export type Action = {
   text: string;
@@ -21,6 +22,7 @@ export type Action = {
   destructive?: boolean;
   section?: string; // a heading above it (Android: shown as one; iOS: before its text)
   checked?: boolean; // the one in use: ticked
+  icon?: IconName; // before its text (Android): what it is (an output's kind: Bluetooth, USB...)
 };
 type Sheet = { title: string; message?: string; actions: Action[] };
 
@@ -124,13 +126,22 @@ export function ActionSheetHost() {
                       onPress={() => choose(action)}
                       style={({ pressed }) => [
                         styles.row,
+                        action.icon && styles.iconRow,
                         { borderTopColor: p.line },
                         pressed && { backgroundColor: p.button },
                       ]}
                     >
+                      {action.icon && (
+                        <Icon
+                          name={action.icon}
+                          size={20}
+                          color={action.checked ? p.accent : p.dim}
+                        />
+                      )}
                       <Text
                         style={[
                           styles.label,
+                          action.icon && styles.iconLabel,
                           {
                             color: action.destructive
                               ? DESTRUCTIVE
@@ -208,5 +219,11 @@ const styles = StyleSheet.create({
     borderTopWidth: StyleSheet.hairlineWidth,
   },
   checked: { fontWeight: '600' },
+  iconRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  iconLabel: { marginLeft: 10 },
   cancel: { fontWeight: '600' },
 });
