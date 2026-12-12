@@ -25,6 +25,7 @@ import Zeroconf, { Service } from 'react-native-zeroconf';
 import TrackPlayer, { Event, State } from 'react-native-track-player';
 
 import { settings } from './settings';
+import { gain, roomLevel } from './curve';
 import { ui } from './log';
 import { refOf } from './follow';
 import type { QueuedTrack } from './player';
@@ -244,6 +245,29 @@ function look(address: string) {
 let lastSeen: string | null = null; // a player's address, to look at the rooms again
 
 export const sonosRooms = () => rooms;
+
+// [the room played through, its rooms (it first)] of found: a group once, not each of its rooms with the others; a
+// room on its own a group of one (cutemusic/sonos.py groups)
+export function roomGroups(found: Record<string, Room>): [string, string[]][] {
+  const by = new Map<string, string[]>();
+  for (const [name, r] of Object.entries(found)) {
+    by.set(r.uuid, [...(by.get(r.uuid) || []), name]);
+  }
+  return [...by.values()]
+    .map(names => {
+      const head =
+        names.find(n => found[n].address === found[n].coordinator) ||
+        [...names].sort()[0];
+      return [
+        head,
+        [
+          head,
+          ...names.filter(n => n !== head).sort((a, b) => a.localeCompare(b)),
+        ],
+      ] as [string, string[]];
+    })
+    .sort((a, b) => a[0].localeCompare(b[0]));
+}
 
 // The rooms as last found, looked at again (their groups change) when asked for the list
 export async function freshRooms(): Promise<Record<string, Room>> {
@@ -1054,7 +1078,7 @@ export async function playHere() {
   await leaveRoom(true);
   try {
     await TrackPlayer.setVolume(
-      phoneVolume ?? (await settings.get('player/volume', 0.8)),
+      phoneVolume ?? gain(await settings.get('player/volume', 0.8)),
     );
     phoneVolume = null;
     await TrackPlayer.seekTo(position);
@@ -1129,7 +1153,7 @@ export function sonosSeek(to: number) {
 }
 
 export function sonosSetVolume(value: number) {
-  want('volume', Math.max(0, Math.min(100, Math.round(value * 100))));
+  want('volume', roomLevel(value)); // (the position squared: curve.ts)
 }
 
 export function sonosSetMuted(muted: boolean) {

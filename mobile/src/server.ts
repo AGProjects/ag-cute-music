@@ -32,7 +32,7 @@ import {
   setSource,
   refOf,
 } from './follow';
-import { Action, showActions } from './ActionSheet';
+import { Action, showActions, updateActions } from './ActionSheet';
 import { showOutputPicker } from './output';
 import { IconName } from './icons';
 import { ui } from './log';
@@ -58,9 +58,13 @@ import {
   trackOf,
 } from './protocol';
 import { onSwitch, readSwitch, settings } from './settings';
+import { gain, roomPosition } from './curve';
 import {
   PREFIX as SONOS,
+  Room,
   freshRooms,
+  roomGroups,
+  sonosRooms,
   groupRoom,
   playHere,
   playOnRoom,
@@ -186,7 +190,7 @@ async function snapshot(outputs = false) {
   const dev = phoneId();
   const own = await ownVolume();
   const volume =
-    room && sonosVolume() !== null ? sonosVolume()! / 100 : own.volume;
+    room && sonosVolume() !== null ? roomPosition(sonosVolume()!) : own.volume;
   const muted = room ? false : own.muted;
   return {
     seq,
@@ -518,7 +522,7 @@ async function command(body: any, who: string): Promise<[number, any]> {
           sonosSetVolume(v);
         } else {
           await settings.set('player/volume', v);
-          await TrackPlayer.setVolume(v);
+          await TrackPlayer.setVolume(gain(v));
         }
         volumeListeners.forEach(listener => listener(v, false));
         break;
@@ -529,7 +533,7 @@ async function command(body: any, who: string): Promise<[number, any]> {
           break;
         }
         const v = await settings.get('player/volume', 0.8);
-        await TrackPlayer.setVolume(body.muted ? 0 : v);
+        await TrackPlayer.setVolume(body.muted ? 0 : gain(v));
         volumeListeners.forEach(listener => listener(v, !!body.muted));
         break;
       }
@@ -917,9 +921,18 @@ const KIND_ICONS: Record<string, IconName> = {
   speaker: 'speaker',
 };
 
+// Shown at once from what is known (each player's state as last read, the rooms as last found), then read again
+// and the sheet made anew while it is open (Android; iOS's own sheet cannot change once shown: the next time).
+const lastStates = new Map<string, any>(); // dev: its /player/state as last read (null: not reachable)
+
 export async function showDevices() {
-  const f = followed();
   const list = foundPlayers();
+  const known = list.map(player => ({
+    player,
+    state: lastStates.has(player.dev) ? lastStates.get(player.dev) : undefined,
+  }));
+  const first = await devicesSheet(known, sonosRooms());
+  showActions('Devices', first.actions, first.message);
   const read = await Promise.all(
     list.map(async player => {
       try {
@@ -931,19 +944,32 @@ export async function showDevices() {
           })
         ).json();
         clearTimeout(timer);
+        lastStates.set(player.dev, state);
         return { player, state };
       } catch {
+        lastStates.set(player.dev, null);
         return { player, state: null };
       }
     }),
   );
+  const rooms = await freshRooms();
+  const fresh = await devicesSheet(read, rooms);
+  updateActions('Devices', fresh.actions, fresh.message);
+}
+
+// state: a player's as read; null: not reachable; undefined: not read yet
+async function devicesSheet(
+  read: { player: Player; state: any }[],
+  rooms: Record<string, Room>,
+): Promise<{ actions: Action[]; message?: string }> {
+  const f = followed();
+  const list = read.map(r => r.player);
   let queued = false;
   try {
     queued = (await TrackPlayer.getQueue()).length > 0;
   } catch {
     // (not set up)
   }
-  const rooms = await freshRooms();
   const room = sonosRoom();
   const actions: Action[] = [];
   const roomNames = Object.keys(rooms);
@@ -972,7 +998,7 @@ export async function showDevices() {
     if (!state) {
       actions.push({
         section: header,
-        text: 'Not reachable',
+        text: state === undefined ? 'Reading its outputs…' : 'Not reachable',
         onPress: () => {},
       });
       continue;
@@ -1024,26 +1050,32 @@ export async function showDevices() {
   }
   // the Sonos rooms
   const playingRoom = f ? roomPlaying : room;
-  roomNames.sort((a, b) => a.localeCompare(b));
-  roomNames.forEach((name, i) =>
+  // a group once ("Living Room + Bedroom", played through its first); rooms only the players know: one each
+  const groups: [string, string[]][] = [
+    ...roomGroups(rooms),
+    ...roomNames
+      .filter(name => !rooms[name])
+      .map(name => [name, [name]] as [string, string[]]),
+  ].sort((a, b) => a[0].localeCompare(b[0]));
+  groups.forEach(([head, members], i) => {
+    const playingIt = !!playingRoom && members.includes(playingRoom);
     actions.push({
       section: i === 0 ? 'Sonos' : undefined,
-      text:
-        name +
-        (rooms[name] && rooms[name].group.length > 1
-          ? ` (with ${rooms[name].group.filter(n => n !== name).join(', ')})`
-          : ''),
+      text: members.join(' + '),
       icon: 'speaker',
-      checked: name === playingRoom,
+      checked: playingIt,
       onPress: () => {
+        if (playingIt) {
+          return; // (played on already, through whichever of its rooms)
+        }
         if (f) {
-          toFollowed('output', { output: SONOS + name });
+          toFollowed('output', { output: SONOS + head });
         } else {
-          playOnRoom(name);
+          playOnRoom(head);
         }
       },
-    }),
-  );
+    });
+  });
   // the other rooms, to play with the one playing (a Sonos group: in sync); on a room the phone found only
   if (playingRoom && rooms[playingRoom]) {
     const others = Object.keys(rooms)
@@ -1068,9 +1100,11 @@ export async function showDevices() {
       });
     });
   }
-  showActions(
-    'Devices',
+  return {
     actions,
-    list.length || roomNames.length ? undefined : 'No other player on the LAN',
-  );
+    message:
+      list.length || roomNames.length
+        ? undefined
+        : 'No other player on the LAN',
+  };
 }

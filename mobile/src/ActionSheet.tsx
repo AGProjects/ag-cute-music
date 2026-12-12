@@ -64,6 +64,19 @@ export function showActions(
   }
 }
 
+// The sheet shown made anew (what it lists read again meanwhile), when it is still the one titled so (Android; iOS's
+// own sheet cannot change once shown)
+let shownTitle: string | null = null;
+export function updateActions(
+  title: string,
+  actions: Action[],
+  message?: string,
+) {
+  if (Platform.OS !== 'ios' && shownTitle === title && actions.length) {
+    show?.({ title, message, actions });
+  }
+}
+
 export function ActionSheetHost() {
   const p = usePalette();
   const insets = useSafeAreaInsets();
@@ -74,6 +87,7 @@ export function ActionSheetHost() {
       show = null;
     };
   }, []);
+  shownTitle = sheet ? sheet.title : null;
   const close = () => setSheet(null);
   // a long list: scrolled to the one in use (its section's heading on top), not left at the top
   const scroll = useRef<any>(null); // (a ScrollView)

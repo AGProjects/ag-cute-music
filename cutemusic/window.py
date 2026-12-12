@@ -2497,11 +2497,17 @@ class MainWindow(QMainWindow):
         up to stay on the screen (filled as it opened, it was placed by its empty size and ran off the bottom), and
         scrolled when taller than the screen."""
         self._fill_output_menu()
+        self._output_menu_filled = True         # (not filled again as it opens)
         label = self.device_name
         util.popup_menu(self.output_menu, label.mapToGlobal(label.rect().bottomLeft()),
                         above=label.mapToGlobal(label.rect().topLeft()).y())
 
+    _output_menu_filled = False
+
     def _fill_output_menu(self):
+        if self._output_menu_filled:
+            self._output_menu_filled = False
+            return
         menu = self.output_menu
         menu.clear()
         group = QActionGroup(menu)
@@ -2512,7 +2518,7 @@ class MainWindow(QMainWindow):
             current = mirror.output
             menu.addAction(f'{mirror.entry["name"]}:').setEnabled(False)
         else:
-            names = sorted(self.player.output_devices(), key=str.lower)
+            names = sorted(self.player.output_names(), key=str.lower)     # (as last looked at: at once)
             current = self.player.output
         for name in [None] + names:
             action = menu.addAction(name or 'System default')
@@ -2529,7 +2535,7 @@ class MainWindow(QMainWindow):
         if mirror.active:       # this computer's: the followed player hands its music over to it
             menu.addSeparator()
             here = menu.addMenu('This computer')
-            for name in [None] + sorted(self.player.output_devices(), key=str.lower):
+            for name in [None] + sorted(self.player.output_names(), key=str.lower):
                 here.addAction(name or 'System default',
                                lambda name=name: self._following('handoff', target=self._own_dev(), output=name or ''))
         self._add_remote_outputs(menu)
@@ -2555,15 +2561,15 @@ class MainWindow(QMainWindow):
         menu.addSeparator()
         submenu = menu.addMenu('Sonos')
         group = QActionGroup(submenu)
-        for room in sorted(found, key=str.lower):
-            name = sonos.output_name(room)
-            others = [other for other in found[room]['group'] if other != room]
-            action = submenu.addAction(room + (f' (with {", ".join(others)})' if others else ''))
-            action.setCheckable(True)
-            action.setChecked(name == current)
-            action.triggered.connect(lambda checked, name=name: self._set_output(name))
-            group.addAction(action)
         playing = sonos.room_of(current)
+        for head, members in sonos.groups(found):       # (a group once: "Living Room + Bedroom", played through its first)
+            name = sonos.output_name(head)
+            action = submenu.addAction(' + '.join(members))
+            action.setCheckable(True)
+            action.setChecked(playing in members)
+            if playing not in members:          # (the group played on already: through whichever of its rooms)
+                action.triggered.connect(lambda checked, name=name: self._set_output(name))
+            group.addAction(action)
         if playing in found and len(found) > 1:
             # the other rooms, to play with it (a Sonos group: in sync, its queue; the group's volume then)
             submenu.addSeparator()
@@ -4203,9 +4209,11 @@ class MainWindow(QMainWindow):
 
     def _room_volume(self, value):
         """A Sonos room's own volume (when chosen, and changed there: the Sonos app): the slider follows it."""
-        if not self.mirror.active and self.player.remote_output and value != self.volume.value():
-            log.info(f'[player] {self.player.output}: volume {value} there')
-            self.volume.setValue(value)
+        from cutemusic.player import room_level, room_position
+        position = round(room_position(value) * 100)
+        if not self.mirror.active and self.player.remote_output and value != room_level(self.volume.value() / 100):
+            log.info(f'[player] {self.player.output}: volume {value} there (the slider at {position})')
+            self.volume.setValue(position)
 
     def _output_volumes(self):
         """{output's name ('' the system's default): its volume (0..100)}, the last set on each."""

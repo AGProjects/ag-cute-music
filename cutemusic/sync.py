@@ -247,7 +247,7 @@ class PlayerSync(QObject):
             log.warning(f'[sync] output kinds: {e!r}')
             kinds = {}
         from cutemusic import sonos
-        rooms = [sonos.output_name(room) for room in sorted(sonos.rooms(), key=str.lower)]     # (Sonos rooms: last)
+        rooms = [sonos.output_name(head) for head, members in sonos.groups(sonos.rooms())]    # (Sonos: a group once, last)
         kinds.update((name, 'speaker') for name in rooms)
         return dict(outputs=sorted(devices, key=str.lower) + rooms,
                     kinds={('' if name is None else name): kind for name, kind in kinds.items()})

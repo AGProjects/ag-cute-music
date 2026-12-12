@@ -247,6 +247,19 @@ def rooms(fresh=False):
         return dict(_rooms)
 
 
+def groups(found):
+    """[(the room played through, [its rooms, it first])] of found (rooms()): a group once, not each of its rooms with
+    the others; a room on its own a group of one. By the room played through's name."""
+    by = {}
+    for name, room in found.items():
+        by.setdefault(room['coordinator_uuid'], []).append(name)
+    result = []
+    for names in by.values():
+        head = next((name for name in names if found[name]['address'] == found[name]['coordinator']), sorted(names)[0])
+        result.append((head, [head] + sorted((name for name in names if name != head), key=str.lower)))
+    return sorted(result, key=lambda item: item[0].lower())
+
+
 def group(member, coordinator, on=True):
     """member (a room) made to play with coordinator's group (on: x-rincon:<its coordinator>, the room then plays
     what that group plays, in sync), or on its own again (off: BecomeCoordinatorOfStandaloneGroup). Done on the room

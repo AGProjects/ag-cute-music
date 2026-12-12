@@ -248,6 +248,15 @@ def _doubles(structure, name):
             return []
 
 
+def room_level(position):
+    """A Sonos room's volume (0..100) for the volume slider's position (0..1), and back (room_position)."""
+    return round(100 * max(0.0, min(1.0, position)) ** 2)
+
+
+def room_position(level):
+    return (max(0, min(100, level)) / 100) ** 0.5
+
+
 def _local_path(uri):
     return QUrl(uri).toLocalFile() or uri
 
@@ -454,6 +463,13 @@ class Player(QObject):
     _outputs = None
     VIRTUAL = re.compile(r'airplay|teams|zoom|virtual|blackhole|aggregate|multi-output|soundflower|loopback|'
                          r'background music|webex|discord|ag cutemusic', re.IGNORECASE)
+
+    def output_names(self):
+        """The outputs' names as last looked at (every 2 s, _watch_outputs), else probed now: for a menu, at once
+        (a probe takes a while: macOS probes Core Audio afresh each time)."""
+        if self._outputs is not None:
+            return set(self._outputs)
+        return set(self.output_devices())
 
     def _probe_outputs(self):
         """The output devices' names now (audio_devices)."""
@@ -864,7 +880,7 @@ class Player(QObject):
     def applied(self):
         """What the playbin has now, for the log: its volume and mute as read back, and its sink."""
         if self._renderer is not None:
-            return f'{self._renderer.describe()}, volume {round(self._volume * 100)}, muted {self.muted}, {self.state}'
+            return f'{self._renderer.describe()}, volume {room_level(self._volume)} there, muted {self.muted}, {self.state}'
         if not self.available:
             return 'no player'
         sink = self.pipeline.get_property('audio-sink')
@@ -910,9 +926,10 @@ class Player(QObject):
     def _apply_volume(self):
         """The volume and mute on the shared sink's volume (every branch: the output, the link, the recorder) when
         there is one, the playbin then left at 1, unmuted; else on the playbin. A Sonos room: its own volume
-        (0..100, already as heard) and mute, the amplifier's 11 left out."""
+        (0..100) and mute, the amplifier's 11 left out; the slider's position squared (room_level): a room is loud
+        early on its scale, its whole useful range was in the slider's first tenth."""
         if self._renderer is not None:
-            self._renderer.set_volume(self._volume * 100)
+            self._renderer.set_volume(room_level(self._volume))
             self._renderer.set_muted(self.muted or all(self.channel_mutes))
             return
         if not self.available:
