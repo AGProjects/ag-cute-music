@@ -108,6 +108,7 @@ import json
 import queue as _queue
 import socket
 import socketserver
+import sys
 import threading
 import time
 import urllib.parse
@@ -223,7 +224,22 @@ class PlayerSync(QObject):
                     index=queue.position, shuffle=queue.shuffle, repeat=queue.repeat,
                     volume=round(getattr(player, '_volume', 1.0), 3), muted=bool(player.muted),
                     track=_shown(current), queue_seq=self.queue_seq, queue=self._queue_refs,
-                    **({'outputs': sorted(player.output_devices(), key=str.lower)} if outputs else {}))
+                    **(self._outputs() if outputs else {}))
+
+    def _outputs(self):
+        """{outputs: [name...], kinds: {name: kind, '': the system default's name}}: what a follower shows."""
+        devices = self.window.player.output_devices()
+        try:
+            if sys.platform == 'darwin':
+                from cutemusic import taps
+                kinds = taps.output_kinds()
+            else:
+                kinds = self.window._output_kinds(devices)
+        except Exception as e:
+            log.warning(f'[sync] output kinds: {e!r}')
+            kinds = {}
+        return dict(outputs=sorted(devices, key=str.lower),
+                    kinds={('' if name is None else name): kind for name, kind in kinds.items()})
 
     def _changed(self):
         """Something changed: seq raised, the followers told (the queue too when it changed)."""
@@ -259,6 +275,18 @@ class PlayerSync(QObject):
             self._changed()
             return dict(ok=True)
         window, player = self.window, self.window.player
+        if op == 'volume':
+            try:
+                value = max(0.0, min(1.0, float(command.get('value'))))
+            except (TypeError, ValueError):
+                return dict(ok=False, error='volume: no value')
+            window.volume.setValue(int(round(value * 100)))
+            self._changed()
+            return dict(ok=True)
+        if op == 'mute':
+            window._set_muted(bool(command.get('muted')))
+            self._changed()
+            return dict(ok=True)
         if op in ('toggle', 'play', 'pause', 'next', 'previous', 'seek'):
             if window.mirror.active:        # following another one itself: not the owner
                 return dict(ok=False, error=f'{device_name()} follows {window.mirror.entry["name"]}')
@@ -728,6 +756,9 @@ class Mirror(QObject):
         self._timer = QTimer(self, interval=TICK)
         self._timer.timeout.connect(self._tick)
         self._ticks = 0
+        self.outputs = None         # the followed player's outputs ([name...]), its kinds ({None: default's name,
+        self.kinds = None           # name: kind}) and the one it plays on (None: its system default)
+        self.output = None
 
     @property
     def active(self):
@@ -756,9 +787,13 @@ class Mirror(QObject):
         self._stream, self.entry = None, None
         self._timer.stop()
         self._state, self._queue, self._queue_seq, self._shown, self._levels, self._levels_for = {}, [], None, None, None, None
+        self.outputs, self.kinds, self.output = None, None, None
         if quiet:
             return
         window = self.window
+        window.show_followed_volume(window.player._volume, window.player.muted)     # this computer's again
+        window._output_tooltip()
+        window._amp_outputs()
         window.player.levels.emit([], [])
         window._update_track(window.queue.current)          # this computer's own again, where it was left
         window._state_changed(window.player.state)
@@ -805,12 +840,36 @@ class Mirror(QObject):
             self._shown = shown
             self._show_track(index)
         window._state_changed(state.get('state') or 'stopped')
+        window.show_followed_volume(float(state.get('volume') or 0), bool(state.get('muted')))
+        output = (state.get('output') or {}).get('output_id') or None
+        if output != self.output or self.outputs is None:
+            self.output = output
+            self._read_outputs()
         self._show_position()
         if state.get('state') == 'playing':
             self._timer.start()
         else:
             self._timer.stop()
             window.player.levels.emit([], [])
+
+    def _read_outputs(self):
+        """The followed player's outputs read (in a thread), then shown: the output label, the amplifier."""
+        address = self.entry['address']
+
+        def read():
+            state = remote_state(address)
+            util.call_in_gui_thread(self._got_outputs, address, state)
+        threading.Thread(target=read, name='outputs followed', daemon=True).start()
+        self.window._output_tooltip()
+
+    def _got_outputs(self, address, state):
+        if self.entry is None or self.entry['address'] != address or state is None:
+            return
+        self.outputs = list(state.get('outputs') or [])
+        self.kinds = {(None if name == '' else name): kind for name, kind in (state.get('kinds') or {}).items()}
+        self.output = (state.get('output') or {}).get('output_id') or None
+        self.window._output_tooltip()
+        self.window._amp_outputs()
 
     def _show_track(self, index):
         window, state = self.window, self._state

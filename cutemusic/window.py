@@ -2451,17 +2451,24 @@ class MainWindow(QMainWindow):
         menu = self.output_menu
         menu.clear()
         group = QActionGroup(menu)
-        names = sorted(self.player.output_devices(), key=str.lower)
+        mirror = self.mirror
+        if mirror.active:       # following: the followed player's outputs, its own ticked
+            names = sorted(mirror.outputs or [], key=str.lower)
+            current = mirror.output
+            menu.addAction(f'{mirror.entry["name"]}:').setEnabled(False)
+        else:
+            names = sorted(self.player.output_devices(), key=str.lower)
+            current = self.player.output
         for name in [None] + names:
             action = menu.addAction(name or 'System default')
             action.setCheckable(True)
-            action.setChecked(name == self.player.output)
+            action.setChecked(name == current)
             action.triggered.connect(lambda checked, name=name: self._set_output(name))
             group.addAction(action)
             if name is None and names:
                 menu.addSeparator()
-        if self.player.output and self.player.output not in names:      # chosen, not connected now
-            action = menu.addAction(f'{self.player.output} (not connected)')
+        if current and current not in names:      # chosen, not connected now
+            action = menu.addAction(f'{current} (not connected)')
             action.setEnabled(False)
         self._add_remote_outputs(menu)
 
@@ -2510,6 +2517,8 @@ class MainWindow(QMainWindow):
         threading.Thread(target=send, name='remote output', daemon=True).start()
 
     def _set_output(self, name):
+        if self._following('output', output=name or '', quiet=True):        # the followed player's output
+            return
         value = self._output_volumes().get(name or '')
         if isinstance(value, int) and not self.player.muted:     # its volume before it plays: no burst at the old one
             self.player.set_volume(value / 100)
@@ -2527,7 +2536,8 @@ class MainWindow(QMainWindow):
         """The player moved to another output by itself (plugged in, or gone): shown, and kept for the next start."""
         util.settings().setValue('player/output', name)
         self._output_tooltip()
-        self.visuals.amp.set_output(self.player.output)
+        if not self.mirror.active:      # (following: the amplifier shows the followed player's output)
+            self.visuals.amp.set_output(self.player.output)
         for mic in self._mics():
             mic.set_output(self.player.output)
         self.call_audio.set_output(self.player.output)
@@ -2552,17 +2562,24 @@ class MainWindow(QMainWindow):
         self._amp_outputs_pending = False
         amp = self.visuals.amp
         if amp.isVisible():
-            devices = self.player.output_devices()
-            names, unavailable, kinds, others, usb = self._amp_positions(devices)
-            amp.set_outputs(names, self.player.output, unavailable, others, usb)
-            icons = self._output_icons(devices)
+            mirror = self.mirror
+            if mirror.active and mirror.outputs is not None:        # the followed player's outputs
+                devices, given, current = mirror.outputs, mirror.kinds, mirror.output
+            else:
+                devices, given, current = self.player.output_devices(), None, self.player.output
+            names, unavailable, kinds, others, usb = (self._amp_positions(devices, given, current) if given is not None
+                                                      else self._amp_positions(devices))
+            amp.set_outputs(names, current, unavailable, others, usb)
+            icons = self._output_icons(devices, given)
             for name in unavailable:        # (a place kept: its icon as when it was there)
                 icons[name] = kinds[name]
             icons[None] = 'default'         # the system's default: an icon of its own (which device: its tooltip)
             from cutemusic.amp import OTHER_OUTPUTS
             icons[OTHER_OUTPUTS] = 'more'
             amp.set_output_icons(icons)
-            if sys.platform == 'darwin':
+            if given is not None:
+                amp.default_output_name = given.get(None)
+            elif sys.platform == 'darwin':
                 from cutemusic import taps
                 amp.default_output_name = taps.output_kinds().get(None)
 
@@ -2585,10 +2602,17 @@ class MainWindow(QMainWindow):
         if name and recent[:1] != [name]:
             util.settings().setValue('amp/usb-recent', ([name] + [other for other in recent if other != name])[:20])
 
-    def _amp_positions(self, devices):
+    def _amp_positions(self, devices, kinds=None, current=False):
         """([the five positions after the default], {the names not there now: their places kept}, {name: its kind},
-        [the other outputs, by name: the last position's menu], [the USB outputs, the last used first])."""
-        if sys.platform == 'darwin':
+        [the other outputs, by name: the last position's menu], [the USB outputs, the last used first]). kinds and
+        current given: a followed player's outputs (nothing of them remembered here)."""
+        remote = kinds is not None
+        if current is False:
+            current = self.player.output
+        if remote:
+            kinds = dict(kinds)
+            kinds.pop(None, None)
+        elif sys.platform == 'darwin':
             from cutemusic import taps
             kinds = taps.output_kinds()
             kinds.pop(None, None)
@@ -2596,8 +2620,8 @@ class MainWindow(QMainWindow):
             kinds = self._output_kinds(devices)
         kinds = {name: kind for name, kind in kinds.items() if name in devices}
         settings = util.settings()
-        if kinds.get(self.player.output) == 'usb':      # (chosen elsewhere too: the Output device menu)
-            self._used_usb(self.player.output)
+        if kinds.get(current) == 'usb' and not remote:      # (chosen elsewhere too: the Output device menu)
+            self._used_usb(current)
         recent = self._recent_usb()
         usb = sorted((name for name in devices if kinds.get(name) == 'usb'),
                      key=lambda name: (recent.index(name) if name in recent else len(recent), name.lower()))
@@ -2607,10 +2631,11 @@ class MainWindow(QMainWindow):
             if kind == 'headset':       # the computer's own (the jack) before a USB or wired headset
                 there.sort(key=lambda name: 0 if re.search(r'external headphones|headphones', name, re.I) else 1)
             elif kind == 'usb':         # the one played on, else the last used
-                there = ([self.player.output] if self.player.output in usb else []) + usb
+                there = ([current] if current in usb else []) + usb
             if there:
                 name = there[0]
-                settings.setValue(f'amp/{key}', name)       # its name for when it is not there
+                if not remote:
+                    settings.setValue(f'amp/{key}', name)       # its name for when it is not there
             else:
                 name = settings.value(f'amp/{key}', label, type=str) or label
                 if name in devices:         # (the remembered name taken by another kind of device)
@@ -2620,15 +2645,19 @@ class MainWindow(QMainWindow):
             fixed.append(name)
         rest = sorted((name for name in devices if name not in fixed and name not in usb), key=str.lower)
         from cutemusic.amp import OTHER_OUTPUTS
-        last = self.player.output if self.player.output in rest else OTHER_OUTPUTS
+        last = current if current in rest else OTHER_OUTPUTS
         return fixed + [last], unavailable, kinds, rest, usb
 
     @staticmethod
-    def _output_icons(devices):
+    def _output_icons(devices, kinds=None):
         """{output name (None the default): a line icon ('laptop', 'headset', 'bluetooth', 'wave'), or '@' and a
-        letter for any other output: its first one, else the next of its name no other has (one letter each)}."""
+        letter for any other output: its first one, else the next of its name no other has (one letter each)}.
+        kinds given: a followed player's ({None: its default's name, name: kind})."""
         default = None
-        if sys.platform == 'darwin':
+        if kinds is not None:
+            kinds = dict(kinds)
+            default = kinds.pop(None, None)
+        elif sys.platform == 'darwin':
             from cutemusic import taps
             kinds = taps.output_kinds()
             default = kinds.pop(None, None)
@@ -2667,6 +2696,8 @@ class MainWindow(QMainWindow):
 
     def _output_tooltip(self):
         name = self.player.output or 'System default'
+        if self.mirror.active:          # the followed player's output
+            name = f'{self.mirror.entry["name"]}: {self.mirror.output or "System default"}'
         dim = self.palette().color(self.palette().ColorRole.PlaceholderText).name()
         shown = self.device_name.fontMetrics().elidedText(name, Qt.TextElideMode.ElideRight, self.device_name.width() - 4)
         self.device_name.setText(f'<a href="devices" style="color: {dim}; text-decoration: none">{_html(shown)}</a>')
@@ -2701,14 +2732,14 @@ class MainWindow(QMainWindow):
             self.queue.move(1)
             self._play_current()
 
-    def _following(self, op, **args):
+    def _following(self, op, quiet=False, **args):
         """Following another player: the command sent to it (its control from the LAN allowed), not done here."""
         if not self.mirror.active:
             return False
         entry = self.mirror.entry
         import threading
         from cutemusic.sync import send_command
-        log.info(f'[sync] {op} sent to {entry["name"]}')
+        log.info(f'[sync] {op} sent to {entry["name"]}' + (f' {args}' if args else ''))
 
         def send():
             answer = send_command(entry['address'], dict(args, op=op))
@@ -3905,7 +3936,18 @@ class MainWindow(QMainWindow):
             self._set_muted(muted)
 
     def _set_muted(self, muted):
+        if not self._mirror_ui and self._following('mute', muted=bool(muted)):
+            self._show_muted(muted)
+            return
+        if self._mirror_ui:             # the followed player's, shown only
+            self._show_muted(muted)
+            return
         self.player.set_muted(muted)
+        self._show_muted(muted)
+
+    _mirror_ui = False      # the followed player's volume or mute being shown: not applied here, nor sent back
+
+    def _show_muted(self, muted):
         self.visuals.amp.set_muted(muted)
         self.visuals.mixer.set_muted('LIBRARY', muted)
         set_line_icon(self.mute_button, 'muted' if muted else 'speaker')
@@ -3913,7 +3955,32 @@ class MainWindow(QMainWindow):
         if self.mute_button.isChecked() != muted:
             self.mute_button.setChecked(muted)
 
+    def show_followed_volume(self, volume, muted):
+        """The followed player's volume (0..1) and mute shown on the knob, the slider and the mute button."""
+        self._mirror_ui = True
+        try:
+            value = int(round(volume * 100))
+            # (not while it is being turned here: the followed player's answers to the last values sent)
+            if value != self.volume.value() and time.monotonic() - getattr(self, '_followed_volume_at', 0) > 1.0:
+                self.volume.setValue(value)
+            if muted != self.mute_button.isChecked():
+                self._set_muted(muted)
+        finally:
+            self._mirror_ui = False
+
     def _volume_changed(self, value):
+        if self._mirror_ui:
+            return
+        if self.mirror.active:          # the followed player's volume, sent (the last one, once it rests a little)
+            self._followed_volume = value
+            self._followed_volume_at = time.monotonic()
+            if not hasattr(self, '_followed_volume_timer'):
+                from PyQt6.QtCore import QTimer
+                self._followed_volume_timer = QTimer(self, singleShot=True, interval=120)
+                self._followed_volume_timer.timeout.connect(
+                    lambda: self._following('volume', value=self._followed_volume / 100))
+            self._followed_volume_timer.start()
+            return
         if self.player.muted:
             self._set_muted(False)
         self.player.set_volume(value / 100)
@@ -3939,6 +4006,8 @@ class MainWindow(QMainWindow):
 
     def _restore_output_volume(self):
         """Another output played on: its volume, the last set on it (unchanged if never played on)."""
+        if self.mirror.active:          # the volume shown is the followed player's (not this one's, nor sent to it)
+            return
         value = self._output_volumes().get(self.player.output or '')
         if isinstance(value, int) and value != self.volume.value():
             self.volume.setValue(value)
