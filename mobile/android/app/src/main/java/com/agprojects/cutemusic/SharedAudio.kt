@@ -144,17 +144,38 @@ class SharedAudioModule(context: ReactApplicationContext) : ReactContextBaseJava
         }
 
         // {id (the media index's), path (as local.ts has it: Music/AG CuteMusic/Shared/<name>), name}
-        // A video's sound track as an .m4a in the app's cache (the same samples, another container), else an error
+        // A video's sound track as an .m4a in the app's cache (the same samples, another container), else an error.
+        // The video copied into the cache first: MediaExtractor needs a file it can seek in (Telegram's content://
+        // stream it cannot open: "Failed to instantiate extractor")
         private fun soundOf(context: android.content.Context, uri: Uri): File {
+            val video = File.createTempFile("shared", ".video", context.cacheDir)
+            try {
+                context.contentResolver.openInputStream(uri).use { input ->
+                    video.outputStream().use { output ->
+                        (input ?: throw IllegalStateException("cannot open the video")).copyTo(output, 256 * 1024)
+                    }
+                }
+                return soundOfFile(video)
+            } finally {
+                video.delete()
+            }
+        }
+
+        private fun soundOfFile(video: File): File {
             val extractor = MediaExtractor()
-            extractor.setDataSource(context, uri, null)
+            try {
+                extractor.setDataSource(video.absolutePath)
+            } catch (e: Exception) {
+                extractor.release()
+                throw IllegalStateException("not a video Android can read (${e.message})")
+            }
             try {
                 val track = (0 until extractor.trackCount).firstOrNull {
                     extractor.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true
                 } ?: throw IllegalStateException("the video has no sound")
                 extractor.selectTrack(track)
                 val format = extractor.getTrackFormat(track)
-                val out = File.createTempFile("shared", ".m4a", context.cacheDir)
+                val out = File(video.parentFile, video.nameWithoutExtension + ".m4a")
                 val muxer = MediaMuxer(out.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
                 try {
                     val index = muxer.addTrack(format)
@@ -188,13 +209,20 @@ class SharedAudioModule(context: ReactApplicationContext) : ReactContextBaseJava
             var uri = shared
             var name = name(resolver, uri).replace('/', '_')
             var temporary: File? = null
+            var type: String? = null
             if (resolver.getType(uri)?.startsWith("video/") == true) {
-                temporary = soundOf(context, uri)
-                uri = Uri.fromFile(temporary)
+                type = "audio/mp4"
                 name = name.substringBeforeLast('.') + ".m4a"
+                try {
+                    temporary = soundOf(context, uri)
+                    uri = Uri.fromFile(temporary)
+                } catch (e: Exception) {
+                    // its sound not taken out: the whole file kept as an .m4a (the player plays its sound track)
+                    Log.w("SharedAudio", "$uri: ${e.message}; kept whole")
+                }
             }
             try {
-                return store(context, resolver, uri, name, if (temporary != null) "audio/mp4" else null)
+                return store(context, resolver, uri, name, type)
             } finally {
                 temporary?.delete()
             }
