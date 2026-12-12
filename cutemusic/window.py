@@ -2562,6 +2562,13 @@ class MainWindow(QMainWindow):
         submenu = menu.addMenu('Sonos')
         group = QActionGroup(submenu)
         playing = sonos.room_of(current)
+        if len(found) > 1:
+            # all the rooms as one group, played on: the room played on now (or the first group's) and every other
+            action = submenu.addAction('All rooms')
+            action.setCheckable(True)
+            action.setChecked(playing in found and sonos.everywhere(found))
+            action.triggered.connect(lambda checked, playing=playing: self._all_rooms(playing, checked))
+            submenu.addSeparator()
         for head, members in sonos.groups(found):       # (a group once: "Living Room + Bedroom", played through its first)
             name = sonos.output_name(head)
             action = submenu.addAction(' + '.join(members))
@@ -2581,6 +2588,28 @@ class MainWindow(QMainWindow):
                 action.setCheckable(True)
                 action.setChecked(room in found[playing]['group'])
                 action.triggered.connect(lambda checked, room=room, playing=playing: self._group_room(room, playing, checked))
+
+    def _all_rooms(self, playing, on):
+        """Every Sonos room playing together (on), the room played on now as their head (none: the first group's,
+        chosen as the output first); off: the room played on, on its own."""
+        import threading
+        from cutemusic import sonos
+        found = sonos.rooms()
+        if playing not in found:
+            if not on:
+                return
+            playing = sonos.groups(found)[0][0]
+            self._set_output(sonos.output_name(playing))
+        self.browser.status.setText('All rooms: joining...' if on else f'{playing} on its own...')
+
+        def run():
+            try:
+                sonos.group_all(playing, on)
+                text = f'All rooms play with {playing}' if on else f'{playing} plays on its own'
+            except sonos.SonosError as e:
+                text = f'Sonos: {e}'
+            util.call_in_gui_thread(self.browser.status.setText, text)
+        threading.Thread(target=run, name='sonos group', daemon=True).start()
 
     def _group_room(self, room, playing, on):
         """A Sonos room added to the group of the room played on (on), or taken out of it."""

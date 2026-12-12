@@ -62,7 +62,9 @@ import { gain, roomPosition } from './curve';
 import {
   PREFIX as SONOS,
   Room,
+  everywhere,
   freshRooms,
+  groupAll,
   roomGroups,
   sonosRooms,
   groupRoom,
@@ -1057,10 +1059,40 @@ async function devicesSheet(
       .filter(name => !rooms[name])
       .map(name => [name, [name]] as [string, string[]]),
   ].sort((a, b) => a[0].localeCompare(b[0]));
+  // all the rooms as one group, played on: the room played on now (or the first group's) and every other
+  const all = Object.keys(rooms).length > 1;
+  if (all) {
+    const allNow = !!playingRoom && !!rooms[playingRoom] && everywhere(rooms);
+    actions.push({
+      section: 'Sonos',
+      text: 'All rooms',
+      icon: 'speaker',
+      checked: allNow,
+      onPress: () => {
+        const fail = (e: any) =>
+          showActions(
+            'All rooms',
+            [{ text: 'OK', onPress: () => {} }],
+            String(e?.message || e),
+          );
+        if (playingRoom && rooms[playingRoom]) {
+          groupAll(playingRoom, !allNow).catch(fail);
+          return;
+        }
+        const head = roomGroups(rooms)[0][0];
+        if (f) {
+          toFollowed('output', { output: SONOS + head });
+        } else {
+          playOnRoom(head);
+        }
+        groupAll(head, true).catch(fail);
+      },
+    });
+  }
   groups.forEach(([head, members], i) => {
     const playingIt = !!playingRoom && members.includes(playingRoom);
     actions.push({
-      section: i === 0 ? 'Sonos' : undefined,
+      section: i === 0 && !all ? 'Sonos' : undefined,
       text: members.join(' + '),
       icon: 'speaker',
       checked: playingIt,

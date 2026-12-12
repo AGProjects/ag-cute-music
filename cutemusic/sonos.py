@@ -45,7 +45,8 @@ from cutemusic import util
 from cutemusic.util import log
 
 
-__all__ = ['PREFIX', 'room_of', 'output_name', 'rooms', 'refresh', 'group', 'Renderer', 'SonosError']
+__all__ = ['PREFIX', 'room_of', 'output_name', 'rooms', 'refresh', 'groups', 'group', 'group_all', 'Renderer',
+           'SonosError']
 
 
 PREFIX = 'Sonos: '
@@ -276,6 +277,31 @@ def group(member, coordinator, on=True):
         log.info(f'[sonos] {member} plays on its own now')
     time.sleep(0.5)         # (the household's topology updated)
     _look()
+
+
+def group_all(coordinator, on=True):
+    """Every room made to play with coordinator's group (on: everywhere), or every room of it on its own again (off).
+    Blocking: not from the GUI thread."""
+    found = rooms(fresh=True)
+    if coordinator not in found:
+        raise SonosError(f'room {coordinator} not found')
+    uuid = found[coordinator]['coordinator_uuid']
+    for name, room in sorted(found.items()):
+        if name == coordinator:
+            continue
+        if on and room['coordinator_uuid'] != uuid:
+            _soap(room['address'], 'AVTransport', 'SetAVTransportURI', InstanceID=0, CurrentURI=f'x-rincon:{uuid}',
+                  CurrentURIMetaData='')
+        elif not on and room['coordinator_uuid'] == uuid:
+            _soap(room['address'], 'AVTransport', 'BecomeCoordinatorOfStandaloneGroup', InstanceID=0)
+    log.info(f'[sonos] {"every room plays with " + coordinator if on else coordinator + " plays on its own"} now')
+    time.sleep(0.5)
+    _look()
+
+
+def everywhere(found):
+    """All the rooms are one group."""
+    return len(found) > 1 and len({room['coordinator_uuid'] for room in found.values()}) == 1
 
 
 # The files, served to the rooms

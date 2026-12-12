@@ -328,6 +328,51 @@ export async function groupRoom(
   }
 }
 
+// Every room made to play with coordinator's group (on: everywhere), or every room of it on its own again (off)
+export async function groupAll(coordinator: string, on: boolean) {
+  ui('sonos all rooms', `${on ? 'with' : 'without'} ${coordinator}`);
+  const found = await freshRooms();
+  const head = found[coordinator];
+  if (!head) {
+    throw new SonosError(`room ${coordinator} not found`);
+  }
+  for (const [name, r] of Object.entries(found)) {
+    if (name === coordinator) {
+      continue;
+    }
+    if (on && r.uuid !== head.uuid) {
+      await soap(r.address, 'AVTransport', 'SetAVTransportURI', [
+        ['InstanceID', 0],
+        ['CurrentURI', `x-rincon:${head.uuid}`],
+        ['CurrentURIMetaData', ''],
+      ]);
+    } else if (!on && r.uuid === head.uuid) {
+      await soap(
+        r.address,
+        'AVTransport',
+        'BecomeCoordinatorOfStandaloneGroup',
+        [['InstanceID', 0]],
+      );
+    }
+  }
+  console.log(
+    `[sonos] ${
+      on
+        ? `every room plays with ${coordinator}`
+        : `${coordinator} plays on its own`
+    } now`,
+  );
+  await new Promise<void>(resolve => setTimeout(() => resolve(), 500));
+  if (lastSeen) {
+    await look(lastSeen);
+  }
+}
+
+// All the rooms are one group
+export const everywhere = (found: Record<string, Room>) =>
+  Object.keys(found).length > 1 &&
+  new Set(Object.values(found).map(r => r.uuid)).size === 1;
+
 // The session: the room played on now, and what it was given
 
 export type Entry = {
