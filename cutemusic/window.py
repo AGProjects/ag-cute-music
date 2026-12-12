@@ -4102,16 +4102,30 @@ class MainWindow(QMainWindow):
     def show_playing_track(self, level='track'):
         """The track playing ('track'), its album or its artist selected in the library, its tab shown; the filter
         cleared when it hides it."""
-        track = self.queue.current
+        # the track shown in the play bar: the followed player's while following, else this one's
+        track = (getattr(self, '_now_playing_shown', None) or (None,))[0] or self.queue.current
         if track is None:
             return
         self.tabs.setCurrentWidget(self.browser)
         if level not in ('track', 'album', 'artist'):
             level = 'track'
-        if not self.browser.select_track(track, level) and self.browser.has_filters():
+        if not self._select_in_browser(track, level) and self.browser.has_filters():
             self.browser.clear_filters()
-            self.browser.select_track(track, level)
+            self._select_in_browser(track, level)
         self.browser.tree.setFocus()
+
+    def _select_in_browser(self, track, level):
+        """track selected in the library shown; not there by its file (another copy: the LAN's, the followed
+        player's, the one shown by its tags), the same song by its tags."""
+        if self.browser.select_track(track, level):
+            return True
+        from cutemusic.library import song_key
+        key = song_key(track)
+        same = next((other for other in self.browser.tracks if key is not None and song_key(other) == key), None)
+        if same is None and level == 'artist':      # no such song here: the artist's first one
+            artist = (track.get('albumartist') or track.get('artist') or '').lower()
+            same = next((other for other in self.browser.tracks if artist and other.album_artist.lower() == artist), None)
+        return same is not None and self.browser.select_track(same, level)
 
     def _update_track(self, track, ended=False, lyrics=True):
         self.visuals.show_track(track)
