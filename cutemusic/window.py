@@ -2916,6 +2916,10 @@ class MainWindow(QMainWindow):
     _position_seconds = 0.0
 
     def _position(self, seconds, duration):
+        # following another player: the play bar, lyrics and dock show its position (sync.Mirror), not this one's
+        # paused player's, which still reports where it stands (the two shown in turn: a jumping bar, lyrics flickering)
+        if self.mirror.active:
+            return
         self._position_seconds = seconds
         if duration:
             self._duration = duration
