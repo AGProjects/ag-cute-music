@@ -267,7 +267,7 @@ class PlayerSync(QObject):
             self._volume_key = volume
             self._changed()
 
-    def tracks(self, refs):
+    def tracks(self, refs, source=None):
         """(the Tracks of refs, as this player can play them, the refs it cannot): resolved here (its library, the
         library on the LAN it shows, by tags), else fetched from the library on the LAN they come from (its id,
         found by Bonjour or kept with its address)."""
@@ -285,6 +285,9 @@ class PlayerSync(QObject):
             if track is None:
                 identifier, relative = item.get('library_id'), item.get('rel')
                 address = addresses.get(identifier) or (known.get(identifier) or {}).get('address')
+                if not address and source and identifier:
+                    # only on the player handing over: fetched from its player port (/queue/<library>/file)
+                    address = f'{source.rstrip("/")}/queue/{urllib.parse.quote(identifier, safe="")}'
                 if identifier and relative and address and not relative.startswith('/') and '..' not in relative.split('/'):
                     track = Track(path='', title='', artist='', albumartist='', album='', genres=[], year=0, track=0, disc=0,
                                   duration=0.0, colors=[])
@@ -318,6 +321,21 @@ class PlayerSync(QObject):
         if op == 'mute':
             window._set_muted(bool(command.get('muted')))
             self._changed()
+            return dict(ok=True)
+        if op == 'transfer':
+            return self.receive(command, who)
+        if op == 'handoff':
+            if window.mirror.active:
+                return dict(ok=False, error=f'{device_name()} follows {window.mirror.entry["name"]}')
+            target = next((entry for entry in window.player_discovery.players.values()
+                           if entry['dev'] == command.get('target')), None)
+            if command.get('target') == device_id():          # (here: nothing to hand over, the output only)
+                name = command.get('output') or None
+                window._set_output(name)
+                return dict(ok=True)
+            if target is None:
+                return dict(ok=False, error=f'{device_name()} does not see that player')
+            self.handoff(target, command.get('output') or '')
             return dict(ok=True)
         if op in ('play_tracks', 'enqueue', 'play_now'):
             if window.mirror.active:
@@ -394,6 +412,94 @@ class PlayerSync(QObject):
                 self._changed()         # (the position jumps: told now, not at the next tick)
             return dict(ok=True)
         return dict(ok=False, error=f'unknown command {op!r}')
+
+    # The handoff: what plays here moved to another player (to one of its outputs)
+
+    def own_address(self, target):
+        """This player's address as the target reaches it: the interface toward it, its port."""
+        host = urllib.parse.urlsplit(target).hostname
+        try:
+            probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            probe.connect((host, 1))
+            address = probe.getsockname()[0]
+            probe.close()
+        except OSError:
+            address = socket.gethostbyname(socket.gethostname())
+        return f'http://{address}:{self.port}'
+
+    def handoff(self, target, output):
+        """target ({name, address}) plays this queue from where it is, on output ('' its default); then this one
+        pauses and follows it. Sent in a thread; the answer said in the status line."""
+        window, queue, player = self.window, self.window.queue, self.window.player
+        if queue.current is None:           # nothing here to hand over: its output only
+            window._set_remote_output(target, output, handoff=False)
+            return
+        tracks = [queue.tracks[index] for index in queue.order]
+        refs = [window.track_ref(track) for track in tracks]
+        playing = player.state == 'playing'
+        position = float(window._position_seconds or 0)
+        started = time.time()
+        command = dict(op='transfer', refs=refs, index=queue.position, pos=position, playing=playing, output=output,
+                       source=self.own_address(target['address']), from_dev=device_id(), from_name=device_name())
+        log.info(f'[sync] handing over to {target["name"]} ({output or "its default output"}): {len(refs)} tracks, '
+                 f'at {position:.1f} s of {queue.position + 1}')
+        window.browser.status.setText(f'Moving the music to {target["name"]}...')
+
+        def send():
+            command['pos'] = position + ((time.time() - started) if playing else 0)
+            answer = send_command(target['address'], command, timeout=20)
+            util.call_in_gui_thread(self._handed, target, answer)
+        threading.Thread(target=send, name='handoff', daemon=True).start()
+
+    def _handed(self, target, answer):
+        window = self.window
+        if not answer.get('ok'):
+            text = f'Not moved to {target["name"]}: {answer.get("error")}'
+            window.browser.status.setText(text)
+            log.info(f'[sync] {text}')
+            return
+        log.info(f'[sync] handed over to {target["name"]}')
+        window.player.pause()
+        window.mirror.follow(target)        # (this one a follower now: the music, the queue, the controls there)
+        window.browser.status.setText(f'Playing on {target["name"]}')
+
+    def receive(self, command, who):
+        """transfer: another player's queue played here from where it was (the songs not here fetched from it)."""
+        window = self.window
+        refs = command.get('refs') or []
+        index = command.get('index') if isinstance(command.get('index'), int) else 0
+        source = command.get('source') or ''
+        if not refs or not 0 <= index < len(refs):
+            return dict(ok=False, error='nothing to play')
+        tracks, missing = self.tracks(refs, source)
+        if not self._kept[index]:
+            title = ((refs[index] or {}).get('tags') or {}).get('title') or 'the song playing'
+            return dict(ok=False, error=f'{device_name()} cannot get {title}')
+        start = sum(self._kept[:index])
+        output = command.get('output') or None
+        if output is not None and output not in window.player.output_devices():
+            return dict(ok=False, error=f'no output {output!r} on {device_name()}')
+        log.info(f'[sync] {command.get("from_name") or who} hands over {len(tracks)} tracks'
+                 + (f' ({len(missing)} not available)' if missing else '') + f', from {source or "nowhere"}')
+        if window.mirror.active:
+            window.mirror.stop(quiet=True)
+        if (output or None) != window.player.output:
+            window._set_output(output)
+        try:
+            position = max(0.0, float(command.get('pos') or 0))
+        except (TypeError, ValueError):
+            position = 0.0
+        window.play_queue_at(tracks, start, position, paused=not command.get('playing'))
+        self._changed()
+        return dict(ok=True, missing=len(missing))
+
+    def queue_file(self, library, relative):
+        """A file of this player's queue (a song handed over: /queue/<library>/file), else None."""
+        for track in self.window.queue.tracks:
+            item = self.window.track_ref(track)
+            if item.get('library_id') == library and item.get('rel') == relative and os.path.isfile(track.path):
+                return track.path
+        return None
 
     def _send(self, events):
         with self._lock:
@@ -551,6 +657,17 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 self._events(sync)
             elif url.path == '/player/levels':
                 self._levels(sync, query)
+            elif url.path.startswith('/queue/') and url.path.endswith(('/file', '/extras')):
+                # a song of this queue, for a player it was handed over to (fetched as from a library)
+                library = urllib.parse.unquote(url.path[len('/queue/'):].rsplit('/', 1)[0])
+                if url.path.endswith('/extras'):
+                    self._json([])
+                    return
+                path = sync.ask(sync.queue_file, library, (query.get('path') or [''])[0])
+                if path is None:
+                    self.send_error(404)
+                else:
+                    self._file(path)
             else:
                 self.send_error(404)
         except (BrokenPipeError, ConnectionResetError):
@@ -575,6 +692,42 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             return
         answer = sync.ask(sync.command, command, self.client_address[0])
         self._json(answer or dict(ok=False, error='no answer'), 200 if answer and answer.get('ok') else 400)
+
+    def _file(self, path):
+        from cutemusic.sharing import CHUNK, TYPES
+        size = os.path.getsize(path)
+        start, end = 0, size - 1
+        ranged = self.headers.get('Range', '')
+        if ranged.startswith('bytes='):
+            first, _, last = ranged[6:].split(',')[0].partition('-')
+            try:
+                if first:
+                    start, end = int(first), int(last) if last else size - 1
+                elif last:
+                    start = max(0, size - int(last))
+            except ValueError:
+                pass
+            end = min(end, size - 1)
+            if start > end:
+                self.send_error(416)
+                return
+            self.send_response(206)
+            self.send_header('Content-Range', f'bytes {start}-{end}/{size}')
+        else:
+            self.send_response(200)
+        self.send_header('Content-Type', TYPES.get(os.path.splitext(path)[1].lower(), 'application/octet-stream'))
+        self.send_header('Accept-Ranges', 'bytes')
+        self.send_header('Content-Length', str(end - start + 1))
+        self.end_headers()
+        with open(path, 'rb') as f:
+            f.seek(start)
+            left = end - start + 1
+            while left > 0:
+                data = f.read(min(CHUNK, left))
+                if not data:
+                    break
+                self.wfile.write(data)
+                left -= len(data)
 
     def _levels(self, sync, query):
         path = None

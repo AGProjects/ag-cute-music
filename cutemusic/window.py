@@ -1962,6 +1962,16 @@ class MainWindow(QMainWindow):
         self.queue.insert(tracks, position)
         self._prepare_next()
 
+    _start_at = None        # (path, seconds, paused): where the next _play_current of that track starts (a handoff)
+
+    def play_queue_at(self, tracks, index, seconds, paused=False):
+        """A queue handed over by another player (sync.py): played from track index, at seconds (paused: ready
+        there); the songs only on that player fetched from it as they come."""
+        self.queue.set(tracks, index)
+        track = self.queue.current
+        self._start_at = (track.path, seconds, paused) if track is not None and (seconds > 0.5 or paused) else None
+        self._play_current()
+
     def _play_current(self):
         track = self.queue.current
         if track is None:
@@ -1981,9 +1991,16 @@ class MainWindow(QMainWindow):
             log.info(f'[player] fetching {track["rel"]} from {track["remote"]} into {track.path}')
             self.downloader.fetch(track, track.path, ('play', track.path))
             return
-        log.info(f'[player] {track.path}')
-        self.player.play_file(track.path)
+        start, paused = 0.0, False
+        if self._start_at is not None:
+            if self._start_at[0] == track.path:
+                start, paused = self._start_at[1], self._start_at[2]
+            self._start_at = None
+        log.info(f'[player] {track.path}' + (f' from {start:.1f} s' if start else '') + (' (paused)' if paused else ''))
+        self.player.play_file(track.path, start=start, paused=paused)
         self._update_track(track)
+        if start:
+            self._position_seconds = start
         self._prepare_next()
         self._played(track)
 
@@ -2492,12 +2509,25 @@ class MainWindow(QMainWindow):
         if current and current not in names:      # chosen, not connected now
             action = menu.addAction(f'{current} (not connected)')
             action.setEnabled(False)
+        if mirror.active:       # this computer's: the followed player hands its music over to it
+            menu.addSeparator()
+            here = menu.addMenu('This computer')
+            for name in [None] + sorted(self.player.output_devices(), key=str.lower):
+                here.addAction(name or 'System default',
+                               lambda name=name: self._following('handoff', target=self._own_dev(), output=name or ''))
         self._add_remote_outputs(menu)
+
+    @staticmethod
+    def _own_dev():
+        from cutemusic.sync import device_id
+        return device_id()
 
     def _add_remote_outputs(self, menu):
         """The other players on the LAN, a submenu each: their outputs (read when it opens), the one played on
         ticked; chosen, that player plays there (its control from the LAN allowed)."""
-        players = sorted(self.player_discovery.players.values(), key=lambda entry: entry['name'].lower())
+        followed = self.mirror.entry['dev'] if self.mirror.active else None
+        players = sorted((entry for entry in self.player_discovery.players.values() if entry['dev'] != followed),
+                         key=lambda entry: entry['name'].lower())     # (the one followed: its outputs above)
         if not players:
             return
         menu.addSeparator()
@@ -2525,7 +2555,18 @@ class MainWindow(QMainWindow):
             action.triggered.connect(lambda checked, name=name: self._set_remote_output(entry, name))
             group.addAction(action)
 
-    def _set_remote_output(self, entry, name):
+    def _set_remote_output(self, entry, name, handoff=True):
+        """Another player's output chosen: the music moved there (a handoff: what plays here, or, following, what
+        the followed player plays); nothing playing, or that player already playing it: its output only."""
+        if handoff and self.mirror.active:
+            if entry['dev'] == self.mirror.entry['dev']:            # the one followed: its output
+                self._following('output', output=name or '', quiet=True)
+            else:                                                   # a third one: the followed player hands over
+                self._following('handoff', target=entry['dev'], output=name or '')
+            return
+        if handoff and self.queue.current is not None:
+            self.player_sync.handoff(entry, name or '')
+            return
         import threading
         from cutemusic.sync import send_command
         log.info(f'[sync] {entry["name"]}: output {name or "System default"} asked')
