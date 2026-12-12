@@ -28,6 +28,12 @@ import { settings } from './settings';
 import { gain, roomLevel } from './curve';
 import { ui } from './log';
 import { refOf } from './follow';
+import { deviceName } from './protocol';
+
+// Where a log line happens, to tell the network's part when something gets stuck: this phone, the room and the
+// player it goes through -- "AG phone -> Sonos Bedroom (192.168.1.170)"
+const where = () =>
+  `${deviceName()} -> Sonos ${room || '-'}${address ? ` (${address})` : ''}`;
 import type { QueuedTrack } from './player';
 
 export const PREFIX = 'Sonos: ';
@@ -112,6 +118,7 @@ async function soap(
     `<u:${action} xmlns:u="${urn}">${body}</u:${action}></s:Body></s:Envelope>`;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeout);
+  const began = Date.now();
   let text: string;
   let status: number;
   try {
@@ -128,11 +135,20 @@ async function soap(
     text = await response.text();
   } catch (e: any) {
     throw new SonosError(
-      `${action}: ${address} not reachable (${e?.message || e})`,
+      `${action}: ${address} not reachable after ${Date.now() - began} ms (${
+        e?.message || e
+      })`,
       true,
     );
   } finally {
     clearTimeout(timer);
+  }
+  if (Date.now() - began > 2000) {
+    console.warn(
+      `[sonos] ${deviceName()} -> ${address}: ${action} slow, ${
+        Date.now() - began
+      } ms`,
+    );
   }
   if (status >= 300) {
     const code = text.match(/<errorCode>(\d+)<\/errorCode>/)?.[1] || status;
@@ -384,6 +400,7 @@ export type Entry = {
   duration?: number;
   cover?: string;
   kind: string;
+  rel?: string; // its path in its library: the song the room plays known by it (its URL's path= or /file/)
 };
 
 let room: string | null = null;
@@ -486,7 +503,7 @@ function want(key: keyof typeof wanted, value: any) {
 }
 
 function failed(what: string, e: any) {
-  console.warn(`[sonos] ${room}: ${what}: ${e?.message || e}`);
+  console.warn(`[sonos] ${where()}: ${what}: ${e?.message || e}`);
   expect = null;
   if (e instanceof SonosError && e.unreachable) {
     if (loaded) {
@@ -687,6 +704,7 @@ async function load(given: Entry[], start: number | null, paused: boolean) {
       from > 0.5 ? ` from ${from.toFixed(1)} s` : ''
     }${paused ? ' (paused)' : ''}`,
   );
+  logPlaying(at0, entries[at]);
 }
 
 async function upcoming(given: Entry[]) {
@@ -807,6 +825,45 @@ async function reportVolume(force = false) {
   }
 }
 
+// The song the room plays now, in the log: its title and artist, and where the room fetches it from (the URL it
+// plays: a library on the LAN by its name, this phone, a player) -- "[sonos] Bedroom plays Song - Artist, from NAS"
+let lastPlayed = '';
+async function logPlaying(at: string, entry: Entry | undefined) {
+  let uri = '';
+  try {
+    uri = (
+      await soap(at, 'AVTransport', 'GetPositionInfo', [['InstanceID', 0]])
+    ).TrackURI;
+  } catch {}
+  const origin = uri.match(/^https?:\/\/[^/?#]+/)?.[0] || '';
+  let from = origin || uri.split(':')[0] || 'unknown';
+  const own = ownAddress ? await ownAddress().catch(() => null) : null;
+  if (own && origin === own) {
+    from = 'this phone';
+  } else if (origin) {
+    const { knownLibraries } = require('./follow');
+    const library = (knownLibraries() as any[]).find(
+      l =>
+        l.address === origin ||
+        (l.lanUrls || []).includes(origin) ||
+        (l.public || []).includes(origin),
+    );
+    if (library) {
+      from = `${library.name} (${origin})`;
+    } else if (uri.includes('/queue/')) {
+      from = `a player (${origin})`;
+    }
+  }
+  const what = `${entry?.title || relOf(uri) || '?'}${
+    entry?.artist ? ` - ${entry.artist}` : ''
+  }`;
+  const line = `${where()} plays ${what}, from ${from}`;
+  if (line !== lastPlayed) {
+    lastPlayed = line;
+    console.log(`[sonos] ${line}`);
+  }
+}
+
 // Looking at the room
 
 let syncing = false; // the phone's player moved to the song the room plays: its events not taken as asks
@@ -865,8 +922,25 @@ async function lookAtRoom() {
   if (transport === 'STOPPED' && played && anchor.playing) {
     loaded = false;
     setAnchor(false, 0);
-    console.log(`[sonos] ${room}: the end of its queue`);
+    console.log(`[sonos] ${where()}: the end of its queue`);
     return;
+  }
+  // the song it plays not the one this phone thinks (its queue made again by another player meanwhile, the phone
+  // started again on a kept session): lined up again on the phone's queue by that song, else told
+  const playingRel = relOf(info.TrackURI);
+  const thought = entries[track - 1];
+  if (
+    playingRel &&
+    track &&
+    transport !== 'STOPPED' &&
+    (!thought || thought.rel !== playingRel)
+  ) {
+    await lineUp(playingRel, track, info, transport);
+    return;
+  }
+  if (announce) {
+    announce = false;
+    logPlaying(address, entries[index]);
   }
   if (
     (transport === 'PLAYING' || transport === 'PAUSED_PLAYBACK') &&
@@ -879,7 +953,8 @@ async function lookAtRoom() {
     lastRel = null;
     duration = entries[index].duration || 0;
     setAnchor(transport === 'PLAYING', pos);
-    console.log(`[sonos] ${room}: song ${track}, ${entries[index].title}`);
+    console.log(`[sonos] ${where()}: song ${track}, ${entries[index].title}`);
+    logPlaying(address, entries[index]);
     await activate(entries[index].id);
     keep();
   }
@@ -910,6 +985,81 @@ function follow(pos: number, now: number) {
     setAnchor(true, pos + 0.5);
   }
   lastRel = { pos, at: now };
+}
+
+let announce = false; // (taken up again: what it plays told at the first look)
+
+// The room plays playingRel as its track: the phone's queue lined up with the room's by it (the room's queue the
+// phone's from the song found on, as adoptRoom), the phone on that song; not in the phone's queue: told, the room
+// left as it is (Play gives it the phone's queue)
+async function lineUp(
+  playingRel: string,
+  track: number,
+  info: any,
+  transport: string,
+) {
+  const { queue, active } = await phoneQueue();
+  let found = -1;
+  queue.forEach((item, i) => {
+    if (
+      String(item.rel || '') === playingRel &&
+      (found < 0 ||
+        Math.abs(i - (active ?? 0)) < Math.abs(found - (active ?? 0)))
+    ) {
+      found = i;
+    }
+  });
+  if (found < 0) {
+    if (loaded) {
+      console.warn(
+        `[sonos] ${where()} plays ${playingRel}, not in this phone's queue: shown paused here (Play gives it the phone's queue)`,
+      );
+    }
+    loaded = false;
+    setAnchor(false);
+    say(`${room} plays a song not in this queue`);
+    return;
+  }
+  const media = await soap(address!, 'AVTransport', 'GetMediaInfo', [
+    ['InstanceID', 0],
+  ]);
+  const total = Math.max(track, Number(media.NrTracks) || track);
+  const first = found - (track - 1);
+  entries = Array.from({ length: total }, (_, k) => {
+    const item = queue[first + k];
+    return item
+      ? {
+          id: String(item.id),
+          url: '',
+          title: item.title,
+          artist: item.artist,
+          album: item.album,
+          duration: item.duration,
+          kind: '',
+          rel: String(item.rel || ''),
+        }
+      : { id: `room:${k}`, url: '', kind: '' };
+  });
+  added = total;
+  index = track - 1;
+  loaded = true;
+  played = true;
+  lastRel = null;
+  duration = seconds(info.TrackDuration) || queue[found].duration || 0;
+  anchor = {
+    pos: seconds(info.RelTime),
+    at: Date.now(),
+    playing: transport === 'PLAYING',
+  };
+  notify();
+  console.log(
+    `[sonos] ${where()}: its queue is not the one this phone thought: lined up again at song ${track}, ${
+      queue[found].title
+    }`,
+  );
+  logPlaying(address!, entries[index]);
+  await activate(String(queue[found].id));
+  keep();
 }
 
 // The phone's player: its queue is the room's, its active song the room's
@@ -959,7 +1109,8 @@ async function entriesFrom(
     let url = typeof item.url === 'string' ? item.url : '';
     if (!/^https?:\/\//.test(url)) {
       // the phone's own: from its player service (server.ts /queue/<id>/file), while it is there
-      if (!own || /^ipod-library:/.test(url)) {
+      if (!own || /^(ipod-library|shown):/.test(url)) {
+        // (no file: the Music app's; shown only, from a player gone: the room has it already, else nothing)
         continue;
       }
       const ref = refOf(libraryAt(item.library), item.source);
@@ -985,6 +1136,7 @@ async function entriesFrom(
       duration: item.duration,
       cover,
       kind: KINDS[extension] || 'audio/mpeg',
+      rel,
     });
   }
   return result;
@@ -1170,37 +1322,43 @@ export async function adoptRoom(
     if (active === undefined || !queue.length) {
       return;
     }
-    const mine = await entriesFrom(queue, active);
     const ours =
       (media.CurrentURI || '').startsWith(`x-rincon-queue:${uuid}`) &&
       relOf(info.TrackURI) === String(queue[active].rel || '') &&
       transport !== 'STOPPED';
-    if (!ours || !mine.length) {
+    if (!ours) {
       console.log(
         `[sonos] ${name}: not playing that song: given the phone's queue`,
       );
-      await load(mine, position, !playing);
+      await load(await entriesFrom(queue, active), position, !playing);
       return;
     }
+    // the room's queue is the gone player's from some song on, lined up with the phone's queue (the same songs, in
+    // the same order): its track k the phone's song first + k - 1; kept as it is (no gap, nothing sent again)
     const track = Number(info.Track) || 1;
     const total = Math.max(track, Number(media.NrTracks) || track);
-    const before = Array.from({ length: track - 1 }, (_, i) => ({
-      id: `room:${i}`,
-      url: '',
-      kind: '',
-    }));
-    const after = Array.from({ length: total - track }, (_, i) => ({
-      id: `room:${track + i}`,
-      url: '',
-      kind: '',
-    }));
-    entries = [...before, mine[0], ...after];
+    const first = active - (track - 1);
+    entries = Array.from({ length: total }, (_, k) => {
+      const item = queue[first + k];
+      return item
+        ? {
+            id: String(item.id),
+            url: '',
+            title: item.title,
+            artist: item.artist,
+            album: item.album,
+            duration: item.duration,
+            kind: '',
+            rel: String(item.rel || ''),
+          }
+        : { id: `room:${k}`, url: '', kind: '' };
+    });
     added = total;
     index = track - 1;
     loaded = true;
     played = true;
     lastRel = null;
-    duration = seconds(info.TrackDuration) || mine[0].duration || 0;
+    duration = seconds(info.TrackDuration) || queue[active].duration || 0;
     anchor = {
       pos: seconds(info.RelTime),
       at: Date.now(),
@@ -1209,9 +1367,9 @@ export async function adoptRoom(
     notify();
     keep();
     console.log(
-      `[sonos] ${name}: taken up at song ${track} of ${total}, ${mine[0].title}`,
+      `[sonos] ${name}: taken up at song ${track} of ${total}, ${queue[active].title}`,
     );
-    want('upcoming', mine.slice(1)); // (the rest of its queue: the phone's)
+    logPlaying(at, entries[index]);
   });
 }
 
@@ -1401,7 +1559,8 @@ export function startSonos(lan: boolean) {
         return TrackPlayer.setVolume(0);
       })
       .catch(() => {});
-    console.log(`[sonos] ${room}: taken up again (${entries.length} songs)`);
+    announce = true;
+    console.log(`[sonos] ${where()}: taken up again (${entries.length} songs)`);
     notify();
     startTicking();
   });

@@ -26,6 +26,17 @@ export function Cover({
   const [uri, setUri] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
   const big = size > 120;
+  // the big one (the player's view), in the log: whose cover it is and where it comes from
+  const tell = (found: string | null) => {
+    if (big) {
+      console.log(
+        `[cover] ${artist || '?'} - ${album || '?'} (${rel || '-'}, ${
+          library?.name || 'no library'
+        }): ${found || 'none, the disc'}`,
+      );
+    }
+    return found;
+  };
   useEffect(() => {
     let live = true;
     setFailed(false);
@@ -34,21 +45,29 @@ export function Cover({
       // the phone's own: from its media index (a size for the list, a big one for the view)
       const track = trackOf(library, rel);
       if (track) {
-        localCover(track, big ? 768 : 160).then(found => live && setUri(found));
+        localCover(track, big ? 768 : 160).then(
+          found => live && setUri(tell(found)),
+        );
+      } else {
+        tell(null);
       }
     } else if (library && rel) {
       const direct = coverUrl(library, rel);
       if (direct) {
-        setUri(direct);
+        setUri(tell(direct));
+      } else if (library.kind !== 'saved') {
+        folderCover(library, rel).then(found => live && setUri(tell(found)));
       } else {
-        if (library.kind !== 'saved') {
-          folderCover(library, rel).then(found => live && setUri(found));
-        }
+        tell(null);
       }
+    } else {
+      tell(null);
     }
     return () => {
       live = false;
     };
+    // (tell: logs only)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [library, rel, big]);
 
   if (uri && !failed) {

@@ -2564,6 +2564,8 @@ class MainWindow(QMainWindow):
         submenu = menu.addMenu('Sonos')
         group = QActionGroup(submenu)
         playing = sonos.room_of(current)
+        submenu.menuAction().setCheckable(True)         # ticked: the music plays on a Sonos room
+        submenu.menuAction().setChecked(playing in found)
         if len(found) > 1:
             # all the rooms as one group, played on: the room played on now (or the first group's) and every other
             action = submenu.addAction('All rooms')

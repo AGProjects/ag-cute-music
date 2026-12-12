@@ -370,9 +370,39 @@ function streamed(item: Ref, source: string): QueuedTrack {
   } as QueuedTrack;
 }
 
+// A song this phone cannot get, made of its ref's tags: shown, never played here (a Sonos room taken over plays
+// it from where it is: the phone only its remote)
+function shownOnly(item: Ref): QueuedTrack {
+  const tags: any = item.tags || {};
+  const source: Track = {
+    rel: item.rel || '',
+    title: tags.title || '',
+    artist: tags.artist || '',
+    albumartist: tags.albumartist || '',
+    album: tags.album || '',
+    genres: tags.genres || [],
+    year: tags.year || 0,
+    track: tags.track || 0,
+    disc: tags.disc || 0,
+    duration: tags.duration || 0,
+  } as Track;
+  return {
+    id: `shown:${item.library_id}|${item.rel}`,
+    url: `shown:${item.rel || ''}`,
+    title: displayTitle(source),
+    artist: source.artist || source.albumartist,
+    album: source.album,
+    duration: source.duration || undefined,
+    rel: source.rel,
+    library: '',
+    source,
+  };
+}
+
 function resolve(
   items: Ref[],
   source?: string,
+  shown = false,
 ): { found: QueuedTrack[]; kept: boolean[] } {
   const found: QueuedTrack[] = [];
   const kept: boolean[] = [];
@@ -412,6 +442,9 @@ function resolve(
     } else if (source && item?.library_id && item.rel) {
       kept.push(true); // (fetched from the player handing over, as it comes)
       found.push(streamed(item, source));
+    } else if (shown && item) {
+      kept.push(true); // (a Sonos room taken over: shown only)
+      found.push(shownOnly(item));
     } else {
       kept.push(false);
     }
@@ -427,7 +460,7 @@ async function transfer(body: any, who: string): Promise<[number, any]> {
   if (!refs.length || index < 0 || index >= refs.length) {
     return [400, { ok: false, error: 'nothing to play' }];
   }
-  const { found, kept } = resolve(refs, body.source || undefined);
+  const { found, kept } = resolve(refs, body.source || undefined, !!body.shown);
   if (!kept[index]) {
     const title = refs[index]?.tags?.title || 'the song playing';
     return [400, { ok: false, error: `${deviceName()} cannot get ${title}` }];
@@ -476,6 +509,7 @@ async function takeOver(f: Followed) {
       pos: position,
       playing: false,
       from_name: f.player.name,
+      shown: !!room, // (on a room: every song kept, those not here shown only)
     },
     'take over',
   );
