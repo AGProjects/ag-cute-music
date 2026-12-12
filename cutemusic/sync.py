@@ -212,6 +212,7 @@ class PlayerSync(QObject):
             tracks = [queue.tracks[index] for index in queue.order]
             self._queue_refs = [self.window.track_ref(track) for track in tracks]
             self._paths = [track.path for track in tracks]
+            self._sources = [(track.get('remote'), track.get('rel')) for track in tracks]
             self.queue_seq += 1
             return True
         return False
@@ -567,6 +568,13 @@ class PlayerSync(QObject):
         paths = self._paths
         return paths[index] if 0 <= index < len(paths) else None
 
+    _sources = []
+
+    def source(self, index):
+        """(the library on the LAN it comes from, its path there) of a queue entry, (None, None) for a file here."""
+        sources = self._sources
+        return sources[index] if 0 <= index < len(sources) else (None, None)
+
     # the server
 
     def start(self, port=PORT):
@@ -748,10 +756,11 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 left -= len(data)
 
     def _levels(self, sync, query):
-        path = None
+        path, remote, relative = None, None, None
         if query.get('index'):
             try:
                 path = sync.path(int(query['index'][0]))
+                remote, relative = sync.source(int(query['index'][0]))
             except ValueError:
                 pass
         elif query.get('ref'):
@@ -761,9 +770,20 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 wanted = None
             track = sync.ask(sync.window.resolve_ref, wanted) if wanted else None
             path = track.path if track is not None else None
+            if track is not None:
+                remote, relative = track.get('remote'), track.get('rel')
         from cutemusic.library import AUDIO_EXTENSIONS
         from cutemusic.levels import levels
         data = levels(path) if path and os.path.splitext(path)[1].lower() in AUDIO_EXTENSIONS and os.path.isfile(path) else None
+        if data is None and remote and relative:
+            # a song of a library on the LAN not fetched here (played on a Sonos room: the room fetches it itself):
+            # its levels from that library
+            from cutemusic.sharing import _get
+            try:
+                with _get(remote, '/levels', _timeout=30, path=relative) as response:
+                    data = response.read()
+            except OSError as e:
+                log.info(f'[sync] levels of {relative} from {remote}: {e}')
         if data is None:
             self.send_error(404)
             return
