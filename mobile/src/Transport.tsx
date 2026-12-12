@@ -17,6 +17,8 @@ import { OutputButton } from './OutputButton';
 import { usePalette } from './theme';
 import { IconButton } from './ui';
 import { useVolume } from './volume';
+import { useOutputName } from './output';
+import { useFollowed } from './follow';
 
 export function Transport({
   left,
@@ -29,7 +31,7 @@ export function Transport({
   left?: [IconName, string, () => void];
   right?: [IconName, string, () => void];
   titles?: boolean;
-  output?: boolean; // the OUTPUT button beside the right one, and the volume under the buttons
+  output?: boolean; // the volume under the buttons, the OUTPUT button right of it (as the desktop's dock)
   onReveal?: (what: RevealWhat, track: Track) => void; // the browser on the song's artist, album, year or itself
   browsable?: boolean; // the song is of the library the browser shows
 }) {
@@ -141,7 +143,6 @@ export function Transport({
           />
         </View>
         <View style={styles.ends}>
-          {output && <OutputButton color={p.visualDim} />}
           {right ? (
             <IconButton
               name={right[0]}
@@ -150,7 +151,7 @@ export function Transport({
               color={p.visualDim}
             />
           ) : (
-            !output && <View style={styles.side} />
+            <View style={styles.side} />
           )}
         </View>
       </View>
@@ -160,44 +161,60 @@ export function Transport({
 }
 
 // The volume where the music plays (volume.ts: this phone, the player followed, a Sonos room), as the Amp's knob:
-// the speaker mutes; its percentage beside it
+// the speaker mutes (red while muted)
 function VolumeRow() {
   const p = usePalette();
   const { volume, muted, turn, mute } = useVolume();
   const [moving, setMoving] = useState<number | null>(null);
   const shown = moving ?? volume;
+  // the output played on, named under it (following: the followed player's)
+  const follow = useFollowed();
+  const local = useOutputName();
+  const outputName = follow
+    ? `${follow.player.name}: ${
+        follow.state.output?.output_id || 'System default'
+      }`
+    : local;
   return (
-    <View style={styles.row}>
-      <IconButton
-        name="speaker"
-        size={18}
-        color={muted ? '#ff3b30' : p.visualDim}
-        onPress={mute}
-        label={muted ? 'Unmute' : 'Mute'}
-      />
-      <Slider
-        style={styles.volume}
-        minimumValue={0}
-        maximumValue={1}
-        value={shown}
-        minimumTrackTintColor={muted ? '#3a404d' : p.visualText}
-        maximumTrackTintColor="#3a404d"
-        thumbTintColor={p.visualText}
-        onSlidingStart={setMoving}
-        onValueChange={value => {
-          setMoving(value);
-          turn(value);
-        }}
-        onSlidingComplete={value => {
-          turn(value);
-          setMoving(null);
-          ui('volume', `${Math.round(value * 100)}%`);
-        }}
-      />
-      <Text style={[styles.time, { color: p.visualDim }]}>
-        {muted ? 'muted' : `${Math.round(shown * 100)}%`}
-      </Text>
-    </View>
+    <>
+      <View style={styles.row}>
+        <IconButton
+          name={muted ? 'muted' : 'volume'}
+          size={18}
+          color={muted ? '#ff3b30' : p.visualDim}
+          onPress={mute}
+          label={muted ? 'Unmute' : 'Mute'}
+        />
+        <Slider
+          style={styles.volume}
+          minimumValue={0}
+          maximumValue={1}
+          value={shown}
+          minimumTrackTintColor={muted ? '#3a404d' : p.visualText}
+          maximumTrackTintColor="#3a404d"
+          thumbTintColor={p.visualText}
+          onSlidingStart={setMoving}
+          onValueChange={value => {
+            setMoving(value);
+            turn(value);
+          }}
+          onSlidingComplete={value => {
+            turn(value);
+            setMoving(null);
+            ui('volume', `${Math.round(value * 100)}%`);
+          }}
+        />
+        <OutputButton color={p.visualDim} />
+      </View>
+      {!!outputName && (
+        <Text
+          numberOfLines={1}
+          style={[styles.outputName, { color: p.visualDim }]}
+        >
+          {outputName}
+        </Text>
+      )}
+    </>
   );
 }
 
@@ -216,9 +233,11 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
+    marginTop: 8, // (the seek bar and the buttons apart)
   },
   middle: { flexDirection: 'row', alignItems: 'center' },
   side: { width: 34 },
   volume: { flex: 1, marginHorizontal: 4 },
+  outputName: { fontSize: 11, textAlign: 'center', marginTop: -2 },
   ends: { flexDirection: 'row', alignItems: 'center' },
 });

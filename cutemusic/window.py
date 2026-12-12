@@ -754,6 +754,8 @@ class MainWindow(QMainWindow):
         self.scanner.finished.connect(self._scanned)
         self.dock = DockWindow(self)
         self.dock.undock.connect(self.undock)
+        self._output_tooltip()          # (the dock's output too)
+        self.dock.set_muted(self.player.muted)
         self.player.levels.connect(self.dock.set_levels)
         self.player.spectrum.connect(self.visuals.vu.set_spectrum)
         self.player.spectrum.connect(self.visuals.amp.set_spectrum)
@@ -2492,13 +2494,13 @@ class MainWindow(QMainWindow):
         self.player_sync.control_changed()
         self.auto_follow.update()
 
-    def _show_output_menu(self):
+    def _show_output_menu(self, label=None):
         """The Output device menu under the output's name: filled first, so it is placed by its real size -- moved
         up to stay on the screen (filled as it opened, it was placed by its empty size and ran off the bottom), and
         scrolled when taller than the screen."""
         self._fill_output_menu()
         self._output_menu_filled = True         # (not filled again as it opens)
-        label = self.device_name
+        label = label or self.device_name
         util.popup_menu(self.output_menu, label.mapToGlobal(label.rect().bottomLeft()),
                         above=label.mapToGlobal(label.rect().topLeft()).y(), upward=True)
 
@@ -2873,6 +2875,8 @@ class MainWindow(QMainWindow):
         shown = self.device_name.fontMetrics().elidedText(name, Qt.TextElideMode.ElideRight, self.device_name.width() - 4)
         self.device_name.setText(f'<a href="devices" style="color: {dim}; text-decoration: none">{_html(shown)}</a>')
         self.device_name.setToolTip(f'Output device: {name} (click: another one)')
+        if getattr(self, 'dock', None) is not None:
+            self.dock.set_output(name, elsewhere=self.mirror.active or self.player.remote_output)
 
     def _started(self, uri):
         # a track began: the gapless next one moves the queue on
@@ -4149,6 +4153,8 @@ class MainWindow(QMainWindow):
 
     def _show_muted(self, muted):
         self.visuals.amp.set_muted(muted)
+        if getattr(self, 'dock', None) is not None:
+            self.dock.set_muted(muted)
         self.visuals.mixer.set_muted('LIBRARY', muted)
         set_line_icon(self.mute_button, 'muted' if muted else 'speaker')
         self.mute_button.setToolTip('Unmute' if muted else 'Mute')

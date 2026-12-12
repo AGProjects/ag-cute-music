@@ -97,6 +97,10 @@ def _line_path(name):
     elif name == 'album':           # a disc
         path.addEllipse(QPointF(12.0, 12.0), 7.5, 7.5)
         path.addEllipse(QPointF(12.0, 12.0), 2.0, 2.0)
+    elif name == 'output':          # the output device, as the mobile app's OUTPUT button (mobile/src/icons.tsx speaker)
+        path.addRoundedRect(QRectF(5.0, 3.0, 14.0, 18.0), 2.0, 2.0)
+        path.addEllipse(QPointF(12.0, 14.0), 3.2, 3.2)
+        path.addEllipse(QPointF(12.0, 7.5), 0.7, 0.7)
     elif name == 'speaker':         # the output device
         path.moveTo(4.5, 9.5)
         path.lineTo(8.0, 9.5)

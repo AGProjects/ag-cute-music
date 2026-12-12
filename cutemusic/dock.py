@@ -29,6 +29,7 @@ class DockWindow(QWidget):
     """undock() asked for (Esc, double click, menu)."""
 
     undock = pyqtSignal()
+    _output_name = ''
 
     def __init__(self, main):
         super().__init__(None, Qt.WindowType.Window | Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint)
@@ -123,6 +124,7 @@ class DockWindow(QWidget):
         row.addWidget(self.seek_slider, 1)
         row.addWidget(self.total)
         layout.addLayout(row)
+        layout.addSpacing(8)        # (the seek bar and the buttons apart)
         buttons = QHBoxLayout()
         buttons.addStretch(1)
         self.previous_button = self._button('previous', 'Previous', self.main.previous)
@@ -132,9 +134,75 @@ class DockWindow(QWidget):
             buttons.addWidget(button)
         buttons.addStretch(1)
         layout.addLayout(buttons)
+        # where it plays, right of the volume under the buttons (the phone's OUTPUT button's icon): a click, the main
+        # window's Output device menu (opened upward); the output's name its tooltip
+        self.output = QToolButton()
+        set_line_icon(self.output, 'output', DIM)
+        self.output.setIconSize(QSize(20, 20))
+        self.output.setAutoRaise(True)
+        self.output.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.output.setMinimumSize(36, 36)
+        self.output.setStyleSheet('QToolButton { border: none; background: transparent; }')     # (no frame, as on the phone)
+        self.output.clicked.connect(lambda: self.main._show_output_menu(self.output))
+        # the volume, as the main window's slider (the same one: wherever the music plays), the speaker its mute
+        row = QHBoxLayout()
+        self.mute_button = QToolButton()
+        set_line_icon(self.mute_button, 'speaker', DIM)
+        self.mute_button.setIconSize(QSize(16, 16))
+        self.mute_button.setAutoRaise(True)
+        self.mute_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.mute_button.setStyleSheet('QToolButton { border: none; background: transparent; }')
+        self.mute_button.setToolTip('Mute')
+        self.mute_button.clicked.connect(lambda: self.main._set_muted(not self._muted))
+        self.volume = QSlider(Qt.Orientation.Horizontal)
+        self.volume.setRange(0, 100)
+        self.volume.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.volume.setValue(self.main.volume.value())
+        self.volume.valueChanged.connect(self.main.volume.setValue)
+        self.main.volume.valueChanged.connect(self._volume_shown)
+        row.addWidget(self.mute_button)
+        row.addWidget(self.volume, 1)
+        row.addWidget(self.output)
+        layout.addLayout(row)
+        # the output played on, named under them
+        self.output_label = QLabel()
+        self.output_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.output_label.setMinimumWidth(10)
+        small = self.output_label.font()
+        small.setPointSizeF(small.pointSizeF() * 0.85)
+        self.output_label.setFont(small)
+        self.output_label.setStyleSheet(f'color: {DIM.name()}')
+        layout.addWidget(self.output_label)
         return box
 
     # Fed by the main window
+
+    _muted = False
+
+    def _volume_shown(self, value):
+        if self.volume.value() != value:
+            self.volume.blockSignals(True)
+            self.volume.setValue(value)
+            self.volume.blockSignals(False)
+
+    def set_muted(self, muted):
+        self._muted = bool(muted)
+        set_line_icon(self.mute_button, 'muted' if muted else 'speaker', '#ff3b30' if muted else DIM)
+        self.mute_button.setToolTip('Unmute' if muted else 'Mute')
+
+    ELSEWHERE = '#f0a030'       # the music played elsewhere (a player followed, a Sonos room): as the phone's button
+
+    def set_output(self, name, elsewhere=False):
+        """The output played on: the output button's tooltip; orange when the music plays elsewhere."""
+        self._output_name = name
+        set_line_icon(self.output, 'output', self.ELSEWHERE if elsewhere else DIM)
+        self.output.setToolTip(f'Output device: {name} (click: another one)')
+        self._elide_output()
+
+    def _elide_output(self):
+        label = self.output_label
+        label.setText(label.fontMetrics().elidedText(self._output_name, Qt.TextElideMode.ElideRight,
+                                                     max(40, label.width() - 4)))
 
     def show_track(self, track):
         self.cover.show_track(track)
@@ -307,6 +375,7 @@ class DockWindow(QWidget):
         super().resizeEvent(event)
         self._arrange()
         self._elide()
+        self._elide_output()
 
     def mouseDoubleClickEvent(self, event):
         self.undock.emit()

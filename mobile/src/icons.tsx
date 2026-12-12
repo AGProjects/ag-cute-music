@@ -24,6 +24,8 @@ export type IconName =
   | 'browse'
   | 'meter'
   | 'speaker'
+  | 'volume'
+  | 'muted'
   | 'saved'
   | 'bars'
   | 'needles'
@@ -188,6 +190,22 @@ export function Icon({
       />
     ),
     saved: <Path d="M12 4v11M7 10l5 5 5-5M5 20h14" {...stroke} />,
+    // the volume and its mute (the speaker's cone, as the desktop's: cutemusic/icons.py speaker, muted)
+    volume: (
+      <>
+        <Path d="M4.5 9.5H8l4.5-4v13L8 14.5H4.5z" {...stroke} />
+        <Path
+          d="M15.5 9.5a3.5 3.5 0 0 1 0 5M17.8 7a7 7 0 0 1 0 10"
+          {...stroke}
+        />
+      </>
+    ),
+    muted: (
+      <>
+        <Path d="M4.5 9.5H8l4.5-4v13L8 14.5H4.5z" {...stroke} />
+        <Path d="M16 9.5l5 5M21 9.5l-5 5" {...stroke} />
+      </>
+    ),
     speaker: (
       <>
         <Rect x="5" y="3" width="14" height="18" rx="2" {...stroke} />
