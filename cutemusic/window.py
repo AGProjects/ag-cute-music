@@ -745,6 +745,7 @@ class MainWindow(QMainWindow):
         self.player.auto_switch_outputs = util.settings().value('player/auto_switch_outputs', True, type=bool)
         self.player.started.connect(self._started)
         self.player.volume_reported.connect(self._room_volume)
+        self.player.remote_status.connect(self._room_status)
         self.player.finished.connect(self._finished)
         self.player.error.connect(self._error)
         self.scanner.progress.connect(self.browser.status.setText)
@@ -2578,7 +2579,8 @@ class MainWindow(QMainWindow):
             return
         current = (state.get('output') or {}).get('output_id') or ''
         group = QActionGroup(menu)
-        for name in [''] + list(state.get('outputs') or []):
+        from cutemusic import sonos     # (its Sonos rooms: the Sonos submenu, once, played by the one playing now)
+        for name in [''] + [name for name in state.get('outputs') or [] if sonos.room_of(name) is None]:
             action = menu.addAction(name or 'System default')
             action.setCheckable(True)
             action.setChecked(name == current)
@@ -4120,6 +4122,18 @@ class MainWindow(QMainWindow):
         volumes[self.player.output or ''] = value
         util.settings().setValue('player/output_volumes', json.dumps(volumes))
         self._mpris_update()
+
+    _room_said = ''
+
+    def _room_status(self, text):
+        """A Sonos room converting, loading, buffering: said in the status line until it plays (then cleared, unless
+        something else was said meanwhile)."""
+        status = self.browser.status
+        if text:
+            status.setText(text)
+        elif status.text() == self._room_said:
+            status.setText('')
+        self._room_said = text
 
     def _room_volume(self, value):
         """A Sonos room's own volume (when chosen, and changed there: the Sonos app): the slider follows it."""

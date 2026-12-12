@@ -267,6 +267,7 @@ class Player(QObject):
     finished = pyqtSignal()
     error = pyqtSignal(str)
     volume_reported = pyqtSignal(int)   # a Sonos room's volume (0..100): when chosen, and changed there
+    remote_status = pyqtSignal(str)     # what a Sonos room is doing before it does what was asked ('' once it does)
 
     _renderer = None        # the Sonos room played on (sonos.Renderer: the playbin left at NULL), None: here
     _ticks = 0
@@ -615,6 +616,7 @@ class Player(QObject):
         renderer.lost.connect(self._room_lost)
         renderer.failed.connect(self._room_failed)
         renderer.volume.connect(self.volume_reported)
+        renderer.status.connect(self.remote_status)
         renderer.set_muted(self.muted or all(self.channel_mutes))
         self.output = name
         log.info(f'[player] output: {name}' + (f', from {position:.1f} s' if uri and state != 'stopped' else ''))
@@ -623,9 +625,10 @@ class Player(QObject):
 
     def _leave_room(self):
         renderer, self._renderer = self._renderer, None
-        for signal in (renderer.playing, renderer.ended, renderer.lost, renderer.failed, renderer.volume):
+        for signal in (renderer.playing, renderer.ended, renderer.lost, renderer.failed, renderer.volume, renderer.status):
             signal.disconnect()
         renderer.close()
+        self.remote_status.emit('')
         self.output = None
         self._clear_meters()
         self.levels.emit([], [])

@@ -48,6 +48,7 @@ __all__ = ['PREFIX', 'room_of', 'output_name', 'rooms', 'refresh', 'Renderer', '
 PREFIX = 'Sonos: '
 PORT = 47103
 POLL = 0.5              # s between two looks at the room while playing (2 s otherwise)
+LOOK_FAST = 0.2         # s between two looks while waiting for the room to do what was asked
 VOLUME_LOOK = 4         # every so many looks: the room's volume (changed in the Sonos app)
 STALE = 30              # s a list of rooms is fresh
 KEEP = 20               # transcoded files kept
@@ -455,15 +456,26 @@ def _didl(url, path, media, cover_url, kind):
 
 class Renderer(QObject):
     """A room driven as the player's output. Asked from the GUI thread (play, pause, resume, seek, stop, volume,
-    mute, close), done in a thread of its own. Signals: playing(path) the first time the room plays a file,
-    ended() at its end, lost(why) when the room plays something else now (another app took it) or cannot be
-    reached, failed(why) when a file cannot be played there, volume(0..100) when chosen and changed there."""
+    mute, close), done in a thread of its own: play, pause, resume and stop in order; seek, volume and mute
+    coalesced (only the last one asked for is sent: a slider dragged is one call, not a backlog of them).
+
+    Signals: playing(path) the first time the room plays a file, ended() at its end, lost(why) when the room plays
+    something else now (another app took it) or cannot be reached, failed(why) when a file cannot be played there,
+    volume(0..100) when chosen and changed there, status(text) what the room is doing while it is not yet doing what
+    was asked (converting, loading, buffering), '' once it is.
+
+    The position: the room reports whole seconds (RelTime). It is carried on here between looks and set again only
+    when a look says it is off: when the reported second changes, the position then is that second plus half the
+    time since the look before (looks every LOOK_FAST s while waiting for the room, POLL s while playing). While the
+    room has not done what was asked (Play: TRANSITIONING, buffering) the position stays where it was: what is shown
+    does not run ahead of what is heard."""
 
     playing = pyqtSignal(str)
     ended = pyqtSignal()
     lost = pyqtSignal(str)
     failed = pyqtSignal(str)
     volume = pyqtSignal(int)
+    status = pyqtSignal(str)
 
     def __init__(self, room, parent=None):
         super().__init__(parent)
@@ -474,13 +486,17 @@ class Renderer(QObject):
         self._anchor = (0.0, time.monotonic(), False)       # (position, when, playing)
         self._lock = threading.Lock()
         self._commands = _queue.Queue()
+        self._wanted = {}               # seek, volume, mute: the last asked for, not sent yet
         self._address = None            # the coordinator played through
         self._group = 1
         self._uri = None                # the URL given to the room
         self._token = None              # its token (how the room's TrackURI is known as ours)
         self._played = False            # the room was seen playing it
-        self._quiet_until = 0.0         # (a command just sent: what the room says is not looked at until then)
+        self._expect = None             # (transport state asked for, until when it is waited for)
+        self._said = ''                 # the last status told
+        self._last_rel = None           # (the last second reported, when it was looked at)
         self._volume = None
+        self._volume_sent = 0.0         # when the last volume went: the room's then not taken back for a while
         self._muted = None
         self._thread = threading.Thread(target=self._run, name=f'sonos {room}', daemon=True)
         self._thread.start()
@@ -490,7 +506,8 @@ class Renderer(QObject):
     def play(self, path, start=0.0, paused=False):
         with self._lock:
             self.path, self.levels, self.duration = path, None, 0.0
-            self._anchor = (start, time.monotonic(), False)
+            self._anchor = (start, time.monotonic(), False)     # (running once the room plays)
+            self._wanted.pop('seek', None)
         self._commands.put(('play', path, start, paused))
 
     def pause(self):
@@ -501,21 +518,23 @@ class Renderer(QObject):
         self._commands.put(('resume',))
 
     def seek(self, seconds):
+        seconds = max(0.0, seconds)
         with self._lock:
-            self._anchor = (max(0.0, seconds), time.monotonic(), self._anchor[2])
-        self._commands.put(('seek', seconds))
+            self._anchor = (seconds, time.monotonic(), self._anchor[2])
+        self._want('seek', seconds)
 
     def stop(self):
         with self._lock:
             self.path, self.levels = None, None
             self._anchor = (0.0, time.monotonic(), False)
+            self._wanted.pop('seek', None)
         self._commands.put(('stop',))
 
     def set_volume(self, value):
-        self._commands.put(('volume', max(0, min(100, int(round(value))))))
+        self._want('volume', max(0, min(100, int(round(value)))))
 
     def set_muted(self, muted):
-        self._commands.put(('mute', bool(muted)))
+        self._want('mute', bool(muted))
 
     def close(self, stop=True):
         """Done with the room (another output chosen): what it plays stopped (stop), the thread ended."""
@@ -530,6 +549,13 @@ class Renderer(QObject):
     def describe(self):
         return f'Sonos room {self.room} via {self._address or "?"}' + (f' (a group of {self._group})' if self._group > 1 else '')
 
+    def _want(self, key, value):
+        with self._lock:
+            pending = bool(self._wanted)
+            self._wanted[key] = value
+        if not pending:
+            self._commands.put(('wanted',))
+
     def _set_anchor(self, playing, position=None):
         with self._lock:
             now = time.monotonic()
@@ -540,11 +566,23 @@ class Renderer(QObject):
 
     # the room's thread
 
+    def _say(self, text):
+        if text != self._said:
+            self._said = text
+            self.status.emit(text)
+
+    def _interval(self):
+        if self._uri is None:
+            return 2.0
+        if self._expect is not None:
+            return LOOK_FAST
+        return POLL if self._anchor[2] else 2.0
+
     def _run(self):
         looks = 0
         while True:
             try:
-                command = self._commands.get(timeout=POLL if self._anchor[2] else 2.0)
+                command = self._commands.get(timeout=self._interval())
             except _queue.Empty:
                 command = ()
             if command is None:
@@ -552,19 +590,23 @@ class Renderer(QObject):
             try:
                 if command:
                     self._do(*command)
-                if self._uri is not None and time.monotonic() >= self._quiet_until:
+                if self._uri is not None and self._commands.empty():
                     looks += 1
                     self._look(volume=looks % VOLUME_LOOK == 1)
             except SonosError as e:
                 log.warning(f'[sonos] {self.room}: {e}')
+                self._expect = None
                 if e.unreachable:
                     if self._uri is not None or (command and command[0] in ('play', 'resume')):
                         self._uri = None
                         self._set_anchor(False)
+                        self._say('')
                         self.lost.emit(f'Sonos {self.room}: not reachable')
                 elif command and command[0] in ('play', 'resume'):
                     self._uri = None
+                    self._say('')
                     self.failed.emit(str(e))
+        self._say('')
         log.info(f'[sonos] {self.room}: done')
 
     def _find(self):
@@ -583,6 +625,9 @@ class Renderer(QObject):
                 log.info(f'[sonos] {self.room}: volume: {e}')
         return self._address
 
+    def _expecting(self, transport, seconds=4.0):
+        self._expect = (transport, time.monotonic() + seconds)
+
     def _do(self, op, *args):
         if op == 'nothing':
             return
@@ -592,50 +637,51 @@ class Renderer(QObject):
             self._load(address, path, start, paused)
         elif op == 'pause':
             if self._uri is not None:
-                self._quiet(1.0)
+                self._expecting('PAUSED_PLAYBACK')
                 _soap(address, 'AVTransport', 'Pause', InstanceID=0)
         elif op == 'resume':
             if self._uri is None and self.path:         # (lost meanwhile, or ended: loaded again where it was)
                 self._load(address, self.path, self.position_now(), False)
             elif self._uri is not None:
-                self._quiet(1.5)
+                self._expecting('PLAYING')
                 _soap(address, 'AVTransport', 'Play', InstanceID=0, Speed=1)
-                self._set_anchor(True)
-        elif op == 'seek':
-            if self._uri is not None:
-                self._quiet(1.5)
-                _soap(address, 'AVTransport', 'Seek', InstanceID=0, Unit='REL_TIME', Target=_clock(args[0]))
         elif op == 'stop':
+            self._expect = None
+            self._say('')
             if self._uri is not None:
                 self._uri = None
                 try:
                     _soap(address, 'AVTransport', 'Stop', InstanceID=0)
                 except SonosError as e:
                     log.info(f'[sonos] {self.room}: stop: {e}')
-        elif op == 'volume':
-            if args[0] != self._volume:
-                self._volume = args[0]
+        elif op == 'wanted':
+            with self._lock:
+                wanted, self._wanted = self._wanted, {}
+            if 'seek' in wanted and self._uri is not None:
+                if self._anchor[2]:
+                    self._expecting('PLAYING')      # (TRANSITIONING while it fetches from there: held)
+                    self._set_anchor(False)
+                self._last_rel = None
+                _soap(address, 'AVTransport', 'Seek', InstanceID=0, Unit='REL_TIME', Target=_clock(wanted['seek']))
+            if 'volume' in wanted and wanted['volume'] != self._volume:
+                self._volume, self._volume_sent = wanted['volume'], time.monotonic()
                 if self._group > 1:
-                    _soap(address, 'GroupRenderingControl', 'SetGroupVolume', InstanceID=0, DesiredVolume=args[0])
+                    _soap(address, 'GroupRenderingControl', 'SetGroupVolume', InstanceID=0, DesiredVolume=self._volume)
                 else:
-                    _soap(address, 'RenderingControl', 'SetVolume', InstanceID=0, Channel='Master', DesiredVolume=args[0])
-        elif op == 'mute':
-            if args[0] == self._muted:
-                return
-            self._muted = args[0]
-            if self._group > 1:
-                _soap(address, 'GroupRenderingControl', 'SetGroupMute', InstanceID=0, DesiredMute=int(args[0]))
-            else:
-                _soap(address, 'RenderingControl', 'SetMute', InstanceID=0, Channel='Master', DesiredMute=int(args[0]))
-
-    def _quiet(self, seconds):
-        self._quiet_until = time.monotonic() + seconds
+                    _soap(address, 'RenderingControl', 'SetVolume', InstanceID=0, Channel='Master', DesiredVolume=self._volume)
+            if 'mute' in wanted and wanted['mute'] != self._muted:
+                self._muted = wanted['mute']
+                if self._group > 1:
+                    _soap(address, 'GroupRenderingControl', 'SetGroupMute', InstanceID=0, DesiredMute=int(self._muted))
+                else:
+                    _soap(address, 'RenderingControl', 'SetMute', InstanceID=0, Channel='Master', DesiredMute=int(self._muted))
 
     def _load(self, address, path, start, paused):
         media = _info(path)
         served = path
         if _needs_transcoding(path, media):
             rate = int(getattr(getattr(media, 'info', None), 'sample_rate', 0) or 0)
+            self._say(f'Converting {os.path.basename(path)} for {self.room}...')
             served = _transcoded(path, 44100 if rate and rate % 44100 == 0 else 48000)
         server = file_server()
         url = server.url(served, address)
@@ -647,8 +693,9 @@ class Renderer(QObject):
             if self.path != path:       # (another one asked for meanwhile)
                 return
             self.duration = float(getattr(getattr(media, 'info', None), 'length', 0) or 0)
-        self._uri, self._token, self._played = url, url.split('/')[4], False
-        self._quiet(3.0)
+        self._uri, self._token, self._played, self._last_rel = url, url.split('/')[4], False, None
+        self._say(f'Loading on {self.room}...')
+        self._expecting('PLAYING' if not paused else 'STOPPED', 8.0)
         _soap(address, 'AVTransport', 'SetAVTransportURI', timeout=10, InstanceID=0, CurrentURI=url,
               CurrentURIMetaData=_didl(url, path, media, cover_url, kind))
         if start > 0.5:
@@ -662,7 +709,9 @@ class Renderer(QObject):
                     _soap(address, 'AVTransport', 'Pause', InstanceID=0)
         if not paused:
             _soap(address, 'AVTransport', 'Play', InstanceID=0, Speed=1)
-        self._set_anchor(not paused, start)
+        else:
+            self._expect = None
+            self._say('')
         log.info(f'[sonos] {self.room}: {os.path.basename(path)}' + (f' from {start:.1f} s' if start > 0.5 else '') +
                  (' (paused)' if paused else '') + (f', as {os.path.basename(served)}' if served != path else ''))
         threading.Thread(target=self._work_out_levels, args=(path,), name='sonos levels', daemon=True).start()
@@ -678,25 +727,44 @@ class Renderer(QObject):
 
     def _look(self, volume=False):
         address = self._address
+        now = time.monotonic()
         transport = _soap(address, 'AVTransport', 'GetTransportInfo', InstanceID=0).get('CurrentTransportState')
         info = _soap(address, 'AVTransport', 'GetPositionInfo', InstanceID=0)
         uri = info.get('TrackURI') or ''
+        position, duration = _seconds(info.get('RelTime')), _seconds(info.get('TrackDuration'))
+        if duration:
+            self.duration = duration
+        expect = self._expect
+        if expect is not None:
+            if transport == expect[0] or (expect[0] == 'PLAYING' and transport == 'PLAYING'):
+                self._expect = expect = None
+                self._say('')
+            elif now < expect[1]:
+                # not yet what was asked (still TRANSITIONING, or the state before it): held where it is
+                if expect[0] == 'PLAYING' and transport == 'TRANSITIONING':
+                    self._say(f'Buffering on {self.room}...')
+                return
+            else:
+                log.info(f'[sonos] {self.room}: {transport}, not {expect[0]} as asked')
+                self._expect = expect = None
+                if transport == 'TRANSITIONING':
+                    self._say(f'{self.room} is slow to start...')
+                    return
+                self._say('')
         if uri and self._token not in uri:
             log.info(f'[sonos] {self.room} plays something else now ({uri[:80]})')
             self._uri = None
             self._set_anchor(False)
             self.lost.emit(f'{self.room} plays something else now')
             return
-        position, duration = _seconds(info.get('RelTime')), _seconds(info.get('TrackDuration'))
-        if duration:
-            self.duration = duration
         if transport == 'PLAYING':
             if not self._played:
                 self._played = True
                 self.playing.emit(self.path or '')
-            self._set_anchor(True, position)
+            self._follow(position, now)
         elif transport == 'PAUSED_PLAYBACK':
-            self._set_anchor(False, position)
+            self._last_rel = None
+            self._set_anchor(False, position if abs(self.position_now() - position) > 1.2 else None)
         elif transport == 'STOPPED' and self._played and self._anchor[2]:
             # it played and stopped by itself: the song's end
             self._uri = None
@@ -706,7 +774,26 @@ class Renderer(QObject):
         if volume:
             self._report_volume()
 
+    def _follow(self, position, now):
+        """The position carried on here set from the room's whole second, when it is off."""
+        shown, was_playing = self.position_now(), self._anchor[2]
+        last = self._last_rel
+        if last is not None and was_playing and position == last[0] + 1:
+            estimate = position + (now - last[1]) / 2       # (the second changed between the two looks)
+            if abs(shown - estimate) > 0.3:
+                self._set_anchor(True, estimate)
+            elif not was_playing:
+                self._set_anchor(True)
+        elif not was_playing:
+            # just started: where it was held, when the room's second agrees, else that second
+            self._set_anchor(True, shown if position - 0.05 <= shown < position + 1.0 else position)
+        elif not position - 0.05 <= shown < position + 1.1:
+            self._set_anchor(True, position + 0.5)
+        self._last_rel = (position, now)
+
     def _report_volume(self, force=False):
+        if not force and (time.monotonic() - self._volume_sent < 3.0 or 'volume' in self._wanted):
+            return              # (ours still on its way: the room's would take the slider back)
         if self._group > 1:
             value = _soap(self._address, 'GroupRenderingControl', 'GetGroupVolume', InstanceID=0).get('CurrentVolume')
         else:
