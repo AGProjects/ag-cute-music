@@ -242,8 +242,9 @@ playback:
   a file, iOS a file; with Range), never through JavaScript. Not servable: iOS Music app songs (ipod-library://,
   no file) and songs the phone streams from a LAN library (the target gets those from the library). The phone is
   not a handoff target yet (`transfer` unknown there).
-- Audio shared from other apps (Android, done): AG CuteMusic is a Share target for `audio/*` and `application/ogg`
-  (MainActivity's intent filter; SharedAudio.kt). Each file is copied at once (the sharing app's grant does not
+- Audio shared from other apps (Android, done): AG CuteMusic is a Share target for `audio/*`, `application/ogg` and
+  `video/*` (MainActivity's intent filter; SharedAudio.kt; a video, as Telegram posts podcasts: its sound track
+  taken out as it is, MediaExtractor into MediaMuxer, into an .m4a, the picture left). Each file is copied at once (the sharing app's grant does not
   last) into the phone's music, Music/AG CuteMusic/Shared/ (MediaStore, Android 10+; a file and the media scanner
   before), so it is a song of This phone, and played at once (src/shared.ts: found in the media index, played with
   playTracks). Following a player, it goes to that player's queue: songs only on the phone sent with `source` (the

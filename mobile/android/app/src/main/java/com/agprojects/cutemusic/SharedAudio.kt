@@ -3,12 +3,18 @@ package com.agprojects.cutemusic
 // Audio shared to AG CuteMusic from another app (Telegram's Share: a podcast, a voice note, a song): each file
 // copied at once (the other app's grant does not last) into the phone's music, Music/AG CuteMusic/Shared/, where
 // the media index reads its tags and the app's own library shows it (src/local.ts: This phone); then played
-// (src/shared.ts). Results to JavaScript: take() for those received before it listened, SharedAudio events after.
+// (src/shared.ts). A video (Telegram posts podcasts as MP4 videos): its sound track taken out as it is (no new
+// encoding: MediaExtractor into MediaMuxer) into an .m4a, the picture left. Results to JavaScript: take() for those received before it listened, SharedAudio events after.
 
 import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Intent
+import android.media.MediaCodec
+import android.media.MediaExtractor
+import android.media.MediaFormat
+import android.media.MediaMuxer
 import android.media.MediaScannerConnection
+import java.nio.ByteBuffer
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -138,9 +144,65 @@ class SharedAudioModule(context: ReactApplicationContext) : ReactContextBaseJava
         }
 
         // {id (the media index's), path (as local.ts has it: Music/AG CuteMusic/Shared/<name>), name}
-        private fun copy(context: android.content.Context, resolver: android.content.ContentResolver, uri: Uri): Map<String, Any> {
+        // A video's sound track as an .m4a in the app's cache (the same samples, another container), else an error
+        private fun soundOf(context: android.content.Context, uri: Uri): File {
+            val extractor = MediaExtractor()
+            extractor.setDataSource(context, uri, null)
+            try {
+                val track = (0 until extractor.trackCount).firstOrNull {
+                    extractor.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true
+                } ?: throw IllegalStateException("the video has no sound")
+                extractor.selectTrack(track)
+                val format = extractor.getTrackFormat(track)
+                val out = File.createTempFile("shared", ".m4a", context.cacheDir)
+                val muxer = MediaMuxer(out.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+                try {
+                    val index = muxer.addTrack(format)
+                    muxer.start()
+                    val size = if (format.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE)) format.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE) else 1 shl 20
+                    val buffer = ByteBuffer.allocate(maxOf(size, 256 * 1024))
+                    val info = MediaCodec.BufferInfo()
+                    while (true) {
+                        info.size = extractor.readSampleData(buffer, 0)
+                        if (info.size < 0) break
+                        info.offset = 0
+                        info.presentationTimeUs = extractor.sampleTime
+                        info.flags = if (extractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC != 0) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0
+                        muxer.writeSampleData(index, buffer, info)
+                        extractor.advance()
+                    }
+                    muxer.stop()
+                } catch (e: Exception) {
+                    out.delete()
+                    throw IllegalStateException("its sound cannot be taken out (${e.message})")
+                } finally {
+                    try { muxer.release() } catch (_: Exception) {}
+                }
+                return out
+            } finally {
+                extractor.release()
+            }
+        }
+
+        private fun copy(context: android.content.Context, resolver: android.content.ContentResolver, shared: Uri): Map<String, Any> {
+            var uri = shared
             var name = name(resolver, uri).replace('/', '_')
-            val mime = resolver.getType(uri)?.takeIf { it.startsWith("audio/") || it == "application/ogg" } ?: "audio/*"
+            var temporary: File? = null
+            if (resolver.getType(uri)?.startsWith("video/") == true) {
+                temporary = soundOf(context, uri)
+                uri = Uri.fromFile(temporary)
+                name = name.substringBeforeLast('.') + ".m4a"
+            }
+            try {
+                return store(context, resolver, uri, name, if (temporary != null) "audio/mp4" else null)
+            } finally {
+                temporary?.delete()
+            }
+        }
+
+        private fun store(context: android.content.Context, resolver: android.content.ContentResolver, uri: Uri, given: String, type: String?): Map<String, Any> {
+            var name = given
+            val mime = type ?: resolver.getType(uri)?.takeIf { it.startsWith("audio/") || it == "application/ogg" } ?: "audio/*"
             if (!name.contains('.')) {
                 name += when (mime) {
                     "audio/ogg", "application/ogg" -> ".ogg"; "audio/mpeg" -> ".mp3"; "audio/mp4", "audio/x-m4a" -> ".m4a"

@@ -58,6 +58,8 @@
             <category android:name="android.intent.category.DEFAULT" />
             <data android:mimeType="audio/*" />
             <data android:mimeType="application/ogg" />
+            <!-- (a podcast Telegram posts as a video: its sound taken out, SharedAudio.kt) -->
+            <data android:mimeType="video/*" />
         </intent-filter>
       </activity>
       <!-- the installer's answers to an update (Updater.kt) -->
