@@ -240,8 +240,12 @@ playback:
   without a path), so the target fetches them from the phone's `/queue/<id>/file?path=` (and a saved song's from
   `/queue/<library>/file`): the native server streams the file itself (`respondFile`: Android a content:// URI or
   a file, iOS a file; with Range), never through JavaScript. Not servable: iOS Music app songs (ipod-library://,
-  no file) and songs the phone streams from a LAN library (the target gets those from the library). The phone is
-  not a handoff target yet (`transfer` unknown there).
+  no file) and songs the phone streams from a LAN library (the target gets those from the library).
+- Handoff, the phone as a target (done): `transfer` on the phone (server.ts) resolves the refs (its libraries,
+  by tags), else streams the song from the source's `/queue/<library>/file` (Range: seekable); it stops following,
+  loads the queue, starts at the song and position (paused if it was), answers. The device sheet's "Play here…",
+  following, asks the followed player to hand over to the phone (`handoff {target: the phone}`); a desktop picks
+  the phone among the outputs (its "System default").
 - Audio shared from other apps (Android, done): AG CuteMusic is a Share target for `audio/*`, `application/ogg` and
   `video/*` (MainActivity's intent filter; SharedAudio.kt; a video, as Telegram posts podcasts: its sound track
   taken out as it is, MediaExtractor into MediaMuxer, into an .m4a, the picture left). Each file is copied at once (the sharing app's grant does not

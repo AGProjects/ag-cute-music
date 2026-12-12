@@ -25,6 +25,7 @@ import {
   follow,
   followed,
   knownLibraries,
+  unfollow,
   libraryById,
   players_ as foundPlayers,
   offeredUrl,
@@ -45,12 +46,14 @@ import {
   previous,
   queuedOf,
   seek,
+  setupPlayer,
 } from './player';
 import {
   Library,
   Track,
   clientReady,
   deviceName,
+  displayTitle,
   phoneId,
   trackOf,
 } from './protocol';
@@ -297,7 +300,43 @@ function reply(id: number, status: number, data: any) {
 }
 
 // Songs sent by a follower (refs): this phone's, by their library and path, else the same song by its tags
-function resolve(items: Ref[]): { found: QueuedTrack[]; kept: boolean[] } {
+// A song only on the player that sent it (a handoff's source): streamed from its player port, as its tags tell it
+function streamed(item: Ref, source: string): QueuedTrack {
+  const t: any = item.tags || {};
+  const rel = item.rel || '';
+  const track: Track = {
+    rel,
+    title: t.title || '',
+    artist: t.artist || '',
+    albumartist: t.albumartist || '',
+    album: t.album || '',
+    genres: t.genres || [],
+    year: t.year || 0,
+    track: t.track || 0,
+    disc: t.disc || 0,
+    duration: t.duration || 0,
+    colors: [],
+  };
+  const url = `${source.replace(/\/$/, '')}/queue/${encodeURIComponent(
+    item.library_id,
+  )}/file?path=${encodeURIComponent(rel)}`;
+  return {
+    id: `${source}|${item.library_id}|${rel}`,
+    url,
+    title: displayTitle(track),
+    artist: track.artist || track.albumartist,
+    album: (track.album || '') + (track.year ? ` (${track.year})` : ''),
+    duration: track.duration || undefined,
+    rel,
+    library: '',
+    source: track,
+  } as QueuedTrack;
+}
+
+function resolve(
+  items: Ref[],
+  source?: string,
+): { found: QueuedTrack[]; kept: boolean[] } {
   const found: QueuedTrack[] = [];
   const kept: boolean[] = [];
   const fold = (text: any) =>
@@ -330,12 +369,60 @@ function resolve(items: Ref[]): { found: QueuedTrack[]; kept: boolean[] } {
         }
       }
     }
-    kept.push(!!(track && library));
     if (track && library) {
+      kept.push(true);
       found.push(queuedOf(library, track));
+    } else if (source && item?.library_id && item.rel) {
+      kept.push(true); // (fetched from the player handing over, as it comes)
+      found.push(streamed(item, source));
+    } else {
+      kept.push(false);
     }
   }
   return { found, kept };
+}
+
+// transfer: another player's queue played here from where it was (the songs not here streamed from it); this
+// phone no longer following (the music is here now)
+async function transfer(body: any, who: string): Promise<[number, any]> {
+  const refs: Ref[] = Array.isArray(body.refs) ? body.refs : [];
+  const index = Number.isInteger(body.index) ? body.index : 0;
+  if (!refs.length || index < 0 || index >= refs.length) {
+    return [400, { ok: false, error: 'nothing to play' }];
+  }
+  const { found, kept } = resolve(refs, body.source || undefined);
+  if (!kept[index]) {
+    const title = refs[index]?.tags?.title || 'the song playing';
+    return [400, { ok: false, error: `${deviceName()} cannot get ${title}` }];
+  }
+  const start = kept.slice(0, index).filter(Boolean).length;
+  const position = Math.max(0, Number(body.pos) || 0);
+  console.log(
+    `[server] ${body.from_name || who} hands over ${found.length} songs, from ${
+      body.source || 'nowhere'
+    }, at ${Math.round(position)}s`,
+  );
+  unfollow();
+  try {
+    await setupPlayer();
+    await TrackPlayer.reset();
+    await TrackPlayer.add(found);
+    if (start > 0) {
+      await TrackPlayer.skip(start);
+    }
+    if (position > 0.5) {
+      await TrackPlayer.seekTo(position);
+    }
+    if (body.playing) {
+      await TrackPlayer.play();
+    } else {
+      await TrackPlayer.pause();
+    }
+  } catch (e: any) {
+    return [400, { ok: false, error: String(e?.message || e) }];
+  }
+  await publish();
+  return [200, { ok: true, missing: kept.filter(k => !k).length }];
 }
 
 async function reorder(order: number[]) {
@@ -356,6 +443,9 @@ async function command(body: any, who: string): Promise<[number, any]> {
     return [403, { ok: false, error: 'control from the LAN not allowed' }];
   }
   const op = body?.op;
+  if (op === 'transfer') {
+    return transfer(body, who);
+  }
   const f = followed();
   if (f) {
     return [
@@ -423,7 +513,7 @@ async function command(body: any, who: string): Promise<[number, any]> {
       case 'play_tracks':
       case 'enqueue':
       case 'play_now': {
-        const { found, kept } = resolve(body.refs);
+        const { found, kept } = resolve(body.refs, body.source || undefined);
         const missing = kept.filter(k => !k).length;
         if (!found.length) {
           return [
@@ -815,12 +905,8 @@ export async function showDevices() {
     text: f ? 'Play here…' : 'Choose its output…',
     onPress: () => {
       if (f) {
-        // the followed player's music moved to this phone: not yet (the phone is not a handoff target)
-        showActions(
-          'Play here',
-          [{ text: 'OK', onPress: () => {} }],
-          'This phone cannot take the music over yet',
-        );
+        // the followed player's music moved to this phone (it hands over: transfer, above)
+        toFollowed('handoff', { target: phoneId(), output: '' });
       } else {
         showOutputPicker();
       }
