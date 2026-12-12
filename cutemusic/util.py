@@ -293,10 +293,12 @@ def self_executable():
     return sys.executable
 
 
-def popup_menu(menu, at, above=None):
+def popup_menu(menu, at, above=None, upward=False):
     """menu opened at the global point at, placed by its real size (filled first) on the screen there: below at
     when it fits, else above it (above: the y it then ends at, e.g. the top of what it opens from; else at's own y),
-    else as high as the screen lets it; scrolled when taller than the screen. Its chosen action (QMenu.exec)."""
+    else as high as the screen lets it; scrolled when taller than the screen. upward: above first (what it opens from
+    is at the bottom of its window: the menu over the window, not below it), below only when it does not fit
+    there. Its chosen action (QMenu.exec)."""
     from PyQt6.QtCore import QPoint
     from PyQt6.QtWidgets import QApplication
     menu.setStyleSheet('QMenu { menu-scrollable: 1; }')
@@ -306,8 +308,10 @@ def popup_menu(menu, at, above=None):
     size = menu.sizeHint()
     height, width = min(size.height(), screen.height()), min(size.width(), screen.width())
     x, y = at.x(), at.y()
-    if y + height > screen.bottom():
-        top = (above if above is not None else y) - height
+    top = (above if above is not None else y) - height
+    if upward and top >= screen.top():
+        y = top
+    elif y + height > screen.bottom():
         y = top if top >= screen.top() else max(screen.top(), screen.bottom() - height)
     if x + width > screen.right():
         x = max(screen.left(), screen.right() - width)

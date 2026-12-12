@@ -2500,7 +2500,7 @@ class MainWindow(QMainWindow):
         self._output_menu_filled = True         # (not filled again as it opens)
         label = self.device_name
         util.popup_menu(self.output_menu, label.mapToGlobal(label.rect().bottomLeft()),
-                        above=label.mapToGlobal(label.rect().topLeft()).y())
+                        above=label.mapToGlobal(label.rect().topLeft()).y(), upward=True)
 
     _output_menu_filled = False
 
