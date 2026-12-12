@@ -17,6 +17,7 @@
     "@react-native-community/slider": "^5.2.2",
     "ag-audio-output": "file:./modules/ag-audio-output",
     "ag-media-library": "file:./modules/ag-media-library",
+    "ag-player-server": "file:./modules/ag-player-server",
     "react": "19.3.0",
     "react-native": "0.88.1",
     "react-native-image-picker": "^8.3.0",

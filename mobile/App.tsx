@@ -27,6 +27,7 @@ import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import TrackPlayer from 'react-native-track-player';
 import { useNowTrack } from './src/now';
 import { startFollowing } from './src/follow';
+import { startServer } from './src/server';
 
 import { Amp } from './src/Amp';
 import { Browser } from './src/Browser';
@@ -224,6 +225,10 @@ function Main() {
   const { found, error: discoveryError } = useDiscovery(lan);
   // the players on the LAN, followed as the setting says (src/follow.ts); off the LAN, none
   useEffect(() => startFollowing(lan), [lan]);
+  // this phone's player on the LAN: followed and controlled by the others (src/server.ts)
+  useEffect(() => {
+    startServer(lan);
+  }, [lan]);
   const [library, setLibrary] = useState<Library | null>(null);
   // of a server sharing several libraries, those chosen when not all (shown after its name: "ag-ubuntu1 · Albums")
   const [shownParts, setShownParts] = useState<string[]>([]);
@@ -854,7 +859,7 @@ function Main() {
             <SwitchRow
               p={palette}
               label="Follow the LAN players"
-              detail="Show and control the computer playing last (its 'Allow control from the LAN' on)"
+              detail="Follow and control the player that starts last; the others follow and control this phone"
               value={followLan}
               onChange={on => {
                 ui('follow the LAN players', on ? 'on' : 'off');

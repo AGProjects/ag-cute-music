@@ -57,6 +57,9 @@ export const deviceDescription = (): string =>
     ? `AG CuteMusic mobile, Android ${constants.Release || Platform.Version}`
     : `AG CuteMusic mobile, iOS ${constants.osVersion || Platform.Version}`;
 
+// This phone's id (its player's too, follow.ts and server.ts), once known
+export const phoneId = () => clientId;
+
 // Once this phone's id is known (withClient's URLs carry it)
 export const clientReady = () => ready;
 

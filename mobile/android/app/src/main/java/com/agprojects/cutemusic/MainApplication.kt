@@ -19,6 +19,7 @@ class MainApplication : Application(), ReactApplication {
           add(AudioOutputPackage())       // where the music plays (AudioOutput.kt)
           add(UpdaterPackage())           // updating itself from the download server (Updater.kt)
           add(NoiseMeterPackage())        // the Recorder's microphone (NoiseMeter.kt)
+          add(PlayerServerPackage())      // the player on the LAN, followed by others (PlayerServer.kt)
         },
     )
   }

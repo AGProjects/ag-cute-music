@@ -40,8 +40,15 @@ import {
 // Following a player on the LAN (follow.ts): what is played or queued here goes to its queue, the transport to it
 const following = () => !!followed();
 const itemsOf = (items: QueuedTrack[]) =>
-  items.map(item => ({ library: libraries.get(item.library), track: item.source }));
-async function sendItems(op: string, items: QueuedTrack[], args: Record<string, any> = {}) {
+  items.map(item => ({
+    library: libraries.get(item.library),
+    track: item.source,
+  }));
+async function sendItems(
+  op: string,
+  items: QueuedTrack[],
+  args: Record<string, any> = {},
+) {
   // (the refs made each with its own library)
   return toFollowed(op, {
     ...args,
@@ -101,6 +108,10 @@ export type QueuedTrack = PlayerTrack & {
 const libraries = new Map<string, Library>(); // by address: the queue may mix libraries
 export const libraryOf = (track: QueuedTrack | undefined | null) =>
   track ? libraries.get(track.library) : undefined;
+
+// A library's song as queued (server.ts: songs sent by the players following this phone)
+export const queuedOf = (library: Library, t: Track) => toPlayer(library, t);
+export const libraryAt = (address: string) => libraries.get(address);
 
 function toPlayer(library: Library, t: Track): QueuedTrack {
   libraries.set(library.address, library);

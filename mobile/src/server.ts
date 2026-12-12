@@ -1,0 +1,633 @@
+// This phone's player on the LAN (doc/player-sync.md): the desktops' player service, here, so the desktops and the
+// other phones can follow this one and control it (cutemusic/sync.py does the same on a computer). A server of the
+// app's own (PlayerServer: android/.../PlayerServer.kt, modules/ag-player-server on iOS) on port 47102, LAN peers
+// only, announced as _agcuteplayer._tcp:
+//   GET /player/state     the state: what plays, where (anchor), the queue as refs, the volume
+//   GET /player/events    SSE: 'state' on each change, 'queue' when the queue changed, both at once first
+//   GET /player/levels    ?index=: the precomputed levels of a queued song (its library's /levels, or the phone's)
+//   GET /player/time      {now}: the followers' clock offset
+//   POST /player/command  with "Follow the LAN players" on (this phone in the group): play/pause, next, previous,
+//                         seek, volume, mute, songs played or queued (refs), the queue's edits
+// The phone chooses its output itself (Android's switcher, AirPlay): output commands are refused.
+
+import { NativeEventEmitter, NativeModules } from 'react-native';
+import Zeroconf from 'react-native-zeroconf';
+import TrackPlayer, { Event, State } from 'react-native-track-player';
+
+import {
+  PLAYER_TYPE,
+  Ref,
+  followed,
+  knownLibraries,
+  libraryById,
+  refOf,
+} from './follow';
+import { rawLevels } from './levels';
+import {
+  QueuedTrack,
+  enqueueItems,
+  libraryAt,
+  next,
+  playItems,
+  previous,
+  queuedOf,
+  seek,
+} from './player';
+import {
+  Library,
+  Track,
+  clientReady,
+  deviceName,
+  phoneId,
+  trackOf,
+} from './protocol';
+import { onSwitch, readSwitch, settings } from './settings';
+
+const native = NativeModules.PlayerServer;
+const PORT = 47102;
+const KEEPALIVE = 15000;
+const SEEK_JUMP = 1.0; // s off where it should be: a seek, told at once
+
+let running = false;
+let port = 0;
+let control = false; // "Follow the LAN players": this phone in the group, controlled by it
+let seq = 0;
+let queueSeq = 0;
+let sentQueueSeq = 0;
+let queueKey = '';
+let refs: Ref[] = [];
+let anchor = { pos: 0, at: 0, playing: false };
+const streams = new Set<number>();
+let zeroconf: Zeroconf | null = null;
+let published = '';
+const subscriptions: { remove: () => void }[] = [];
+let keepalive: ReturnType<typeof setInterval> | null = null;
+let poll: ReturnType<typeof setInterval> | null = null;
+let lastPoll = '';
+let switchHooked = false;
+
+// The volume set by a follower: the amplifier shows it (Amp.tsx)
+const volumeListeners = new Set<(volume: number, muted: boolean) => void>();
+export function onRemoteVolume(
+  listener: (volume: number, muted: boolean) => void,
+) {
+  volumeListeners.add(listener);
+  return () => {
+    volumeListeners.delete(listener);
+  };
+}
+
+function onLan(address: string): boolean {
+  const a = (address || '').replace(/^::ffff:/i, '').replace(/%.*$/, '');
+  if (/^(127\.|10\.|192\.168\.|169\.254\.)/.test(a) || a === '::1') {
+    return true;
+  }
+  const m = /^172\.(\d+)\./.exec(a);
+  if (m && +m[1] >= 16 && +m[1] <= 31) {
+    return true;
+  }
+  return /^(fe80|fc|fd)/i.test(a);
+}
+
+const TAGS = [
+  'title',
+  'artist',
+  'albumartist',
+  'album',
+  'year',
+  'track',
+  'disc',
+  'duration',
+];
+const tagsOf = (t?: Track) =>
+  t
+    ? Object.fromEntries(TAGS.map(k => [k, (t as any)[k]]).filter(([, v]) => v))
+    : null;
+
+function checkQueue(queue: QueuedTrack[]) {
+  const key = queue.map(item => item.id).join('\n');
+  if (key !== queueKey) {
+    queueKey = key;
+    refs = queue.map(item => refOf(libraryAt(item.library), item.source));
+    queueSeq += 1;
+  }
+}
+
+async function ownVolume(): Promise<{ volume: number; muted: boolean }> {
+  const set = await settings.get('player/volume', 0.8);
+  let now = set;
+  try {
+    now = await TrackPlayer.getVolume();
+  } catch {
+    // (not set up)
+  }
+  return { volume: set, muted: now === 0 && set > 0 };
+}
+
+async function snapshot(outputs = false) {
+  let queue: QueuedTrack[] = [];
+  let index: number | undefined;
+  let playback: State | undefined;
+  let position = 0;
+  let duration = 0;
+  try {
+    queue = (await TrackPlayer.getQueue()) as QueuedTrack[];
+    index = await TrackPlayer.getActiveTrackIndex();
+    playback = (await TrackPlayer.getPlaybackState()).state;
+    ({ position, duration } = await TrackPlayer.getProgress());
+  } catch {
+    // (not set up yet: nothing queued)
+  }
+  checkQueue(queue);
+  const current = index !== undefined ? queue[index] : undefined;
+  const playing = playback === State.Playing;
+  const now = Date.now() / 1000;
+  anchor = { pos: position, at: now, playing };
+  const dev = phoneId();
+  const { volume, muted } = await ownVolume();
+  return {
+    seq,
+    device: dev,
+    name: deviceName(),
+    control,
+    owner: dev,
+    output: { device_id: dev, output_id: '' },
+    state: playing ? 'playing' : queue.length ? 'paused' : 'stopped',
+    anchor: { pos: position, at: now },
+    duration: duration || current?.duration || 0,
+    index: index ?? -1,
+    shuffle: false,
+    repeat: false,
+    volume,
+    muted,
+    track: tagsOf(current?.source),
+    queue_seq: queueSeq,
+    queue: refs,
+    ...(outputs ? { outputs: [], kinds: {} } : {}),
+  };
+}
+
+const event = (kind: string, data: any) =>
+  `event: ${kind}\ndata: ${JSON.stringify(data)}\n\n`;
+
+// Something changed: seq raised, the followers told (the queue when it changed)
+async function publish() {
+  seq += 1;
+  if (!streams.size) {
+    return;
+  }
+  const state = await snapshot();
+  const { queue, ...rest } = state;
+  let text = event('state', rest);
+  if (state.queue_seq !== sentQueueSeq) {
+    sentQueueSeq = state.queue_seq;
+    text += event('queue', {
+      seq: state.seq,
+      queue_seq: state.queue_seq,
+      queue,
+      index: state.index,
+    });
+  }
+  for (const id of streams) {
+    native.send(id, text);
+  }
+}
+
+function reply(id: number, status: number, data: any) {
+  native.respond(id, status, 'application/json', JSON.stringify(data));
+}
+
+// Songs sent by a follower (refs): this phone's, by their library and path, else the same song by its tags
+function resolve(items: Ref[]): { found: QueuedTrack[]; kept: boolean[] } {
+  const found: QueuedTrack[] = [];
+  const kept: boolean[] = [];
+  const fold = (text: any) =>
+    String(text || '')
+      .toLowerCase()
+      .split(/\s+/)
+      .filter(Boolean)
+      .join(' ');
+  for (const item of items || []) {
+    let library: Library | undefined = item?.library_id
+      ? libraryById(item.library_id)
+      : undefined;
+    let track: Track | undefined =
+      library && item.rel ? trackOf(library, item.rel) : undefined;
+    if (!track && Array.isArray(item?.fp)) {
+      const [artist, album, disc, number, title, length] = item.fp;
+      for (const candidate of knownLibraries()) {
+        track = candidate.tracks.find(
+          t =>
+            fold(t.album) === album &&
+            fold(t.title) === title &&
+            fold(t.albumartist || t.artist) === artist &&
+            (t.disc || 0) === disc &&
+            (t.track || 0) === number &&
+            (!length || !t.duration || Math.abs(t.duration - length) <= 2),
+        );
+        if (track) {
+          library = candidate;
+          break;
+        }
+      }
+    }
+    kept.push(!!(track && library));
+    if (track && library) {
+      found.push(queuedOf(library, track));
+    }
+  }
+  return { found, kept };
+}
+
+async function reorder(order: number[]) {
+  const queue = await TrackPlayer.getQueue();
+  const wanted = order.map(p => queue[p].id);
+  const now = queue.map(item => item.id);
+  for (let i = 0; i < wanted.length; i++) {
+    const at = now.indexOf(wanted[i]);
+    if (at !== i) {
+      await TrackPlayer.move(at, i);
+      now.splice(i, 0, ...now.splice(at, 1));
+    }
+  }
+}
+
+async function command(body: any, who: string): Promise<[number, any]> {
+  if (!control) {
+    return [403, { ok: false, error: 'control from the LAN not allowed' }];
+  }
+  const op = body?.op;
+  const f = followed();
+  if (f) {
+    return [
+      400,
+      { ok: false, error: `${deviceName()} follows ${f.player.name}` },
+    ];
+  }
+  console.log(`[server] ${who}: ${op}`);
+  try {
+    switch (op) {
+      case 'toggle': {
+        const { state } = await TrackPlayer.getPlaybackState();
+        await (state === State.Playing
+          ? TrackPlayer.pause()
+          : TrackPlayer.play());
+        break;
+      }
+      case 'play':
+        await TrackPlayer.play();
+        break;
+      case 'pause':
+        await TrackPlayer.pause();
+        break;
+      case 'next':
+        await next();
+        break;
+      case 'previous':
+        await previous();
+        break;
+      case 'seek':
+        await seek(Math.max(0, Number(body.pos) || 0));
+        break;
+      case 'volume': {
+        const v = Math.max(0, Math.min(1, Number(body.value)));
+        if (Number.isNaN(v)) {
+          return [400, { ok: false, error: 'volume: no value' }];
+        }
+        await settings.set('player/volume', v);
+        await TrackPlayer.setVolume(v);
+        volumeListeners.forEach(listener => listener(v, false));
+        break;
+      }
+      case 'mute': {
+        const v = await settings.get('player/volume', 0.8);
+        await TrackPlayer.setVolume(body.muted ? 0 : v);
+        volumeListeners.forEach(listener => listener(v, !!body.muted));
+        break;
+      }
+      case 'output':
+        return [
+          400,
+          { ok: false, error: `${deviceName()} chooses its output itself` },
+        ];
+      case 'play_tracks':
+      case 'enqueue':
+      case 'play_now': {
+        const { found, kept } = resolve(body.refs);
+        const missing = kept.filter(k => !k).length;
+        if (!found.length) {
+          return [
+            400,
+            { ok: false, error: `not available on ${deviceName()}`, missing },
+          ];
+        }
+        if (op === 'play_tracks') {
+          const index = Number.isInteger(body.index) ? body.index : 0;
+          const start = Math.min(
+            kept.slice(0, Math.max(0, index)).filter(Boolean).length,
+            found.length - 1,
+          );
+          await playItems(found, start);
+        } else if (op === 'enqueue') {
+          await enqueueItems(found, !!body.next_up);
+        } else {
+          await enqueueItems(found, true);
+          await TrackPlayer.skipToNext();
+          await TrackPlayer.play();
+        }
+        await publish();
+        return [200, { ok: true, missing }];
+      }
+      case 'jump':
+      case 'remove':
+      case 'reorder': {
+        const queue = (await TrackPlayer.getQueue()) as QueuedTrack[];
+        checkQueue(queue);
+        if (body.base_seq !== queueSeq) {
+          await publish();
+          return [
+            400,
+            { ok: false, error: 'the queue changed meanwhile: try again' },
+          ];
+        }
+        const count = queue.length;
+        if (op === 'jump') {
+          const position = Number(body.position);
+          if (
+            !Number.isInteger(position) ||
+            position < 0 ||
+            position >= count
+          ) {
+            return [
+              400,
+              { ok: false, error: 'jump: not a position of the queue' },
+            ];
+          }
+          await TrackPlayer.skip(position);
+          await TrackPlayer.play();
+        } else if (op === 'remove') {
+          const positions = [
+            ...new Set<number>((body.positions || []).map(Number)),
+          ]
+            .filter(p => Number.isInteger(p) && p >= 0 && p < count)
+            .sort((a, b) => b - a);
+          if (positions.length) {
+            await TrackPlayer.remove(positions);
+          }
+        } else {
+          const order = (body.order || []).map(Number);
+          if (
+            [...order].sort((a: number, b: number) => a - b).join() !==
+            [...Array(count).keys()].join()
+          ) {
+            return [
+              400,
+              { ok: false, error: 'reorder: not a position of the queue' },
+            ];
+          }
+          await reorder(order);
+        }
+        break;
+      }
+      default:
+        return [400, { ok: false, error: `unknown command ${op}` }];
+    }
+  } catch (e: any) {
+    return [400, { ok: false, error: String(e?.message || e) }];
+  }
+  await publish();
+  return [200, { ok: true }];
+}
+
+async function request(r: {
+  id: number;
+  method: string;
+  path: string;
+  body: string;
+  remote: string;
+}) {
+  if (!onLan(r.remote)) {
+    reply(r.id, 403, { error: 'LAN only' });
+    return;
+  }
+  const [path, query = ''] = r.path.split('?');
+  const args = Object.fromEntries(
+    query
+      .split('&')
+      .filter(Boolean)
+      .map(pair => pair.split('=').map(decodeURIComponent)),
+  );
+  try {
+    if (r.method === 'POST' && path === '/player/command') {
+      let body: any = {};
+      try {
+        body = JSON.parse(r.body || '{}');
+      } catch {
+        reply(r.id, 400, { ok: false, error: 'not JSON' });
+        return;
+      }
+      const [status, answer] = await command(body, r.remote);
+      reply(r.id, status, answer);
+    } else if (path === '/player/time') {
+      reply(r.id, 200, { now: Date.now() / 1000 });
+    } else if (path === '/player/state') {
+      reply(r.id, 200, await snapshot(true));
+    } else if (path === '/player/events') {
+      const state = await snapshot();
+      const { queue, ...rest } = state;
+      native.openStream(r.id);
+      streams.add(r.id);
+      native.send(
+        r.id,
+        event('state', rest) +
+          event('queue', {
+            seq: state.seq,
+            queue_seq: state.queue_seq,
+            queue,
+            index: state.index,
+          }),
+      );
+      sentQueueSeq = Math.max(sentQueueSeq, state.queue_seq);
+      console.log(`[server] ${r.remote} follows this phone`);
+      watching();
+    } else if (path === '/player/levels') {
+      const queue = (await TrackPlayer.getQueue()) as QueuedTrack[];
+      const index = Number(args.index);
+      const item = Number.isInteger(index) ? queue[index] : undefined;
+      const data = item ? await rawLevels(item) : null;
+      if (data) {
+        native.respond(r.id, 200, 'application/json', JSON.stringify(data));
+      } else {
+        reply(r.id, 404, { error: 'no levels' });
+      }
+    } else {
+      reply(r.id, 404, { error: 'not found' });
+    }
+  } catch (e: any) {
+    reply(r.id, 500, { error: String(e?.message || e) });
+  }
+}
+
+// While followed: the queue and the volume looked at each second (what the player's events do not tell)
+function watching() {
+  if (streams.size && !poll) {
+    poll = setInterval(async () => {
+      let queue: QueuedTrack[] = [];
+      try {
+        queue = (await TrackPlayer.getQueue()) as QueuedTrack[];
+      } catch {
+        return;
+      }
+      const { volume, muted } = await ownVolume();
+      const key = `${queue
+        .map(item => item.id)
+        .join('\n')}|${volume}|${muted}|${control}`;
+      if (key !== lastPoll) {
+        lastPoll = key;
+        publish();
+      }
+    }, 1000);
+  } else if (!streams.size && poll) {
+    clearInterval(poll);
+    poll = null;
+  }
+}
+
+function announce() {
+  if (!zeroconf || !port) {
+    return;
+  }
+  const dev = phoneId();
+  const name = `${deviceName()} (${dev})`;
+  if (published) {
+    try {
+      zeroconf.unpublishService(published);
+    } catch {
+      // (gone already)
+    }
+  }
+  try {
+    zeroconf.publishService({
+      type: PLAYER_TYPE,
+      protocol: 'tcp',
+      domain: 'local.',
+      name,
+      port,
+      txt: {
+        dev,
+        name: deviceName(),
+        control: control ? '1' : '0',
+        version: 'mobile',
+      },
+    } as any);
+    published = name;
+    console.log(
+      `[server] player announced, port ${port}, control from the LAN ${
+        control ? 'allowed' : 'not allowed'
+      }`,
+    );
+  } catch (e: any) {
+    console.warn(`[server] cannot announce the player: ${e?.message || e}`);
+  }
+}
+
+// Started on the LAN (App.tsx), stopped off it
+export async function startServer(lan: boolean) {
+  if (!native) {
+    return; // (an older build: no server)
+  }
+  if (!lan) {
+    stopServer();
+    return;
+  }
+  if (running) {
+    return;
+  }
+  running = true;
+  await clientReady();
+  control = await readSwitch('sync/follow', false);
+  try {
+    port = await native.start(PORT);
+  } catch (e: any) {
+    console.warn(`[server] cannot start: ${e?.message || e}`);
+    running = false;
+    return;
+  }
+  console.log(`[server] player service on port ${port} (LAN only)`);
+  const emitter = new NativeEventEmitter(native);
+  subscriptions.push(
+    emitter.addListener('PlayerServerRequest', (r: any) => {
+      request(r);
+    }),
+    emitter.addListener('PlayerServerClosed', (closed: any) => {
+      if (streams.delete(closed.id)) {
+        console.log('[server] a follower left');
+        watching();
+      }
+    }),
+    TrackPlayer.addEventListener(Event.PlaybackState, () => publish()),
+    TrackPlayer.addEventListener(Event.PlaybackActiveTrackChanged, () =>
+      publish(),
+    ),
+    TrackPlayer.addEventListener(Event.PlaybackQueueEnded, () => publish()),
+    TrackPlayer.addEventListener(
+      Event.PlaybackProgressUpdated,
+      ({ position }) => {
+        const expected = anchor.playing
+          ? anchor.pos + (Date.now() / 1000 - anchor.at)
+          : anchor.pos;
+        if (streams.size && Math.abs(position - expected) > SEEK_JUMP) {
+          publish();
+        }
+      },
+    ),
+  );
+  keepalive = setInterval(
+    () => streams.forEach(id => native.send(id, ': keepalive\n\n')),
+    KEEPALIVE,
+  );
+  if (!switchHooked) {
+    switchHooked = true;
+    onSwitch('sync/follow', on => {
+      control = on;
+      if (running) {
+        announce();
+        publish();
+      }
+    });
+  }
+  try {
+    zeroconf = new Zeroconf();
+    announce();
+  } catch (e: any) {
+    console.warn(`[server] no Bonjour: ${e?.message || e}`);
+  }
+}
+
+export function stopServer() {
+  if (!running) {
+    return;
+  }
+  running = false;
+  subscriptions.splice(0).forEach(s => s.remove());
+  if (keepalive) {
+    clearInterval(keepalive);
+    keepalive = null;
+  }
+  if (poll) {
+    clearInterval(poll);
+    poll = null;
+  }
+  streams.clear();
+  if (zeroconf && published) {
+    try {
+      zeroconf.unpublishService(published);
+    } catch {
+      // (gone)
+    }
+  }
+  published = '';
+  zeroconf = null;
+  native.stop();
+  console.log('[server] player service stopped');
+}

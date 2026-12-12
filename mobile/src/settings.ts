@@ -83,7 +83,10 @@ export const setFollowLan = (on: boolean) => setSwitch('sync/follow', on);
 export const useFollowLan = () => useSwitch('sync/follow', false);
 
 // A switch read outside a view, and followed when it changes (follow.ts)
-export async function readSwitch(key: string, fallback: boolean): Promise<boolean> {
+export async function readSwitch(
+  key: string,
+  fallback: boolean,
+): Promise<boolean> {
   if (!switches.has(key)) {
     switches.set(key, await get(key, fallback));
   }

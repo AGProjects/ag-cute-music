@@ -3,7 +3,12 @@
 
 import { useCallback, useEffect, useRef } from 'react';
 import TrackPlayer from 'react-native-track-player';
-import { followed, followedLevelsJson, followedPosition, useFollowed } from './follow';
+import {
+  followed,
+  followedLevelsJson,
+  followedPosition,
+  useFollowed,
+} from './follow';
 import { useNowPlaying, useNowTrack } from './now';
 
 import { isLocal, localLevels } from './local';
@@ -54,6 +59,35 @@ function toLevels(data: any): Levels | null {
 }
 
 // From the library on the LAN (GET /levels), or worked out on the phone for its own songs (local.ts)
+// A queued song's levels as their JSON (/levels'), for the players following this phone (server.ts): from the
+// phone (its own songs, the saved ones) or the song's library
+export async function rawLevels(track: QueuedTrack): Promise<any | null> {
+  const library = libraryOf(track);
+  if (!library) {
+    return null;
+  }
+  const savedFrom = library.kind === 'saved' ? library.savedFrom! : library.id;
+  try {
+    if (isLocal(library)) {
+      return await localLevels(track.source);
+    }
+    if (savedEntry(savedFrom, track.rel) || library.kind === 'saved') {
+      return await savedLevels(savedFrom, track.rel);
+    }
+    if (!library.endpoints.includes('levels')) {
+      return null;
+    }
+    const response = await fetch(
+      withClient(
+        `${library.address}/levels?path=${encodeURIComponent(track.rel)}`,
+      ),
+    );
+    return response.ok ? await response.json() : null;
+  } catch {
+    return null;
+  }
+}
+
 export function fetchLevels(track: QueuedTrack): Promise<Levels | null> {
   const id = String(track.id);
   let found = cache.get(id);

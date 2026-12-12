@@ -28,6 +28,7 @@ import Slider from '@react-native-community/slider';
 import TrackPlayer from 'react-native-track-player';
 import { useNowPlaying, useNowProgress, useNowTrack } from './now';
 import { command, followed, useFollowed } from './follow';
+import { onRemoteVolume } from './server';
 
 import { AnalogMeter } from './AnalogFaces';
 import { useLiveLevels } from './levels';
@@ -665,7 +666,9 @@ export function Amp({
   const follow = useFollowed(); // following a player on the LAN: its volume, mute and output (follow.ts)
   const localOutput = useOutputName();
   const outputName = follow
-    ? `${follow.player.name}: ${follow.state.output?.output_id || 'System default'}`
+    ? `${follow.player.name}: ${
+        follow.state.output?.output_id || 'System default'
+      }`
     : localOutput;
   // landscape is full screen: the status bar and Android's buttons hidden as long as the amplifier is shown
   // (SystemBars.kt; a swipe from the edge shows them for a moment), back in portrait
@@ -726,7 +729,10 @@ export function Amp({
   const isFollowing = !!follow;
   useEffect(() => {
     if (isFollowing) {
-      ownVolume.current = ownVolume.current || { volume: current.current, muted: mutedRef.current };
+      ownVolume.current = ownVolume.current || {
+        volume: current.current,
+        muted: mutedRef.current,
+      };
     } else if (ownVolume.current) {
       setVolume(ownVolume.current.volume);
       setMuted(ownVolume.current.muted);
@@ -735,6 +741,15 @@ export function Amp({
   }, [isFollowing]);
   const mutedRef = useRef(muted);
   mutedRef.current = muted;
+  // turned by a player following this phone (server.ts): shown
+  useEffect(
+    () =>
+      onRemoteVolume((v, m) => {
+        setVolume(v);
+        setMuted(m);
+      }),
+    [],
+  );
   const turn = (value: number) => {
     const v = Math.max(0, Math.min(1, value));
     setVolume(v);

@@ -1,0 +1,705 @@
+// Player sync (cutemusic/sync.py, doc/player-sync.md): this phone as a remote of the desktop players on the LAN.
+// The players are found by Bonjour (_agcuteplayer._tcp); with "Follow the LAN players" on (Settings…), those that
+// allow control from the LAN are watched (GET /player/events, SSE) and the one that starts playing last is followed,
+// the phone's own player paused. Following, the phone shows that player's song, position, meters, queue, volume and
+// output, and what is done here goes to it (POST /player/command): play/pause, next, previous, seeking, songs played
+// or queued from the browser or the history (as refs: their library and path, their tags), the queue's edits,
+// the volume, the output. Players… (the menu): follow one by hand, or This phone (its own music again).
+
+import { useEffect, useState } from 'react';
+import Zeroconf, { Service } from 'react-native-zeroconf';
+import TrackPlayer, { State } from 'react-native-track-player';
+
+import { Library, Track, coverUrl, displayTitle, phoneId } from './protocol';
+import { onSwitch, readSwitch } from './settings';
+import { showActions } from './ActionSheet';
+import { ui } from './log';
+import type { QueuedTrack } from './player';
+
+export const PLAYER_TYPE = 'agcuteplayer'; // _agcuteplayer._tcp
+const FOLLOW = 'sync/follow'; // the setting (settings.ts: useFollowLan)
+const RETRY = 3000; // ms between attempts to reach a player
+const SILENT = 35000; // ms with nothing from it (a keepalive every 15 s): reached again
+const RESTART = 2_000_000; // characters read on one stream: started again (the XHR keeps all it read)
+
+export type Player = {
+  key: string; // its Bonjour name
+  dev: string;
+  name: string;
+  address: string;
+  control: boolean;
+};
+
+export type Ref = {
+  library_id: string;
+  rel: string | null;
+  fp: any[] | null;
+  tags?: Record<string, any>;
+};
+
+type Seen = {
+  state: any | null; // its last 'state' event
+  queue: Ref[];
+  queueSeq: number | null;
+  offset: number; // its clock minus ours (s)
+  reached: boolean;
+};
+
+// The libraries this phone knows (player.ts tells them): a followed song shown with its cover, lyrics, levels
+const librariesById = new Map<string, Library>();
+export const knownLibraries = () => [...librariesById.values()];
+export const libraryById = (id: string) => librariesById.get(id);
+export const rememberLibrary = (library: Library) => {
+  if (library.id) {
+    librariesById.set(library.id, library);
+  }
+};
+
+let players: Record<string, Player> = {};
+const seen: Record<string, Seen> = {};
+const streams: Record<string, () => void> = {}; // dev: its stop
+const started: Record<string, number> = {};
+let followedDev: string | null = null;
+let followOn = false;
+
+const listeners = new Set<() => void>();
+const notify = () => listeners.forEach(listener => listener());
+
+// Re-rendered on any change of the players or of the one followed
+function useChanges() {
+  const [, setTick] = useState(0);
+  useEffect(() => {
+    const listener = () => setTick(t => t + 1);
+    listeners.add(listener);
+    return () => {
+      listeners.delete(listener);
+    };
+  }, []);
+}
+
+// What a view shows of the player followed, null when not following
+export type Followed = {
+  player: Player;
+  state: any;
+  queue: Ref[];
+  queueSeq: number | null;
+  index: number;
+  playing: boolean;
+  reached: boolean;
+};
+
+export function followed(): Followed | null {
+  const player = followedDev
+    ? Object.values(players).find(p => p.dev === followedDev) || followedPlayer
+    : null;
+  if (!player || !followedDev) {
+    return null;
+  }
+  const s = seen[followedDev];
+  const state = s?.state || {};
+  return {
+    player,
+    state,
+    queue: s?.queue || [],
+    queueSeq: s?.queueSeq ?? null,
+    index: typeof state.index === 'number' ? state.index : -1,
+    playing: state.state === 'playing' && !!s?.reached,
+    reached: !!s?.reached,
+  };
+}
+let followedPlayer: Player | null = null; // (kept while it is not announced for a moment)
+
+export function useFollowed(): Followed | null {
+  useChanges();
+  return followed();
+}
+
+export function usePlayers(): Player[] {
+  useChanges();
+  return Object.values(players).sort((a, b) => a.name.localeCompare(b.name));
+}
+
+// Where the followed player is in its song now (s): its anchor, plus the time since, on its clock
+export function followedPosition(): number {
+  const f = followed();
+  if (!f) {
+    return 0;
+  }
+  const anchor = f.state.anchor || {};
+  let position = Number(anchor.pos) || 0;
+  if (f.playing) {
+    const offset = seen[f.player.dev]?.offset || 0;
+    position += Date.now() / 1000 - ((Number(anchor.at) || 0) - offset);
+  }
+  const duration = Number(f.state.duration) || 0;
+  return Math.max(0, duration ? Math.min(position, duration) : position);
+}
+
+// A song of the followed queue as the views take a queued one: its tags (as told), its cover from its library
+// when this phone knows it
+export function followedTrack(
+  item: Ref | null | undefined,
+  index: number,
+  tags?: any,
+): QueuedTrack | undefined {
+  const t = { ...(item?.tags || {}), ...(item ? {} : tags || {}) };
+  if (!item && !tags) {
+    return undefined;
+  }
+  const library = item ? librariesById.get(item.library_id) : undefined;
+  const rel = item?.rel || '';
+  const source: Track = {
+    rel,
+    title: t.title || '',
+    artist: t.artist || '',
+    albumartist: t.albumartist || '',
+    album: t.album || '',
+    genres: t.genres || [],
+    year: t.year || 0,
+    track: t.track || 0,
+    disc: t.disc || 0,
+    duration: t.duration || 0,
+    colors: t.colors || [],
+  };
+  return {
+    id: `follow|${index}|${item?.library_id || ''}|${rel}`,
+    url: '',
+    title: displayTitle(source),
+    artist: source.artist || source.albumartist,
+    album: (source.album || '') + (source.year ? ` (${source.year})` : ''),
+    duration: source.duration || undefined,
+    artwork: (library && rel && coverUrl(library, rel)) || undefined,
+    rel,
+    library: library?.address || '',
+    source,
+  } as QueuedTrack;
+}
+
+// (the same object while the song shown is the same: the views and the meters key their work on it)
+let shownKey = '';
+let shown: QueuedTrack | undefined;
+export function useFollowedTrack(): QueuedTrack | undefined {
+  const f = useFollowed();
+  if (!f) {
+    return undefined;
+  }
+  const item = f.queue[f.index];
+  const key = `${f.player.dev}|${f.queueSeq}|${f.index}|${
+    item ? item.rel : JSON.stringify(f.state.track || null)
+  }`;
+  if (key !== shownKey) {
+    shownKey = key;
+    shown = followedTrack(item, f.index, f.state.track);
+  }
+  return shown;
+}
+
+// Refs of this phone's songs, for the followed player (it finds them by library and path, else by tags)
+const fold = (text: any) =>
+  String(text || '')
+    .toLowerCase()
+    .split(/\s+/)
+    .filter(Boolean)
+    .join(' ');
+const TAGS = [
+  'title',
+  'artist',
+  'albumartist',
+  'album',
+  'genres',
+  'year',
+  'track',
+  'disc',
+  'duration',
+  'colors',
+];
+export function refOf(library: Library | undefined, track: Track): Ref {
+  const album = fold(track.album);
+  const title = fold(track.title);
+  const tags: Record<string, any> = {};
+  for (const key of TAGS) {
+    const value = (track as any)[key];
+    if (
+      value !== undefined &&
+      value !== null &&
+      value !== '' &&
+      value !== 0 &&
+      !(Array.isArray(value) && !value.length)
+    ) {
+      tags[key] = value;
+    }
+  }
+  const id = library
+    ? library.kind === 'saved'
+      ? library.savedFrom || library.id
+      : library.id
+    : '';
+  return {
+    library_id: library && library.kind !== 'local' ? id : 'phone',
+    rel: library && library.kind !== 'local' ? track.rel : null,
+    fp:
+      album && title
+        ? [
+            fold(track.albumartist || track.artist),
+            album,
+            track.disc || 0,
+            track.track || 0,
+            title,
+            Math.round((track.duration || 0) * 10) / 10,
+          ]
+        : null,
+    tags,
+  };
+}
+
+// A command to the followed player: {ok, error, missing}
+export async function command(
+  op: string,
+  args: Record<string, any> = {},
+): Promise<any> {
+  const f = followed();
+  if (!f) {
+    return { ok: false, error: 'not following' };
+  }
+  ui('to player', `${f.player.name}: ${op}`);
+  try {
+    const response = await fetch(`${f.player.address}/player/command`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...args, op }),
+    });
+    const answer = await response.json().catch(() => ({ ok: response.ok }));
+    if (!answer.ok) {
+      console.warn(`[follow] ${f.player.name}: ${op}: ${answer.error}`);
+    } else if (answer.missing) {
+      console.warn(
+        `[follow] ${f.player.name}: ${answer.missing} not available there`,
+      );
+    }
+    return answer;
+  } catch (e: any) {
+    console.warn(`[follow] ${f.player.name}: ${op}: ${e?.message || e}`);
+    return { ok: false, error: String(e?.message || e) };
+  }
+}
+
+export const sendTracks = (
+  op: string,
+  library: Library | undefined,
+  tracks: Track[],
+  args: Record<string, any> = {},
+) => command(op, { ...args, refs: tracks.map(t => refOf(library, t)) });
+
+// The queue's edits, on the queue as shown (its queue_seq)
+export const queueCommand = (op: string, args: Record<string, any>) =>
+  command(op, { ...args, base_seq: followed()?.queueSeq });
+
+// The followed player's outputs and the one it plays on ('' its system's default)
+export async function followedOutputs(): Promise<{
+  outputs: string[];
+  current: string;
+} | null> {
+  const f = followed();
+  if (!f) {
+    return null;
+  }
+  try {
+    const state = await (
+      await fetch(`${f.player.address}/player/state`)
+    ).json();
+    return {
+      outputs: state.outputs || [],
+      current: state.output?.output_id || '',
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function chooseFollowedOutput() {
+  const f = followed();
+  const read = await followedOutputs();
+  if (!f || !read) {
+    return;
+  }
+  showActions(
+    `${f.player.name}: output`,
+    ['', ...read.outputs].map(name => ({
+      text: (name === read.current ? '✓ ' : '') + (name || 'System default'),
+      onPress: () => {
+        command('output', { output: name });
+      },
+    })),
+  );
+}
+
+// The levels of the followed song (cutemusic/sync.py: GET /player/levels?index=), as /levels' JSON, or null
+export async function followedLevelsJson(index: number): Promise<any | null> {
+  const f = followed();
+  if (!f || index < 0) {
+    return null;
+  }
+  try {
+    const response = await fetch(
+      `${f.player.address}/player/levels?index=${index}`,
+    );
+    return response.ok ? await response.json() : null;
+  } catch {
+    return null;
+  }
+}
+
+// Following (by hand: Players…, or the rule): the phone's own player paused
+export async function follow(player: Player) {
+  if (followedDev === player.dev) {
+    return;
+  }
+  ui('follow', player.name);
+  followedDev = player.dev;
+  followedPlayer = player;
+  watch(player);
+  try {
+    if ((await TrackPlayer.getPlaybackState()).state === State.Playing) {
+      await TrackPlayer.pause();
+    }
+  } catch {
+    // (not set up yet: nothing plays)
+  }
+  notify();
+}
+
+export function unfollow() {
+  if (!followedDev) {
+    return;
+  }
+  ui('unfollow', followedPlayer?.name || followedDev);
+  const dev = followedDev;
+  followedDev = null;
+  followedPlayer = null;
+  if (!wanted(dev)) {
+    stopWatching(dev);
+  }
+  notify();
+}
+
+// Players… in the menu: follow one, or this phone's own music
+export function choosePlayer() {
+  const list = Object.values(players).sort((a, b) =>
+    a.name.localeCompare(b.name),
+  );
+  showActions(
+    'Players on the LAN',
+    [
+      {
+        text: (followedDev ? '' : '✓ ') + 'This phone',
+        onPress: unfollow,
+      },
+      ...list.map(player => ({
+        text:
+          (player.dev === followedDev ? '✓ ' : '') +
+          player.name +
+          (player.control ? '' : ' (control not allowed)'),
+        onPress: () => {
+          follow(player);
+        },
+      })),
+    ],
+    list.length ? undefined : 'No player found on the LAN',
+  );
+}
+
+export const followedName = () =>
+  followedDev ? followedPlayer?.name || null : null;
+
+// Watching: a stream of each one's events
+
+const wanted = (dev: string) =>
+  dev === followedDev ||
+  (followOn && !!Object.values(players).find(p => p.dev === dev && p.control));
+
+function update() {
+  for (const player of Object.values(players)) {
+    if (wanted(player.dev)) {
+      watch(player);
+    }
+  }
+  for (const dev of Object.keys(streams)) {
+    if (!wanted(dev)) {
+      stopWatching(dev);
+    }
+  }
+}
+
+async function clockOffset(where: string): Promise<number> {
+  let best: [number, number] | null = null;
+  for (let i = 0; i < 3; i++) {
+    const sent = Date.now() / 1000;
+    const now = (await (await fetch(`${where}/player/time`)).json()).now;
+    const back = Date.now() / 1000;
+    if (!best || back - sent < best[0]) {
+      best = [back - sent, now - (sent + back) / 2];
+    }
+  }
+  return best![1];
+}
+
+function watch(player: Player) {
+  if (streams[player.dev]) {
+    return;
+  }
+  let stopped = false;
+  let xhr: XMLHttpRequest | null = null;
+  let retry: ReturnType<typeof setTimeout> | null = null;
+  let watchdog: ReturnType<typeof setInterval> | null = null;
+  let last = 0;
+  const s: Seen = (seen[player.dev] = seen[player.dev] || {
+    state: null,
+    queue: [],
+    queueSeq: null,
+    offset: 0,
+    reached: false,
+  });
+  const lost = () => {
+    if (s.reached) {
+      s.reached = false;
+      notify();
+    }
+  };
+  const again = () => {
+    xhr?.abort();
+    xhr = null;
+    if (!stopped && !retry) {
+      retry = setTimeout(() => {
+        retry = null;
+        connect();
+      }, RETRY);
+    }
+  };
+  const connect = async () => {
+    if (stopped) {
+      return;
+    }
+    try {
+      s.offset = await clockOffset(player.address);
+    } catch {
+      lost();
+      again();
+      return;
+    }
+    const request = new XMLHttpRequest();
+    xhr = request;
+    let read = 0;
+    let buffer = '';
+    request.onprogress = () => {
+      const text = request.responseText || '';
+      buffer += text.slice(read);
+      read = text.length;
+      last = Date.now();
+      let end;
+      while ((end = buffer.indexOf('\n\n')) >= 0) {
+        const block = buffer.slice(0, end);
+        buffer = buffer.slice(end + 2);
+        let kind = '';
+        const data: string[] = [];
+        for (const line of block.split('\n')) {
+          if (line.startsWith('event:')) {
+            kind = line.slice(6).trim();
+          } else if (line.startsWith('data:')) {
+            data.push(line.slice(5).trimStart());
+          }
+        }
+        if (kind && data.length) {
+          try {
+            got(player, kind, JSON.parse(data.join('\n')));
+          } catch {
+            // (not JSON: skipped)
+          }
+        }
+      }
+      if (read > RESTART) {
+        again();
+      }
+    };
+    request.onload =
+      request.onerror =
+      request.ontimeout =
+        () => {
+          if (xhr === request) {
+            lost();
+            again();
+          }
+        };
+    request.open('GET', `${player.address}/player/events`);
+    request.send();
+    last = Date.now();
+    if (!s.reached) {
+      s.reached = true;
+      notify();
+    }
+  };
+  watchdog = setInterval(() => {
+    if (xhr && Date.now() - last > SILENT) {
+      lost();
+      again();
+    }
+  }, 5000);
+  streams[player.dev] = () => {
+    stopped = true;
+    xhr?.abort();
+    if (retry) {
+      clearTimeout(retry);
+    }
+    if (watchdog) {
+      clearInterval(watchdog);
+    }
+  };
+  console.log(`[follow] watching ${player.name} at ${player.address}`);
+  connect();
+}
+
+function stopWatching(dev: string) {
+  streams[dev]?.();
+  delete streams[dev];
+  delete seen[dev];
+}
+
+function got(player: Player, kind: string, message: any) {
+  const s = seen[player.dev];
+  if (!s) {
+    return;
+  }
+  if (kind === 'queue') {
+    s.queue = Array.isArray(message.queue) ? message.queue : [];
+    s.queueSeq = message.queue_seq ?? null;
+    if (player.dev === followedDev) {
+      notify();
+    }
+    return;
+  }
+  if (kind !== 'state') {
+    return;
+  }
+  const before = s.state;
+  s.state = message;
+  if (player.dev === followedDev) {
+    notify();
+  }
+  if (message.state === 'playing' && (!before || before.state !== 'playing')) {
+    started[player.dev] = Date.now();
+    startedPlaying(player, !before);
+  }
+}
+
+// The rule: with Follow the LAN players on, a player of the group that starts playing is followed; one already
+// playing when first seen, only when this phone is idle (neither following nor playing)
+async function startedPlaying(player: Player, firstSeen: boolean) {
+  if (!followOn || !player.control || player.dev === followedDev) {
+    return;
+  }
+  if (firstSeen) {
+    if (followedDev) {
+      return;
+    }
+    try {
+      if ((await TrackPlayer.getPlaybackState()).state === State.Playing) {
+        return;
+      }
+    } catch {
+      // (not set up: idle)
+    }
+  }
+  console.log(`[follow] ${player.name} started playing: followed`);
+  follow(player);
+}
+
+// Discovery, and the setting: started once (App.tsx), on the LAN
+
+let zeroconf: Zeroconf | null = null;
+
+function addressOf(service: Service): string | null {
+  const host = (service.ipv4 || [])[0];
+  return host && service.port ? `http://${host}:${service.port}` : null;
+}
+
+export function startFollowing(lan: boolean) {
+  if (!lan) {
+    zeroconf?.stop();
+    zeroconf?.removeDeviceListeners();
+    zeroconf = null;
+    for (const dev of Object.keys(streams)) {
+      stopWatching(dev);
+    }
+    players = {};
+    notify();
+    return;
+  }
+  if (zeroconf) {
+    return;
+  }
+  readSwitch(FOLLOW, false).then(on => {
+    followOn = on;
+    update();
+  });
+  onSwitch(FOLLOW, on => {
+    followOn = on;
+    console.log(`[follow] follow the LAN players ${on ? 'on' : 'off'}`);
+    update();
+    notify();
+  });
+  try {
+    zeroconf = new Zeroconf();
+  } catch (e: any) {
+    console.warn(`[follow] no Bonjour: ${e?.message || e}`);
+    return;
+  }
+  zeroconf.on('resolved', (service: Service) => {
+    const where = addressOf(service);
+    const txt = service.txt || {};
+    if (!where || !txt.dev || txt.dev === phoneId()) {
+      return; // (this phone's own player: server.ts)
+    }
+    const player: Player = {
+      key: service.name,
+      dev: txt.dev,
+      name: txt.name || service.name.replace(/\s*\([0-9a-f]+\)$/i, ''),
+      address: where,
+      control: txt.control === '1',
+    };
+    const before = players[service.name];
+    players = { ...players, [service.name]: player };
+    if (!before) {
+      console.log(`[follow] found the player of ${player.name} at ${where}`);
+    }
+    if (
+      before &&
+      (before.address !== where || before.control !== player.control)
+    ) {
+      stopWatching(player.dev);
+    }
+    if (player.dev === followedDev) {
+      followedPlayer = player;
+    }
+    update();
+    notify();
+  });
+  zeroconf.on('remove', (name: string) => {
+    const gone = players[name];
+    if (gone) {
+      const rest = { ...players };
+      delete rest[name];
+      players = rest;
+      if (gone.dev !== followedDev) {
+        stopWatching(gone.dev);
+      }
+      notify();
+    }
+  });
+  zeroconf.on('error', (e: any) =>
+    console.warn(`[follow] Bonjour: ${e?.message || e}`),
+  );
+  zeroconf.scan({
+    type: PLAYER_TYPE,
+    protocol: 'tcp',
+    domain: 'local.',
+  } as any);
+}
