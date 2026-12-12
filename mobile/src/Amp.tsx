@@ -25,11 +25,9 @@ import Svg, {
   Text as SvgText,
 } from 'react-native-svg';
 import Slider from '@react-native-community/slider';
-import TrackPlayer, {
-  useActiveTrack,
-  useIsPlaying,
-  useProgress,
-} from 'react-native-track-player';
+import TrackPlayer from 'react-native-track-player';
+import { useNowPlaying, useNowProgress, useNowTrack } from './now';
+import { command, followed, useFollowed } from './follow';
 
 import { AnalogMeter } from './AnalogFaces';
 import { useLiveLevels } from './levels';
@@ -604,7 +602,7 @@ function PlateSeek({
   h: number;
   colors: Colors;
 }) {
-  const { position, duration } = useProgress(500);
+  const { position, duration } = useNowProgress(500);
   const [seeking, setSeeking] = useState<number | null>(null);
   const shown = seeking ?? position;
   const font = Math.max(9, h * 0.04);
@@ -659,12 +657,16 @@ export function Amp({
   active: boolean;
 }) {
   const p = usePalette();
-  const track = useActiveTrack() as QueuedTrack | undefined;
+  const track = useNowTrack() as QueuedTrack | undefined;
   const colors = p.dark ? PLATES.dark : PLATES.aluminium;
   const [area, setArea] = useState({ width: 0, height: 0 });
   const [below, setBelow] = useState(80);
-  const { playing } = useIsPlaying();
-  const outputName = useOutputName();
+  const { playing } = useNowPlaying();
+  const follow = useFollowed(); // following a player on the LAN: its volume, mute and output (follow.ts)
+  const localOutput = useOutputName();
+  const outputName = follow
+    ? `${follow.player.name}: ${follow.state.output?.output_id || 'System default'}`
+    : localOutput;
   // landscape is full screen: the status bar and Android's buttons hidden as long as the amplifier is shown
   // (SystemBars.kt; a swipe from the edge shows them for a moment), back in portrait
   useEffect(() => {
@@ -704,9 +706,49 @@ export function Amp({
     setStyle(value);
     settings.set('amp/meter', value);
   };
+  // following: the knob and MUTE show the followed player's, and turning them sends to it (the last value, once it
+  // rests a little; its echoes ignored meanwhile); this phone's own back when following ends
+  const sentAt = useRef(0);
+  const sendTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const ownVolume = useRef<{ volume: number; muted: boolean } | null>(null);
+  const followedVolume = follow ? Number(follow.state.volume ?? 0.8) : null;
+  const followedMuted = follow ? !!follow.state.muted : null;
+  useEffect(() => {
+    if (followedVolume !== null && Date.now() - sentAt.current > 1000) {
+      setVolume(followedVolume);
+    }
+  }, [followedVolume]);
+  useEffect(() => {
+    if (followedMuted !== null) {
+      setMuted(followedMuted);
+    }
+  }, [followedMuted]);
+  const isFollowing = !!follow;
+  useEffect(() => {
+    if (isFollowing) {
+      ownVolume.current = ownVolume.current || { volume: current.current, muted: mutedRef.current };
+    } else if (ownVolume.current) {
+      setVolume(ownVolume.current.volume);
+      setMuted(ownVolume.current.muted);
+      ownVolume.current = null;
+    }
+  }, [isFollowing]);
+  const mutedRef = useRef(muted);
+  mutedRef.current = muted;
   const turn = (value: number) => {
     const v = Math.max(0, Math.min(1, value));
     setVolume(v);
+    if (followed()) {
+      sentAt.current = Date.now();
+      if (sendTimer.current) {
+        clearTimeout(sendTimer.current);
+      }
+      sendTimer.current = setTimeout(() => {
+        sendTimer.current = null;
+        command('volume', { value: v });
+      }, 150);
+      return;
+    }
     settings.set('player/volume', v);
     if (!muted) {
       TrackPlayer.setVolume(v).catch(() => {});
@@ -714,6 +756,11 @@ export function Amp({
   };
   const mute = () => {
     ui('mute', muted ? 'off' : 'on');
+    if (followed()) {
+      command('mute', { muted: !muted });
+      setMuted(!muted);
+      return;
+    }
     TrackPlayer.setVolume(muted ? volume : 0).catch(() => {});
     setMuted(!muted);
   };

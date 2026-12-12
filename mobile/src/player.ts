@@ -29,6 +29,25 @@ import {
 import { playOrder } from './library';
 import { settings } from './settings';
 import { ui } from './log';
+import {
+  command as toFollowed,
+  followed,
+  refOf,
+  rememberLibrary,
+  sendTracks,
+} from './follow';
+
+// Following a player on the LAN (follow.ts): what is played or queued here goes to its queue, the transport to it
+const following = () => !!followed();
+const itemsOf = (items: QueuedTrack[]) =>
+  items.map(item => ({ library: libraries.get(item.library), track: item.source }));
+async function sendItems(op: string, items: QueuedTrack[], args: Record<string, any> = {}) {
+  // (the refs made each with its own library)
+  return toFollowed(op, {
+    ...args,
+    refs: itemsOf(items).map(({ library, track }) => refOf(library, track)),
+  });
+}
 
 let ready: Promise<void> | null = null;
 
@@ -85,6 +104,7 @@ export const libraryOf = (track: QueuedTrack | undefined | null) =>
 
 function toPlayer(library: Library, t: Track): QueuedTrack {
   libraries.set(library.address, library);
+  rememberLibrary(library);
   const year = t.year ? ` (${t.year})` : '';
   return {
     id: `${library.address}|${t.rel}`,
@@ -145,6 +165,11 @@ export async function playTracks(
   index = 0,
   shuffled = shuffle,
 ) {
+  if (following()) {
+    ui('play', `${tracks.length} songs on the player followed`);
+    await sendTracks('play_tracks', library, tracks, { index });
+    return;
+  }
   try {
     await setupPlayer();
     const first = tracks[index];
@@ -183,6 +208,10 @@ export async function enqueue(
   next: boolean,
 ) {
   ui(next ? 'play next' : 'add to queue', `${tracks.length} songs`);
+  if (following()) {
+    await sendTracks('enqueue', library, tracks, { next_up: next });
+    return;
+  }
   await setupPlayer();
   const queue = await TrackPlayer.getQueue();
   const items = tracks.filter(playable).map(t => toPlayer(library, t));
@@ -202,6 +231,10 @@ export async function enqueue(
 
 export async function togglePlay(playing: boolean) {
   ui(playing ? 'pause' : 'play');
+  if (following()) {
+    await toFollowed('toggle');
+    return;
+  }
   await setupPlayer();
   if (!playing && !(await TrackPlayer.getQueue()).length && current) {
     // nothing queued: the library shown, from its start (as the browser orders it), shuffled when shuffle is on
@@ -219,6 +252,10 @@ export async function togglePlay(playing: boolean) {
 // Previous: the start of the song after its first seconds, as players do
 export async function previous() {
   ui('previous');
+  if (following()) {
+    await toFollowed('previous');
+    return;
+  }
   const { position } = await TrackPlayer.getProgress();
   if (position > 3) {
     await TrackPlayer.seekTo(0);
@@ -229,11 +266,17 @@ export async function previous() {
 
 export const next = () => {
   ui('next');
+  if (following()) {
+    return toFollowed('next');
+  }
   return TrackPlayer.skipToNext().catch(() => {});
 };
 
 export const seek = (seconds: number) => {
   ui('seek', `${Math.round(seconds)}s`);
+  if (following()) {
+    return toFollowed('seek', { pos: Math.max(0, seconds) });
+  }
   return TrackPlayer.seekTo(seconds);
 };
 
@@ -336,6 +379,7 @@ export async function reroute(library: Library) {
 
 export function registerLibrary(library: Library) {
   libraries.set(library.address, library);
+  rememberLibrary(library);
   if (library.lan) {
     libraries.set(library.lan, library); // songs queued at home: found again away
   }
@@ -344,6 +388,10 @@ export function registerLibrary(library: Library) {
 
 // Songs as they were queued (the history's, the queue kept), played: from index on
 export async function playItems(items: QueuedTrack[], index = 0) {
+  if (following()) {
+    await sendItems('play_tracks', items, { index });
+    return;
+  }
   try {
     await setupPlayer();
     if (!items.length) {
@@ -365,6 +413,10 @@ export async function playItems(items: QueuedTrack[], index = 0) {
 
 export async function enqueueItems(items: QueuedTrack[], next: boolean) {
   ui(next ? 'play next' : 'add to queue', `${items.length} songs`);
+  if (following()) {
+    await sendItems('enqueue', items, { next_up: next });
+    return;
+  }
   await setupPlayer();
   const queue = await TrackPlayer.getQueue();
   if (!queue.length) {

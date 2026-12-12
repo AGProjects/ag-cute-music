@@ -13,9 +13,74 @@ import { formatDuration } from './protocol';
 import { usePalette } from './theme';
 import { showActions } from './ActionSheet';
 import { ui } from './log';
+import { followedTrack, queueCommand, useFollowed } from './follow';
 
 export function QueueView() {
-  const p = usePalette();
+  const f = useFollowed();
+  return f ? <FollowedQueue /> : <LocalQueue />;
+}
+
+// Following a player on the LAN: its queue (in its play order), its actions sent to it (follow.ts)
+function FollowedQueue() {
+  const f = useFollowed()!;
+  const queue = f.queue.map((item, index) => followedTrack(item, index)!);
+  const current = f.index >= 0 ? f.index : undefined;
+  const menu = (index: number, track: QueuedTrack) =>
+    showActions(
+      track.title || '',
+      [
+        {
+          text: 'Remove',
+          destructive: true,
+          onPress: () => {
+            ui('queue remove', `${index} on ${f.player.name}`);
+            queueCommand('remove', { positions: [index] });
+          },
+        },
+        ...(current !== undefined && index > current + 1
+          ? [
+              {
+                text: 'Play next',
+                onPress: () => {
+                  ui('queue play next', `${index} on ${f.player.name}`);
+                  const order = queue.map((_, i) => i).filter(i => i !== index);
+                  order.splice(current + 1, 0, index);
+                  queueCommand('reorder', { order });
+                },
+              },
+            ]
+          : []),
+        ...(current !== undefined && current < queue.length - 1
+          ? [
+              {
+                text: 'Clear what comes after',
+                onPress: () => {
+                  ui('queue clear after', `${current} on ${f.player.name}`);
+                  queueCommand('remove', {
+                    positions: queue.map((_, i) => i).filter(i => i > current),
+                  });
+                },
+              },
+            ]
+          : []),
+      ],
+      track.artist,
+    );
+  return (
+    <QueueList
+      queue={queue}
+      current={current}
+      empty={`${f.player.name}'s queue is empty`}
+      onPlay={index => {
+        ui('queue play', `${index} on ${f.player.name}`);
+        queueCommand('jump', { position: index });
+      }}
+      onMenu={menu}
+    />
+  );
+}
+
+function LocalQueue() {
   const active = useActiveTrack() as QueuedTrack | undefined;
   const [queue, setQueue] = useState<QueuedTrack[]>([]);
   const [current, setCurrent] = useState<number | undefined>(undefined);
@@ -70,22 +135,47 @@ export function QueueView() {
     );
 
   return (
+    <QueueList
+      queue={queue}
+      current={current}
+      empty="The queue is empty"
+      onPlay={index => {
+        ui('queue play', `${index} ${queue[index]?.title}`);
+        TrackPlayer.skip(index).then(() => TrackPlayer.play());
+      }}
+      onMenu={menu}
+    />
+  );
+}
+
+function QueueList({
+  queue,
+  current,
+  empty,
+  onPlay,
+  onMenu,
+}: {
+  queue: QueuedTrack[];
+  current: number | undefined;
+  empty: string;
+  onPlay: (index: number) => void;
+  onMenu: (index: number, track: QueuedTrack) => void;
+}) {
+  const p = usePalette();
+  return (
     <FlatList
       style={{ backgroundColor: p.window }}
       data={queue}
       keyExtractor={(item, index) => `${index}:${item.id}`}
       ListEmptyComponent={
-        <Text style={[styles.empty, { color: p.dim }]}>The queue is empty</Text>
+        <Text style={[styles.empty, { color: p.dim }]}>{empty}</Text>
       }
       renderItem={({ item, index }) => {
         const playing = index === current;
         return (
           <Pressable
-            onPress={() => {
-              ui('queue play', `${index} ${item.title}`);
-              TrackPlayer.skip(index).then(() => TrackPlayer.play());
-            }}
-            onLongPress={() => menu(index, item)}
+            onPress={() => onPlay(index)}
+            onLongPress={() => onMenu(index, item)}
             style={({ pressed }) => [
               styles.row,
               {

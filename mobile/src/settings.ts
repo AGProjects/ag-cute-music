@@ -78,6 +78,23 @@ export const setLyricsLine = (on: boolean) =>
   setSwitch('visuals/lyrics_line', on);
 export const useLyricsLine = () => useSwitch('visuals/lyrics_line', true);
 
+// follow the players on the LAN that allow control (follow.ts: the one that starts playing last); off by default
+export const setFollowLan = (on: boolean) => setSwitch('sync/follow', on);
+export const useFollowLan = () => useSwitch('sync/follow', false);
+
+// A switch read outside a view, and followed when it changes (follow.ts)
+export async function readSwitch(key: string, fallback: boolean): Promise<boolean> {
+  if (!switches.has(key)) {
+    switches.set(key, await get(key, fallback));
+  }
+  return switches.get(key)!;
+}
+export function onSwitch(key: string, listener: (on: boolean) => void) {
+  const set_ = listeners.get(key) || new Set();
+  listeners.set(key, set_);
+  set_.add(listener);
+}
+
 export const settings = {
   get,
   set,

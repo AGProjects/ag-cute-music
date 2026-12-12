@@ -2,11 +2,7 @@
 
 import React from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
-import {
-  useActiveTrack,
-  useIsPlaying,
-  useProgress,
-} from 'react-native-track-player';
+import { useNowPlaying, useNowProgress, useNowTrack } from './now';
 
 import { Cover } from './Cover';
 import { QueuedTrack, libraryOf, next, togglePlay } from './player';
@@ -15,9 +11,9 @@ import { IconButton } from './ui';
 
 export function MiniBar({ onOpen }: { onOpen: () => void }) {
   const p = usePalette();
-  const track = useActiveTrack() as QueuedTrack | undefined;
-  const { playing } = useIsPlaying();
-  const { position, duration } = useProgress(1000);
+  const track = useNowTrack() as QueuedTrack | undefined;
+  const { playing } = useNowPlaying();
+  const { position, duration } = useNowProgress(1000);
   if (!track) {
     return null;
   }

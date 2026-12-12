@@ -45,6 +45,7 @@
 	<key>NSBonjourServices</key>
 	<array>
 		<string>_agcutemusic._tcp</string>
+		<string>_agcuteplayer._tcp</string>
 	</array>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>AG CuteMusic adds the photos you choose to your recordings, to remember where they were made.</string>

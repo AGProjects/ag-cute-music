@@ -4,7 +4,7 @@
 
 import React, { useEffect, useState } from 'react';
 import { Pressable, StyleSheet, Text } from 'react-native';
-import { useProgress } from 'react-native-track-player';
+import { useNowProgress } from './now';
 
 import { QueuedTrack, libraryOf } from './player';
 import { lyrics as fetchLyrics, parseLrc } from './protocol';
@@ -69,7 +69,7 @@ export function LyricsStrip({
   const p = usePalette();
   const own = useLyrics(found ? undefined : track);
   const { timed, plain } = found ?? own;
-  const { position, duration: played } = useProgress(250);
+  const { position, duration: played } = useNowProgress(250);
   const [size, setSize] = useState(scale);
   const PAD = 16; // (styles.strip: 8 above, 8 below)
   const base = (soft ? 13 : 17) * size;

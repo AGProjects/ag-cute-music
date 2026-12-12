@@ -11,6 +11,7 @@ import {
 
 import { Icon } from './icons';
 import { isIOS, outputAvailable, showOutputPicker } from './output';
+import { chooseFollowedOutput, useFollowed } from './follow';
 
 const RoutePicker = isIOS
   ? requireNativeComponent<{
@@ -29,6 +30,23 @@ export function OutputButton({
   color: string;
   style?: ViewStyle;
 }) {
+  const follow = useFollowed();
+  if (follow) {
+    // following a player on the LAN: its outputs (follow.ts), not this phone's
+    return (
+      <Pressable
+        accessibilityLabel={`${follow.player.name}'s output`}
+        hitSlop={8}
+        onPress={chooseFollowedOutput}
+        style={({ pressed }) => [
+          { padding: 6, opacity: pressed ? 0.5 : 1 },
+          style,
+        ]}
+      >
+        <Icon name="speaker" size={size} color="#f0a030" />
+      </Pressable>
+    );
+  }
   if (!outputAvailable) {
     return null;
   }

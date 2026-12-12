@@ -5,11 +5,7 @@
 import React, { useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import Slider from '@react-native-community/slider';
-import {
-  useActiveTrack,
-  useIsPlaying,
-  useProgress,
-} from 'react-native-track-player';
+import { useNowPlaying, useNowProgress, useNowTrack } from './now';
 
 import { IconName } from './icons';
 import { NowPlayingMenu, RevealWhat } from './NowPlayingMenu';
@@ -37,9 +33,9 @@ export function Transport({
   browsable?: boolean; // the song is of the library the browser shows
 }) {
   const p = usePalette();
-  const track = useActiveTrack() as QueuedTrack | undefined;
-  const { playing } = useIsPlaying();
-  const { position, duration } = useProgress(500);
+  const track = useNowTrack() as QueuedTrack | undefined;
+  const { playing } = useNowPlaying();
+  const { position, duration } = useNowProgress(500);
   const [seeking, setSeeking] = useState<number | null>(null);
   const [menu, setMenu] = useState(false);
   const shown = seeking ?? position;

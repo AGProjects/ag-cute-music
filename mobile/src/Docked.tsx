@@ -11,7 +11,7 @@ import {
   StyleSheet,
   View,
 } from 'react-native';
-import { useActiveTrack } from 'react-native-track-player';
+import { useNowTrack } from './now';
 
 import { MenuButton } from './AppMenu';
 import { AppTitle, LOGO_SIZE } from './CuteMenu';
@@ -122,7 +122,7 @@ export function Docked({
   library?: string; // its name: the bar's second line
 }) {
   const p = usePalette();
-  const track = useActiveTrack() as QueuedTrack | undefined;
+  const track = useNowTrack() as QueuedTrack | undefined;
   const [chosen, setStyle] = useVUStyle();
   const digital = useDigitalMeters();
   const lyricsLine = useLyricsLine();

@@ -2,10 +2,9 @@
 // player gives none. Read at the playing position, extrapolated between the player's progress reports.
 
 import { useCallback, useEffect, useRef } from 'react';
-import TrackPlayer, {
-  useActiveTrack,
-  useIsPlaying,
-} from 'react-native-track-player';
+import TrackPlayer from 'react-native-track-player';
+import { followed, followedLevelsJson, followedPosition, useFollowed } from './follow';
+import { useNowPlaying, useNowTrack } from './now';
 
 import { isLocal, localLevels } from './local';
 import { savedEntry, savedLevels } from './saved';
@@ -163,8 +162,10 @@ const positionAt = (
 // The frame playing now, for the meters' animation (a ref: read each frame, no re-render): null while
 // paused, stalled, or with no levels (an older library, GStreamer missing there)
 export function useLiveLevels() {
-  const track = useActiveTrack() as QueuedTrack | undefined;
-  const { playing } = useIsPlaying();
+  const track = useNowTrack();
+  const { playing } = useNowPlaying();
+  const follow = useFollowed(); // following a player on the LAN: its levels and position (follow.ts)
+  const followedIndex = follow ? follow.index : -1;
   const levels = useRef<Levels | null>(null);
   const playingNow = useRef(false);
   const pastEnd = useRef(false);
@@ -176,7 +177,12 @@ export function useLiveLevels() {
     let live = true;
     levels.current = null;
     pastEnd.current = false;
-    if (track) {
+    if (track && followed()) {
+      // the followed player's (GET /player/levels?index=): this phone may not have the song
+      followedLevelsJson(followedIndex).then(
+        data => live && (levels.current = toLevels(data)),
+      );
+    } else if (track) {
       fetchLevels(track).then(found => live && (levels.current = found));
       // the next one's ahead (worked out on the library while this one plays)
       TrackPlayer.getActiveTrackIndex().then(async index => {
@@ -193,14 +199,16 @@ export function useLiveLevels() {
     return () => {
       live = false;
     };
-  }, [track]);
+  }, [track, followedIndex]);
   useEffect(() => {
     if (!playing) {
       return;
     }
     let live = true;
     const poll = async () => {
-      const { position } = await TrackPlayer.getProgress();
+      const { position } = followed()
+        ? { position: followedPosition() }
+        : await TrackPlayer.getProgress();
       if (live) {
         const now = Date.now();
         const c = clock.current;
@@ -212,7 +220,7 @@ export function useLiveLevels() {
             : { position, at: now, drift: 0 };
       }
       // no levels yet (the song's library loaded after it was queued): asked again
-      if (live && !levels.current && track) {
+      if (live && !levels.current && track && !followed()) {
         const found = await fetchLevels(track);
         if (live && found) {
           levels.current = found;

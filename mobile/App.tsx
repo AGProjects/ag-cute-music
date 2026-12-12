@@ -24,7 +24,9 @@ import {
   Platform,
 } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
-import TrackPlayer, { useActiveTrack } from 'react-native-track-player';
+import TrackPlayer from 'react-native-track-player';
+import { useNowTrack } from './src/now';
+import { startFollowing } from './src/follow';
 
 import { Amp } from './src/Amp';
 import { Browser } from './src/Browser';
@@ -86,6 +88,8 @@ import {
   Saved,
   setDigitalMeters,
   setLyricsLine,
+  setFollowLan,
+  useFollowLan,
   settings,
   useDigitalMeters,
   useLyricsLine,
@@ -218,6 +222,8 @@ function Main() {
 
   const lan = useLan();
   const { found, error: discoveryError } = useDiscovery(lan);
+  // the players on the LAN, followed as the setting says (src/follow.ts); off the LAN, none
+  useEffect(() => startFollowing(lan), [lan]);
   const [library, setLibrary] = useState<Library | null>(null);
   // of a server sharing several libraries, those chosen when not all (shown after its name: "ag-ubuntu1 · Albums")
   const [shownParts, setShownParts] = useState<string[]>([]);
@@ -248,10 +254,11 @@ function Main() {
   }, [settingsOpen]);
   const digitalMeters = useDigitalMeters();
   const lyricsLine = useLyricsLine(); // Settings… (the menu)
+  const followLan = useFollowLan(); // Settings…: the LAN players followed (src/follow.ts)
   const [tab, setTab] = useState<Tab>('library');
   const last = useRef<Saved | null>(null);
   const tried = useRef(new Set<string>());
-  const active = useActiveTrack() as QueuedTrack | undefined;
+  const active = useNowTrack() as QueuedTrack | undefined;
   useLocalArtwork();
   useKeepPlayback(); // the history, and the queue kept for the next start
 
@@ -842,6 +849,16 @@ function Main() {
               onChange={on => {
                 ui('lyrics line', on ? 'on' : 'off');
                 setLyricsLine(on);
+              }}
+            />
+            <SwitchRow
+              p={palette}
+              label="Follow the LAN players"
+              detail="Show and control the computer playing last (its 'Allow control from the LAN' on)"
+              value={followLan}
+              onChange={on => {
+                ui('follow the LAN players', on ? 'on' : 'off');
+                setFollowLan(on);
               }}
             />
             <Section p={palette} title="Recorder" />
