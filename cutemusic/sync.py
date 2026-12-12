@@ -246,7 +246,10 @@ class PlayerSync(QObject):
         except Exception as e:
             log.warning(f'[sync] output kinds: {e!r}')
             kinds = {}
-        return dict(outputs=sorted(devices, key=str.lower),
+        from cutemusic import sonos
+        rooms = [sonos.output_name(room) for room in sorted(sonos.rooms(), key=str.lower)]     # (Sonos rooms: last)
+        kinds.update((name, 'speaker') for name in rooms)
+        return dict(outputs=sorted(devices, key=str.lower) + rooms,
                     kinds={('' if name is None else name): kind for name, kind in kinds.items()})
 
     def _changed(self):
@@ -315,7 +318,8 @@ class PlayerSync(QObject):
         op = command.get('op') if isinstance(command, dict) else None
         if op == 'output':
             name = command.get('output') or None
-            if name is not None and name not in self.window.player.output_devices():
+            from cutemusic import sonos
+            if name is not None and name not in self.window.player.output_devices() and sonos.room_of(name) is None:
                 return dict(ok=False, error=f'no output {name!r} here')
             log.info(f'[sync] {who}: output {name or "System default"}')
             self.window._set_output(name)

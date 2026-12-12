@@ -495,6 +495,8 @@ class MainWindow(QMainWindow):
         self.discovery.start()
         self.player_sync.start()
         self.player_discovery.start()
+        from cutemusic import sonos
+        sonos.refresh()             # the Sonos rooms (sonos.py), for the output menus
         self.player_discovery.changed.connect(lambda players: self._fill_follow_menu())
         self.mirror.following.connect(lambda name: self._fill_follow_menu())
         # the cover view shows what is picked in the library, also while something else plays (until the next track)
@@ -742,6 +744,7 @@ class MainWindow(QMainWindow):
         self.player.outputs_changed.connect(self._amp_outputs)
         self.player.auto_switch_outputs = util.settings().value('player/auto_switch_outputs', True, type=bool)
         self.player.started.connect(self._started)
+        self.player.volume_reported.connect(self._room_volume)
         self.player.finished.connect(self._finished)
         self.player.error.connect(self._error)
         self.scanner.progress.connect(self.browser.status.setText)
@@ -2491,8 +2494,9 @@ class MainWindow(QMainWindow):
         menu.clear()
         group = QActionGroup(menu)
         mirror = self.mirror
-        if mirror.active:       # following: the followed player's outputs, its own ticked
-            names = sorted(mirror.outputs or [], key=str.lower)
+        if mirror.active:       # following: the followed player's outputs, its own ticked (Sonos rooms: below)
+            from cutemusic import sonos
+            names = sorted((name for name in mirror.outputs or [] if sonos.room_of(name) is None), key=str.lower)
             current = mirror.output
             menu.addAction(f'{mirror.entry["name"]}:').setEnabled(False)
         else:
@@ -2506,7 +2510,8 @@ class MainWindow(QMainWindow):
             group.addAction(action)
             if name is None and names:
                 menu.addSeparator()
-        if current and current not in names:      # chosen, not connected now
+        from cutemusic import sonos
+        if current and current not in names and sonos.room_of(current) is None:      # chosen, not connected now
             action = menu.addAction(f'{current} (not connected)')
             action.setEnabled(False)
         if mirror.active:       # this computer's: the followed player hands its music over to it
@@ -2523,6 +2528,31 @@ class MainWindow(QMainWindow):
         return device_id()
 
     def _add_remote_outputs(self, menu):
+        """The outputs elsewhere: the other players' (on the LAN), the Sonos rooms."""
+        self._add_player_outputs(menu)
+        self._add_sonos_outputs(menu)
+
+    def _add_sonos_outputs(self, menu):
+        """The Sonos rooms (sonos.py) as last found, in a submenu: chosen, the music plays there, this computer
+        driving it (following: the followed player does)."""
+        from cutemusic import sonos
+        found = sonos.rooms()       # (looked for again when stale: for the next time the menu opens)
+        if not found:
+            return
+        current = self.mirror.output if self.mirror.active else self.player.output
+        menu.addSeparator()
+        submenu = menu.addMenu('Sonos')
+        group = QActionGroup(submenu)
+        for room in sorted(found, key=str.lower):
+            name = sonos.output_name(room)
+            others = [other for other in found[room]['group'] if other != room]
+            action = submenu.addAction(room + (f' (with {", ".join(others)})' if others else ''))
+            action.setCheckable(True)
+            action.setChecked(name == current)
+            action.triggered.connect(lambda checked, name=name: self._set_output(name))
+            group.addAction(action)
+
+    def _add_player_outputs(self, menu):
         """The other players on the LAN, a submenu each: their outputs (read when it opens), the one played on
         ticked; chosen, that player plays there (its control from the LAN allowed)."""
         followed = self.mirror.entry['dev'] if self.mirror.active else None
@@ -2582,17 +2612,18 @@ class MainWindow(QMainWindow):
     def _set_output(self, name):
         if self._following('output', output=name or '', quiet=True):        # the followed player's output
             return
+        from cutemusic import sonos
         value = self._output_volumes().get(name or '')
-        if isinstance(value, int) and not self.player.muted:     # its volume before it plays: no burst at the old one
-            self.player.set_volume(value / 100)
-        self.player.set_output(name)
+        if isinstance(value, int) and not self.player.muted and sonos.room_of(name) is None:
+            self.player.set_volume(value / 100)     # its volume before it plays: no burst at the old one
+        self.player.set_output(name)        # (a Sonos room: its own volume, reported: _room_volume)
         util.settings().setValue('player/output', self.player.output or '')
         self._output_tooltip()
         self.visuals.amp.set_output(self.player.output)      # no device probe right after a switch
         for mic in self._mics():
-            mic.set_output(self.player.output)
-        self.call_audio.set_output(self.player.output)
-        self.app_audio.set_output(self.player.output)
+            mic.set_output(self.player.local_output)
+        self.call_audio.set_output(self.player.local_output)
+        self.app_audio.set_output(self.player.local_output)
         self._restore_output_volume()
 
     def _output_changed(self, name, why):
@@ -2602,9 +2633,9 @@ class MainWindow(QMainWindow):
         if not self.mirror.active:      # (following: the amplifier shows the followed player's output)
             self.visuals.amp.set_output(self.player.output)
         for mic in self._mics():
-            mic.set_output(self.player.output)
-        self.call_audio.set_output(self.player.output)
-        self.app_audio.set_output(self.player.output)
+            mic.set_output(self.player.local_output)
+        self.call_audio.set_output(self.player.local_output)
+        self.app_audio.set_output(self.player.local_output)
         self._restore_output_volume()
         self.next_up.setText(_html(why))          # where "Next: ..." is, for a few seconds
         from PyQt6.QtCore import QTimer
@@ -2627,7 +2658,9 @@ class MainWindow(QMainWindow):
         if amp.isVisible():
             mirror = self.mirror
             if mirror.active and mirror.outputs is not None:        # the followed player's outputs
-                devices, given, current = mirror.outputs, mirror.kinds, mirror.output
+                from cutemusic import sonos     # (its Sonos rooms: in the Other outputs menu's Sonos submenu)
+                devices = [name for name in mirror.outputs if sonos.room_of(name) is None]
+                given, current = mirror.kinds, mirror.output
             else:
                 devices, given, current = self.player.output_devices(), None, self.player.output
             names, unavailable, kinds, others, usb = (self._amp_positions(devices, given, current) if given is not None
@@ -4088,6 +4121,12 @@ class MainWindow(QMainWindow):
         util.settings().setValue('player/output_volumes', json.dumps(volumes))
         self._mpris_update()
 
+    def _room_volume(self, value):
+        """A Sonos room's own volume (when chosen, and changed there: the Sonos app): the slider follows it."""
+        if not self.mirror.active and self.player.remote_output and value != self.volume.value():
+            log.info(f'[player] {self.player.output}: volume {value} there')
+            self.volume.setValue(value)
+
     def _output_volumes(self):
         """{output's name ('' the system's default): its volume (0..100)}, the last set on each."""
         try:
@@ -4099,6 +4138,8 @@ class MainWindow(QMainWindow):
     def _restore_output_volume(self):
         """Another output played on: its volume, the last set on it (unchanged if never played on)."""
         if self.mirror.active:          # the volume shown is the followed player's (not this one's, nor sent to it)
+            return
+        if self.player.remote_output:   # a Sonos room: its own volume (_room_volume)
             return
         value = self._output_volumes().get(self.player.output or '')
         if isinstance(value, int) and value != self.volume.value():

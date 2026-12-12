@@ -248,6 +248,10 @@ def _doubles(structure, name):
             return []
 
 
+def _local_path(uri):
+    return QUrl(uri).toLocalFile() or uri
+
+
 class Player(QObject):
     """state_changed('playing' | 'paused' | 'stopped'), position(seconds, duration), levels(rms dB list, peak dB
     list), spectrum(magnitude dB list, sample rate; empty: none), started(uri) when a track begins to be heard (also the gapless next one), finished() at the end of the
@@ -262,6 +266,10 @@ class Player(QObject):
     started = pyqtSignal(str)
     finished = pyqtSignal()
     error = pyqtSignal(str)
+    volume_reported = pyqtSignal(int)   # a Sonos room's volume (0..100): when chosen, and changed there
+
+    _renderer = None        # the Sonos room played on (sonos.Renderer: the playbin left at NULL), None: here
+    _ticks = 0
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -551,9 +559,120 @@ class Player(QObject):
         self._shared_volume = volume
         return both
 
+    @property
+    def remote_output(self):
+        """A Sonos room is played on (not an output of this computer)."""
+        return self._renderer is not None
+
+    @property
+    def local_output(self):
+        """The output of this computer played on (None: the system's default, also while a Sonos room plays)."""
+        return None if self._renderer is not None else self.output
+
     def set_output(self, name):
-        """Play on the output named name (output_devices), None the system's default; what plays goes on there from
-        where it was."""
+        """Play on the output named name (output_devices; "Sonos: <room>" a Sonos room), None the system's default;
+        what plays goes on there from where it was."""
+        from cutemusic import sonos
+        room = sonos.room_of(name)
+        if room is not None:
+            self._to_room(name, room)
+            return
+        if self._renderer is not None:
+            playing = (self._renderer.position_now(), self.state, self.uri)
+            self._leave_room()
+            self._local_output(name, playing)
+            return
+        self._local_output(name)
+
+    def _to_room(self, name, room):
+        """The music on a Sonos room from where it was (here, or another room)."""
+        from cutemusic import sonos
+        if self._renderer is not None and self._renderer.room == room:
+            return
+        state, uri = self.state, self.uri
+        if self._renderer is not None:
+            position = self._renderer.position_now()
+            self._leave_room()
+        else:
+            position = 0.0
+            if self.available:
+                if state != 'stopped':
+                    ok, at = self.pipeline.query_position(Gst.Format.TIME)
+                    position = at / Gst.SECOND if ok else 0.0
+                seek = self._seek_thread
+                if seek is not None and seek.is_alive():
+                    seek.join(3.0)
+                self.pipeline.set_state(Gst.State.NULL)
+        self._start = None
+        with self._lock:
+            self._gapless_uri = None
+        self._clear_meters()
+        self.levels.emit([], [])
+        self.spectrum.emit([], 0)
+        renderer = self._renderer = sonos.Renderer(room, self)
+        renderer.playing.connect(self._room_playing)
+        renderer.ended.connect(self._room_ended)
+        renderer.lost.connect(self._room_lost)
+        renderer.failed.connect(self._room_failed)
+        renderer.volume.connect(self.volume_reported)
+        renderer.set_muted(self.muted or all(self.channel_mutes))
+        self.output = name
+        log.info(f'[player] output: {name}' + (f', from {position:.1f} s' if uri and state != 'stopped' else ''))
+        if uri and state != 'stopped':
+            renderer.play(_local_path(uri), position, paused=state == 'paused')
+
+    def _leave_room(self):
+        renderer, self._renderer = self._renderer, None
+        for signal in (renderer.playing, renderer.ended, renderer.lost, renderer.failed, renderer.volume):
+            signal.disconnect()
+        renderer.close()
+        self.output = None
+        self._clear_meters()
+        self.levels.emit([], [])
+
+    def _room_playing(self, path):
+        if self.uri:
+            self.started.emit(self.uri)
+
+    def _room_ended(self):
+        self.uri = None
+        self._set_state('stopped')
+        self.levels.emit([], [])
+        self.spectrum.emit([], 0)
+        self.finished.emit()
+
+    def _room_lost(self, why):
+        if self.state == 'playing':
+            self._set_state('paused')       # (Play: loaded there again, where it was)
+        self.levels.emit([], [])
+        self.output_changed.emit(self.output or '', why)
+
+    def _room_failed(self, why):
+        self._set_state('stopped')
+        self.levels.emit([], [])
+        self.error.emit(why)
+
+    def _room_tick(self):
+        """The room's position (as it reported, carried on since) and the song's precomputed levels there."""
+        self._ticks += 1
+        renderer = self._renderer
+        if self.state == 'stopped':
+            return
+        position = renderer.position_now()
+        levels = renderer.levels
+        if self.state == 'playing' and levels is not None and self._ticks % 2 == 0:
+            frame = int(position / levels['interval'])
+            if 0 <= frame < levels['frames']:
+                rms, peak = levels['rms'][frame * 2:frame * 2 + 2], levels['peak'][frame * 2:frame * 2 + 2]
+                self.levels.emit([-value / 2.0 for value in rms], [-value / 2.0 for value in peak])
+            else:
+                self.levels.emit([], [])
+        if self._ticks % 10 == 0:
+            self.position.emit(position, renderer.duration)
+
+    def _local_output(self, name, playing=None):
+        """The output named name, None the default; playing: (position, state, uri) played on a Sonos room until
+        now, to go on with here."""
         if not self.available or os.environ.get('CUTEMUSIC_AUDIO_SINK'):
             return
         sink = None
@@ -575,10 +694,13 @@ class Player(QObject):
         sink = self._shared(sink)
         self._apply_volume()        # (on the shared sink's volume when there is one, else the playbin's)
         self.output = name
-        state, uri, position = self.state, self.uri, 0.0
-        if state != 'stopped':
-            ok, at = self.pipeline.query_position(Gst.Format.TIME)
-            position = at / Gst.SECOND if ok else 0.0
+        if playing is not None:         # (the pipeline at NULL while the room played)
+            position, state, uri = playing
+        else:
+            state, uri, position = self.state, self.uri, 0.0
+            if state != 'stopped':
+                ok, at = self.pipeline.query_position(Gst.Format.TIME)
+                position = at / Gst.SECOND if ok else 0.0
         # a start's seek still running (another output chosen right after one): let it end first, the pipeline
         # taken to NULL under a flushing seek hangs both
         seek = self._seek_thread
@@ -600,6 +722,14 @@ class Player(QObject):
 
     def play_uri(self, uri, start=0.0, paused=False):
         """From start (s): a seek once the pipeline is prerolled; paused, ready for resume() there."""
+        if self._renderer is not None:
+            with self._lock:
+                self._gapless_uri = None
+            self.uri = uri
+            self._start = None
+            self._renderer.play(_local_path(uri), start, paused)
+            self._set_state('paused' if paused else 'playing')
+            return
         if not self.available:
             self.error.emit(f'GStreamer is not available: {gst_error}')
             return
@@ -625,6 +755,12 @@ class Player(QObject):
             self._next_uri = QUrl.fromLocalFile(path).toString(QUrl.ComponentFormattingOption.FullyEncoded) if path else None
 
     def pause(self):
+        if self._renderer is not None:
+            if self.state == 'playing':
+                self._renderer.pause()
+                self._set_state('paused')
+                self.levels.emit([], [])
+            return
         if self.available and self.state == 'playing':
             result = self.pipeline.set_state(Gst.State.PAUSED)
             log.info(f'[player] paused ({result.value_nick})')
@@ -634,6 +770,11 @@ class Player(QObject):
             self.spectrum.emit([], 0)
 
     def resume(self):
+        if self._renderer is not None:
+            if self.state == 'paused':
+                self._renderer.resume()
+                self._set_state('playing')
+            return
         if self.available and self.state == 'paused':
             self._start_paused = False
             # not prerolled (an output changed while paused whose sink never got ready: its start's seek still
@@ -661,6 +802,13 @@ class Player(QObject):
 
     def stop(self):
         self._start = None
+        if self._renderer is not None:
+            self._renderer.stop()
+            self.uri = None
+            self._set_state('stopped')
+            self.levels.emit([], [])
+            self.spectrum.emit([], 0)
+            return
         if self.available:
             self.pipeline.set_state(Gst.State.NULL)
         self._clear_meters()
@@ -670,6 +818,10 @@ class Player(QObject):
         self.spectrum.emit([], 0)
 
     def seek(self, seconds):
+        if self._renderer is not None:
+            if self.state != 'stopped':
+                self._renderer.seek(max(0.0, seconds))
+            return
         if self._start is not None:         # not prerolled yet: there instead
             self._start = max(0.0, seconds)
             return
@@ -686,6 +838,8 @@ class Player(QObject):
 
     def applied(self):
         """What the playbin has now, for the log: its volume and mute as read back, and its sink."""
+        if self._renderer is not None:
+            return f'{self._renderer.describe()}, volume {round(self._volume * 100)}, muted {self.muted}, {self.state}'
         if not self.available:
             return 'no player'
         sink = self.pipeline.get_property('audio-sink')
@@ -730,7 +884,12 @@ class Player(QObject):
 
     def _apply_volume(self):
         """The volume and mute on the shared sink's volume (every branch: the output, the link, the recorder) when
-        there is one, the playbin then left at 1, unmuted; else on the playbin."""
+        there is one, the playbin then left at 1, unmuted; else on the playbin. A Sonos room: its own volume
+        (0..100, already as heard) and mute, the amplifier's 11 left out."""
+        if self._renderer is not None:
+            self._renderer.set_volume(self._volume * 100)
+            self._renderer.set_muted(self.muted or all(self.channel_mutes))
+            return
         if not self.available:
             return
         value = self._volume ** 3 * 10 ** (self._extra / 20)
@@ -782,6 +941,9 @@ class Player(QObject):
         return clock.get_time() - self.pipeline.get_base_time()
 
     def _poll(self):
+        if self._renderer is not None:
+            self._room_tick()
+            return
         while True:
             message = self.bus.pop()
             if message is None:
