@@ -1923,11 +1923,14 @@ class MainWindow(QMainWindow):
     def play_tracks(self, tracks, index=0):
         if not tracks:
             return
-        self.mirror.stop()          # played here: no longer following another player
+        if self._send_tracks('play_tracks', tracks, index=index):       # following: played on the followed player
+            return
         self.queue.set(tracks, index)
         self._play_current()
 
     def _enqueue(self, tracks, next_up):
+        if self._send_tracks('enqueue', tracks, next_up=bool(next_up)):
+            return
         if self.queue.current is None:
             self.play_tracks(tracks, 0)
             return
@@ -1936,6 +1939,8 @@ class MainWindow(QMainWindow):
 
     def _play_now(self, tracks):
         """Tracks played now, put after the one playing; the rest of the queue kept."""
+        if self._send_tracks('play_now', tracks):
+            return
         if self.queue.current is None:
             self.play_tracks(tracks, 0)
             return
@@ -1948,6 +1953,8 @@ class MainWindow(QMainWindow):
         known = {track.path: track for track in self.browser.tracks}       # (the library shown: a remote one too)
         tracks = [known[path] for path in paths if path in known]
         if not tracks:
+            return
+        if self._send_tracks('enqueue', tracks, next_up=False):    # following: at the end of the followed queue
             return
         if self.queue.current is None and not self.queue.order:
             self.play_tracks(tracks, 0)
@@ -2731,6 +2738,31 @@ class MainWindow(QMainWindow):
         if self.queue.peek(1) is not None and self.queue.peek(1) is not track:
             self.queue.move(1)
             self._play_current()
+
+    def _send_tracks(self, op, tracks, **args):
+        """Following: tracks sent to the followed player's queue (op: play_tracks, enqueue, play_now) as refs; it
+        plays them itself (resolved there, or fetched from the library on the LAN they come from). True: sent."""
+        if not self.mirror.active:
+            return False
+        entry = self.mirror.entry
+        refs = [self.track_ref(track) for track in tracks]
+        import threading
+        from cutemusic.sync import send_command
+        log.info(f'[sync] {op} {len(refs)} tracks sent to {entry["name"]}')
+
+        def send():
+            answer = send_command(entry['address'], dict(args, op=op, refs=refs), timeout=15)
+            missing = answer.get('missing') or 0
+            if not answer.get('ok'):
+                text = f'{entry["name"]}: {answer.get("error")}'
+            elif missing:
+                text = f'{entry["name"]}: {missing} of {len(refs)} not available there (not shared on the LAN)'
+            else:
+                text = f'Sent to {entry["name"]}'
+            util.call_in_gui_thread(self.browser.status.setText, text)
+            log.info(f'[sync] {text}')
+        threading.Thread(target=send, name='tracks sent', daemon=True).start()
+        return True
 
     def _following(self, op, quiet=False, **args):
         """Following another player: the command sent to it (its control from the LAN allowed), not done here."""

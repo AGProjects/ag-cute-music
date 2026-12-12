@@ -46,10 +46,14 @@ def _relative(track, root):
     return relative.replace(os.sep, '/')
 
 
+TAGS = ('title', 'artist', 'albumartist', 'album', 'genres', 'year', 'track', 'disc', 'duration', 'colors')
+
+
 def ref(track, root=None):
     """The ref of track: a remote one's library (fetch_library tags it), else this device's, its path relative to
-    root (the music folder) for a local one."""
-    return dict(library_id=track.get('library') or device_id(), rel=_relative(track, root), fp=fingerprint(track))
+    root (the music folder) for a local one; its tags (shown where it is not resolved, a remote track made of them)."""
+    return dict(library_id=track.get('library') or device_id(), rel=_relative(track, root), fp=fingerprint(track),
+                tags={key: track.get(key) for key in TAGS if track.get(key) not in (None, '', [], 0, 0.0)})
 
 
 class Resolver(object):
@@ -263,6 +267,34 @@ class PlayerSync(QObject):
             self._volume_key = volume
             self._changed()
 
+    def tracks(self, refs):
+        """(the Tracks of refs, as this player can play them, the refs it cannot): resolved here (its library, the
+        library on the LAN it shows, by tags), else fetched from the library on the LAN they come from (its id,
+        found by Bonjour or kept with its address)."""
+        from cutemusic.sharing import cache_root, known_libraries
+        window = self.window
+        addresses = {entry.get('id'): entry.get('address') for entry in window.discovery.libraries.values()}
+        known = known_libraries()
+        found, missing = [], []
+        self._kept = []         # (for each ref: whether it is among the tracks)
+        for item in refs if isinstance(refs, list) else []:
+            if not isinstance(item, dict):
+                self._kept.append(False)
+                continue
+            track = window.resolve_ref(item)
+            if track is None:
+                identifier, relative = item.get('library_id'), item.get('rel')
+                address = addresses.get(identifier) or (known.get(identifier) or {}).get('address')
+                if identifier and relative and address and not relative.startswith('/') and '..' not in relative.split('/'):
+                    track = Track(path='', title='', artist='', albumartist='', album='', genres=[], year=0, track=0, disc=0,
+                                  duration=0.0, colors=[])
+                    track.update({key: value for key, value in (item.get('tags') or {}).items() if key in TAGS})
+                    track.update(rel=relative, remote=address, library=identifier,
+                                 path=os.path.join(cache_root(identifier), *relative.split('/')))
+            (found if track is not None else missing).append(track if track is not None else item)
+            self._kept.append(track is not None)
+        return found, missing
+
     def command(self, command, who):
         """A command from the LAN (control allowed): {ok, error}. output: {output: a name, '' the system's default}."""
         op = command.get('op') if isinstance(command, dict) else None
@@ -287,6 +319,25 @@ class PlayerSync(QObject):
             window._set_muted(bool(command.get('muted')))
             self._changed()
             return dict(ok=True)
+        if op in ('play_tracks', 'enqueue', 'play_now'):
+            if window.mirror.active:
+                return dict(ok=False, error=f'{device_name()} follows {window.mirror.entry["name"]}')
+            refs = command.get('refs') or []
+            tracks, missing = self.tracks(refs)
+            log.info(f'[sync] {who}: {op} {len(tracks)} tracks' + (f', {len(missing)} not available here' if missing else ''))
+            if not tracks:
+                return dict(ok=False, error=f'not available on {device_name()}', missing=len(missing))
+            if op == 'play_tracks':
+                index = command.get('index') if isinstance(command.get('index'), int) else 0
+                # the one asked for, else the next one here (those before it that are here counted)
+                start = min(sum(self._kept[:max(0, index)]), len(tracks) - 1)
+                window.play_tracks(tracks, start)
+            elif op == 'enqueue':
+                window._enqueue(tracks, bool(command.get('next_up')))
+            else:
+                window._play_now(tracks)
+            self._changed()
+            return dict(ok=True, missing=len(missing))
         if op in ('toggle', 'play', 'pause', 'next', 'previous', 'seek'):
             if window.mirror.active:        # following another one itself: not the owner
                 return dict(ok=False, error=f'{device_name()} follows {window.mirror.entry["name"]}')
