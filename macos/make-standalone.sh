@@ -131,6 +131,9 @@ if [ "$MODE" = universal ]; then
 fi
 
 echo "== GStreamer in the venv"
+# gst-python's plugin loader (GStreamer elements written in Python): not used, and it wants a libpython3.x.dylib the
+# python.org framework does not have (the plugin scanner's "Failed to load plugin libgstpython.dylib" warning)
+find "$VENV" -name 'libgstpython*.dylib' -delete
 "${PY[@]}" -c "
 import gi; gi.require_version('Gst', '1.0'); from gi.repository import Gst; Gst.init(None)
 missing = [n for n in ('playbin', 'decodebin', 'audioconvert', 'audioresample', 'level', 'appsrc', 'appsink') if Gst.ElementFactory.find(n) is None]

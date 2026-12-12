@@ -1112,6 +1112,109 @@ export async function playOnRoom(name: string) {
   await sync(position, !playing);
 }
 
+// The song's path in its library, from the URL a room plays (a library's /file/<rel> or /file?path=<rel>, a
+// player's /queue/<library>/file?path=<rel>)
+function relOf(uri: string | undefined): string | null {
+  if (!uri) {
+    return null;
+  }
+  const query = uri.match(/[?&]path=([^&]*)/);
+  if (query) {
+    return decodeURIComponent(query[1].replace(/\+/g, ' '));
+  }
+  const path = uri.match(/\/file\/([^?#]+)/);
+  return path ? path[1].split('/').map(decodeURIComponent).join('/') : null;
+}
+
+// The player that drove a room gone (the desktop quit): this phone its remote now, the room going on as it is.
+// The phone's queue is the gone player's (server.ts takeOver): when the room still plays its queue at the phone's
+// song (the same path in its library), only taken up -- the rest of the room's queue made the phone's (the URLs
+// its own) -- else given the phone's queue there, where it was.
+export async function adoptRoom(
+  name: string,
+  position: number,
+  playing: boolean,
+) {
+  ui('sonos', `${name}: taken up`);
+  try {
+    if (phoneVolume === null) {
+      phoneVolume = await TrackPlayer.getVolume();
+    }
+    await TrackPlayer.pause();
+    await TrackPlayer.setVolume(0);
+  } catch {}
+  if (room && room !== name) {
+    await leaveRoom(false);
+  }
+  room = name;
+  address = null;
+  loaded = false;
+  entries = [];
+  index = -1;
+  roomVolume = null;
+  roomMuted = null;
+  notify();
+  startTicking();
+  await run('adopt', async () => {
+    const at = await find();
+    const media = await soap(at, 'AVTransport', 'GetMediaInfo', [
+      ['InstanceID', 0],
+    ]);
+    const info = await soap(at, 'AVTransport', 'GetPositionInfo', [
+      ['InstanceID', 0],
+    ]);
+    const transport = (
+      await soap(at, 'AVTransport', 'GetTransportInfo', [['InstanceID', 0]])
+    ).CurrentTransportState;
+    const { queue, active } = await phoneQueue();
+    if (active === undefined || !queue.length) {
+      return;
+    }
+    const mine = await entriesFrom(queue, active);
+    const ours =
+      (media.CurrentURI || '').startsWith(`x-rincon-queue:${uuid}`) &&
+      relOf(info.TrackURI) === String(queue[active].rel || '') &&
+      transport !== 'STOPPED';
+    if (!ours || !mine.length) {
+      console.log(
+        `[sonos] ${name}: not playing that song: given the phone's queue`,
+      );
+      await load(mine, position, !playing);
+      return;
+    }
+    const track = Number(info.Track) || 1;
+    const total = Math.max(track, Number(media.NrTracks) || track);
+    const before = Array.from({ length: track - 1 }, (_, i) => ({
+      id: `room:${i}`,
+      url: '',
+      kind: '',
+    }));
+    const after = Array.from({ length: total - track }, (_, i) => ({
+      id: `room:${track + i}`,
+      url: '',
+      kind: '',
+    }));
+    entries = [...before, mine[0], ...after];
+    added = total;
+    index = track - 1;
+    loaded = true;
+    played = true;
+    lastRel = null;
+    duration = seconds(info.TrackDuration) || mine[0].duration || 0;
+    anchor = {
+      pos: seconds(info.RelTime),
+      at: Date.now(),
+      playing: transport === 'PLAYING',
+    };
+    notify();
+    keep();
+    console.log(
+      `[sonos] ${name}: taken up at song ${track} of ${total}, ${mine[0].title}`,
+    );
+    want('upcoming', mine.slice(1)); // (the rest of its queue: the phone's)
+  });
+}
+
 // Back to the phone: the song where the room was, played here if it played there
 export async function playHere() {
   if (!room) {

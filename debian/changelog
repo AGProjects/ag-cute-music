@@ -1,3 +1,10 @@
+ag-cute-music (2.2.2) unstable; urgency=medium
+
+  * The phone takes over when the player it follows is gone: a Sonos room goes on, the phone its remote
+  * Smaller Mac app: GStreamer's unused Python plugin left out
+
+ -- AG Projects <support@ag-projects.com>  Sat, 12 Dec 2026 18:43:47 +0000
+
 ag-cute-music (2.2.1) unstable; urgency=medium
 
   * Volume row under the play buttons: mute, slider and the output button, the output's name under it (desktop dock too)

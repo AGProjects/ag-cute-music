@@ -267,6 +267,30 @@ export function refOf(library: Library | undefined, track: Track): Ref {
 }
 
 // A command to the followed player: {ok, error, missing}
+// The player followed gone (not reached for GONE ms, or a command that cannot reach it): taken over by this phone
+// (server.ts takeOver: its queue here; on a Sonos room, the room's remote)
+const GONE = 10000;
+let takeOverHandler: ((f: Followed) => Promise<void>) | null = null;
+let takingOver = false;
+export const setTakeOver = (handler: (f: Followed) => Promise<void>) =>
+  (takeOverHandler = handler);
+
+async function takeOver(why: string) {
+  const f = followed();
+  if (!f || takingOver || !takeOverHandler) {
+    return;
+  }
+  takingOver = true;
+  console.log(`[follow] ${f.player.name} gone (${why}): taken over here`);
+  try {
+    await takeOverHandler(f);
+  } catch (e: any) {
+    console.warn(`[follow] taking over: ${e?.message || e}`);
+  } finally {
+    takingOver = false;
+  }
+}
+
 export async function command(
   op: string,
   args: Record<string, any> = {},
@@ -293,6 +317,29 @@ export async function command(
     return answer;
   } catch (e: any) {
     console.warn(`[follow] ${f.player.name}: ${op}: ${e?.message || e}`);
+    // not reached: gone (quit, asleep); this phone takes over, the command done here then
+    await takeOver(`${op}: ${e?.message || e}`);
+    if (
+      !followed() &&
+      ['toggle', 'play', 'pause', 'next', 'previous', 'seek'].includes(op)
+    ) {
+      // (the player gone showed as not playing: toggle and play mean play)
+      const player = require('./player');
+      const sonos = require('./sonos');
+      const playing = sonos.sonosRoom()
+        ? sonos.sonosPlaying()
+        : (await TrackPlayer.getPlaybackState()).state === State.Playing;
+      if (op === 'next') {
+        await player.next();
+      } else if (op === 'previous') {
+        await player.previous();
+      } else if (op === 'seek') {
+        await player.seek(Number(args.pos) || 0);
+      } else if ((op === 'pause') === playing) {
+        await player.togglePlay(playing);
+      }
+      return { ok: true, here: true };
+    }
     return { ok: false, error: String(e?.message || e) };
   }
 }
@@ -495,10 +542,20 @@ function watch(player: Player) {
     offset: 0,
     reached: false,
   });
+  let gone: ReturnType<typeof setTimeout> | null = null;
   const lost = () => {
     if (s.reached) {
       s.reached = false;
       notify();
+    }
+    // the player followed not reached again for a while: taken over
+    if (player.dev === followedDev && !gone) {
+      gone = setTimeout(() => {
+        gone = null;
+        if (!s.reached && player.dev === followedDev) {
+          takeOver('not reached');
+        }
+      }, GONE);
     }
   };
   const again = () => {

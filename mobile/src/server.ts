@@ -30,6 +30,9 @@ import {
   players_ as foundPlayers,
   offeredUrl,
   setSource,
+  setTakeOver,
+  followedPosition,
+  Followed,
   refOf,
 } from './follow';
 import { Action, showActions, updateActions } from './ActionSheet';
@@ -61,6 +64,7 @@ import { onSwitch, readSwitch, settings } from './settings';
 import { gain, roomPosition } from './curve';
 import {
   PREFIX as SONOS,
+  adoptRoom,
   Room,
   everywhere,
   freshRooms,
@@ -457,6 +461,34 @@ async function transfer(body: any, who: string): Promise<[number, any]> {
   await publish();
   return [200, { ok: true, missing: kept.filter(k => !k).length }];
 }
+
+// The player followed gone (follow.ts): its queue here, where it was (transfer, as if it had handed over); it
+// played on a Sonos room: the phone that room's remote, the room going on as it is (sonos.ts adoptRoom); else
+// left paused here (its music stopped with it)
+async function takeOver(f: Followed) {
+  const output = f.state?.output?.output_id || '';
+  const room = roomOf(output);
+  const position = followedPosition();
+  const [status, answer] = await transfer(
+    {
+      refs: f.queue,
+      index: f.index,
+      pos: position,
+      playing: false,
+      from_name: f.player.name,
+    },
+    'take over',
+  );
+  if (status !== 200) {
+    console.warn(`[server] taking over ${f.player.name}: ${answer?.error}`);
+    unfollow();
+    return;
+  }
+  if (room) {
+    await adoptRoom(room, position, f.state?.state === 'playing');
+  }
+}
+setTakeOver(takeOver);
 
 async function reorder(order: number[]) {
   const queue = await TrackPlayer.getQueue();
