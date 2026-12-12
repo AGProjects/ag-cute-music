@@ -120,6 +120,7 @@ dependencies {
     // (AG CuteMusic) the USB audio driver: the Output menu's direct outputs (AudioOutput.kt)
     implementation project(':usbaudio')
     implementation 'androidx.media:media:1.6.0'     // VolumeProviderCompat: the volume keys on a Sonos room (AudioOutput.kt)
+    implementation project(':kotlinaudio')         // its player's media session, for those volume keys (AudioOutput.kt)
 
     if (hermesEnabled.toBoolean()) {
         implementation("com.facebook.react:hermes-android")

@@ -87,9 +87,14 @@ background, away: iOS suspends the app's JavaScript then, the room does not need
   as the phone); the phone's own songs from its player service (server.ts /queue/<id>/file, while the phone is on
   the LAN); iOS Music app songs (no file): left out.
 - now.ts: the room's playing state and position for the views (play bar, lyrics, meters: levels.ts).
-- Volume: the Amp's knob and MUTE are the room's (0..100), following it when changed there. Android: the volume
-  keys and the system's slider too, as casting apps do (AudioOutput.kt remoteVolume: a VolumeProviderCompat on the
-  player's media session, android/kotlinaudio BaseAudioPlayer.setRemoteVolume). iOS has no such API: the knob.
+- Volume (src/volume.ts, one place for all of them): the Amp's knob and MUTE, and in portrait a slider under the
+  play bar (Transport's VolumeRow), are the volume where the music plays: the phone's, the player followed, or the
+  room's (0..100, following it when changed there). Android's volume keys, while the phone is a remote (following,
+  or a room) and the app is in front: caught by MainActivity.dispatchKeyEvent (AudioOutput.captureVolumeKeys,
+  VolumeKey events, a step of 4 %). In the background: the room's volume through the media session, as casting
+  apps do (AudioOutput.kt remoteVolume: a VolumeProviderCompat, android/kotlinaudio BaseAudioPlayer.setRemoteVolume;
+  Android gives the keys to it only when it takes that session for the active one). iOS has no such API: the
+  slider and the knob.
 - Followers of the phone (server.ts): its state is the room's (playing, position, volume, output "Sonos: <room>"),
   their toggle/play/pause/volume/mute go to the room.
 - Kept between runs (settings sonos/session: the room, its queue's songs, the one playing): the app started again

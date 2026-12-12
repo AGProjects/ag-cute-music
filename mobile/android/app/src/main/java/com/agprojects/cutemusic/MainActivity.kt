@@ -2,6 +2,7 @@ package com.agprojects.cutemusic
 
 import android.content.Intent
 import android.os.Bundle
+import android.view.KeyEvent
 import com.facebook.react.ReactActivity
 import com.facebook.react.ReactActivityDelegate
 import com.facebook.react.defaults.DefaultNewArchitectureEntryPoint.fabricEnabled
@@ -19,6 +20,19 @@ class MainActivity : ReactActivity() {
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
     SharedAudioModule.received(this, intent)
+  }
+
+  // the volume keys, while the music plays elsewhere (a player followed, a Sonos room): its volume (AudioOutput.kt)
+  override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+    val direction = when (event.keyCode) {
+      KeyEvent.KEYCODE_VOLUME_UP -> 1
+      KeyEvent.KEYCODE_VOLUME_DOWN -> -1
+      else -> 0
+    }
+    if (direction != 0 && AudioOutputModule.volumeKey(event.action == KeyEvent.ACTION_DOWN, direction)) {
+      return true
+    }
+    return super.dispatchKeyEvent(event)
   }
 
   override fun onNewIntent(intent: Intent) {

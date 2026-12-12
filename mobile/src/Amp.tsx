@@ -25,18 +25,9 @@ import Svg, {
   Text as SvgText,
 } from 'react-native-svg';
 import Slider from '@react-native-community/slider';
-import TrackPlayer from 'react-native-track-player';
 import { useNowPlaying, useNowProgress, useNowTrack } from './now';
-import { command, followed, useFollowed } from './follow';
-import { onRemoteVolume } from './server';
-import {
-  onSonosVolume,
-  sonosRoom,
-  sonosSetMuted,
-  sonosSetVolume,
-  sonosVolume,
-  useSonos,
-} from './sonos';
+import { useFollowed } from './follow';
+import { useVolume } from './volume';
 
 import { AnalogMeter } from './AnalogFaces';
 import { useLiveLevels } from './levels';
@@ -695,8 +686,7 @@ export function Amp({
     : digital
     ? chosen
     : 'analog'; // the digital ones only when enabled (Settings…)
-  const [volume, setVolume] = useState(0.8);
-  const [muted, setMuted] = useState(false);
+  const { volume, muted, turn, mute } = useVolume(); // (volume.ts: wherever the music plays)
   const read = useLiveLevels();
   const meter = useMeter(
     read,
@@ -707,118 +697,11 @@ export function Amp({
     settings
       .get<MeterStyle>('amp/meter', 'analog')
       .then(s => METERS.some(([k]) => k === s) && setStyle(s));
-    settings.get('player/volume', 0.8).then(v => {
-      if (sonosRoom()) {
-        return; // (the phone's own player silent while a Sonos room plays: sonos.ts)
-      }
-      setVolume(v);
-      TrackPlayer.setVolume(v).catch(() => {});
-    });
   }, []);
-  // a Sonos room played on: the knob is its volume (0..100 there), and follows it when changed there (the Sonos
-  // app, the volume keys); the phone's own back when it plays here again
-  const sonos = useSonos();
-  const onRoom = !!sonos.room && !follow;
-  useEffect(() => {
-    if (!onRoom) {
-      settings.get('player/volume', 0.8).then(v => setVolume(v));
-      return;
-    }
-    const known = sonosVolume();
-    if (known !== null) {
-      setVolume(known / 100);
-    }
-    setMuted(false);
-    return onSonosVolume(v => {
-      if (Date.now() - sentAt.current > 1000) {
-        setVolume(v / 100);
-      }
-    });
-  }, [onRoom]);
   const chooseStyle = (value: MeterStyle) => {
     ui('amp meter', value);
     setStyle(value);
     settings.set('amp/meter', value);
-  };
-  // following: the knob and MUTE show the followed player's, and turning them sends to it (the last value, once it
-  // rests a little; its echoes ignored meanwhile); this phone's own back when following ends
-  const sentAt = useRef(0);
-  const sendTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const ownVolume = useRef<{ volume: number; muted: boolean } | null>(null);
-  const followedVolume = follow ? Number(follow.state.volume ?? 0.8) : null;
-  const followedMuted = follow ? !!follow.state.muted : null;
-  useEffect(() => {
-    if (followedVolume !== null && Date.now() - sentAt.current > 1000) {
-      setVolume(followedVolume);
-    }
-  }, [followedVolume]);
-  useEffect(() => {
-    if (followedMuted !== null) {
-      setMuted(followedMuted);
-    }
-  }, [followedMuted]);
-  const isFollowing = !!follow;
-  useEffect(() => {
-    if (isFollowing) {
-      ownVolume.current = ownVolume.current || {
-        volume: current.current,
-        muted: mutedRef.current,
-      };
-    } else if (ownVolume.current) {
-      setVolume(ownVolume.current.volume);
-      setMuted(ownVolume.current.muted);
-      ownVolume.current = null;
-    }
-  }, [isFollowing]);
-  const mutedRef = useRef(muted);
-  mutedRef.current = muted;
-  // turned by a player following this phone (server.ts): shown
-  useEffect(
-    () =>
-      onRemoteVolume((v, m) => {
-        setVolume(v);
-        setMuted(m);
-      }),
-    [],
-  );
-  const turn = (value: number) => {
-    const v = Math.max(0, Math.min(1, value));
-    setVolume(v);
-    if (followed()) {
-      sentAt.current = Date.now();
-      if (sendTimer.current) {
-        clearTimeout(sendTimer.current);
-      }
-      sendTimer.current = setTimeout(() => {
-        sendTimer.current = null;
-        command('volume', { value: v });
-      }, 150);
-      return;
-    }
-    if (sonosRoom()) {
-      sentAt.current = Date.now();
-      sonosSetVolume(v);
-      return;
-    }
-    settings.set('player/volume', v);
-    if (!muted) {
-      TrackPlayer.setVolume(v).catch(() => {});
-    }
-  };
-  const mute = () => {
-    ui('mute', muted ? 'off' : 'on');
-    if (followed()) {
-      command('mute', { muted: !muted });
-      setMuted(!muted);
-      return;
-    }
-    if (sonosRoom()) {
-      sonosSetMuted(!muted);
-      setMuted(!muted);
-      return;
-    }
-    TrackPlayer.setVolume(muted ? volume : 0).catch(() => {});
-    setMuted(!muted);
   };
   // the knob: dragged up (or right) to turn it up
   const start = useRef(0);

@@ -16,6 +16,7 @@ import { formatDuration } from './protocol';
 import { OutputButton } from './OutputButton';
 import { usePalette } from './theme';
 import { IconButton } from './ui';
+import { useVolume } from './volume';
 
 export function Transport({
   left,
@@ -28,7 +29,7 @@ export function Transport({
   left?: [IconName, string, () => void];
   right?: [IconName, string, () => void];
   titles?: boolean;
-  output?: boolean; // the OUTPUT button beside the right one
+  output?: boolean; // the OUTPUT button beside the right one, and the volume under the buttons
   onReveal?: (what: RevealWhat, track: Track) => void; // the browser on the song's artist, album, year or itself
   browsable?: boolean; // the song is of the library the browser shows
 }) {
@@ -153,6 +154,49 @@ export function Transport({
           )}
         </View>
       </View>
+      {output && <VolumeRow />}
+    </View>
+  );
+}
+
+// The volume where the music plays (volume.ts: this phone, the player followed, a Sonos room), as the Amp's knob:
+// the speaker mutes; its percentage beside it
+function VolumeRow() {
+  const p = usePalette();
+  const { volume, muted, turn, mute } = useVolume();
+  const [moving, setMoving] = useState<number | null>(null);
+  const shown = moving ?? volume;
+  return (
+    <View style={styles.row}>
+      <IconButton
+        name="speaker"
+        size={18}
+        color={muted ? '#ff3b30' : p.visualDim}
+        onPress={mute}
+        label={muted ? 'Unmute' : 'Mute'}
+      />
+      <Slider
+        style={styles.volume}
+        minimumValue={0}
+        maximumValue={1}
+        value={shown}
+        minimumTrackTintColor={muted ? '#3a404d' : p.visualText}
+        maximumTrackTintColor="#3a404d"
+        thumbTintColor={p.visualText}
+        onSlidingStart={setMoving}
+        onValueChange={value => {
+          setMoving(value);
+          turn(value);
+        }}
+        onSlidingComplete={value => {
+          turn(value);
+          setMoving(null);
+          ui('volume', `${Math.round(value * 100)}%`);
+        }}
+      />
+      <Text style={[styles.time, { color: p.visualDim }]}>
+        {muted ? 'muted' : `${Math.round(shown * 100)}%`}
+      </Text>
     </View>
   );
 }
@@ -175,5 +219,6 @@ const styles = StyleSheet.create({
   },
   middle: { flexDirection: 'row', alignItems: 'center' },
   side: { width: 34 },
+  volume: { flex: 1, marginHorizontal: 4 },
   ends: { flexDirection: 'row', alignItems: 'center' },
 });

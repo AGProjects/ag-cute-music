@@ -46,6 +46,7 @@ class AudioOutputModule(context: ReactApplicationContext) : ReactContextBaseJava
 
     override fun initialize() {
         super.initialize()
+        instance = this
         // a USB audio device driven directly (usbaudio): its events in the log and to JS; the one used last opened
         // again when it is there (now, or once plugged in)
         CuteAudio.listener = { event, name ->
@@ -275,6 +276,26 @@ class AudioOutputModule(context: ReactApplicationContext) : ReactContextBaseJava
     // volume when it changes there.
     private var remote: androidx.media.VolumeProviderCompat? = null
 
+    // The phone a remote (following a player on the LAN, or a Sonos room: src/volume.ts): the volume keys, while the
+    // app is in front, told to JS (VolumeKey: direction +1 / -1) instead of setting the phone's own volume
+    @ReactMethod
+    fun captureVolumeKeys(on: Boolean) {
+        capturing = on
+        Log.i("AudioOutput", "volume keys ${if (on) "to the music played elsewhere" else "the phone's"}")
+    }
+
+    private fun volumeKey(direction: Int): Boolean {
+        if (!capturing || !reactApplicationContext.hasActiveReactInstance()) {
+            return false
+        }
+        val data = Arguments.createMap()
+        data.putInt("direction", direction)
+        reactApplicationContext
+            .getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter::class.java)
+            .emit("VolumeKey", data)
+        return true
+    }
+
     @ReactMethod
     fun remoteVolume(volume: Int) {
         UiThreadUtil.runOnUiThread {
@@ -395,6 +416,20 @@ class AudioOutputModule(context: ReactApplicationContext) : ReactContextBaseJava
             AudioDeviceInfo.TYPE_LINE_ANALOG, AudioDeviceInfo.TYPE_AUX_LINE, AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
             AudioDeviceInfo.TYPE_BLE_HEADSET, AudioDeviceInfo.TYPE_BLE_SPEAKER,
         )
+
+        @Volatile
+        private var instance: AudioOutputModule? = null
+        @Volatile
+        private var capturing = false
+
+        // A volume key pressed (MainActivity): true when it goes to the music played elsewhere (taken)
+        fun volumeKey(down: Boolean, direction: Int): Boolean {
+            val module = instance ?: return false
+            if (!capturing) {
+                return false
+            }
+            return if (down) module.volumeKey(direction) else true
+        }
 
         // plugged in: offered at once (a DAC, an S/PDIF adapter, a TV), as FiiO's player does
         private val OFFERED = setOf(
