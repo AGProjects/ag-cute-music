@@ -17,6 +17,7 @@ import {
 import { showActions } from './ActionSheet';
 import { logOutput } from './service';
 import { ui } from './log';
+import { PREFIX as SONOS, useSonos } from './sonos';
 
 type Output = { id: number; name: string; kind: string; current: boolean };
 
@@ -181,7 +182,8 @@ export function useOutputName(): string | null {
       subscription.remove();
     };
   }, []);
-  return name;
+  const sonos = useSonos(); // (a Sonos room played on: its name)
+  return sonos.room ? SONOS + sonos.room : name;
 }
 
 export const isIOS = Platform.OS === 'ios';

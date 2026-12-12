@@ -55,3 +55,31 @@ Not done:
 - The mixer: nothing of it reaches a room (mic, karaoke, apps, Blink): only the files.
 - Live audio (system capture as a stream): not planned, the files are bit-perfect and need no buffering here.
 - The mobile app as a direct Sonos controller.
+
+## The mobile app (mobile/src/sonos.ts)
+
+The same model, the phone the room's remote; the room goes on by itself whatever the phone does (asleep, in the
+background, away: iOS suspends the app's JavaScript then, the room does not need it).
+
+- Rooms: Bonjour (_sonos._tcp: NSBonjourServices on iOS), the first player found tells the topology
+  (GetZoneGroupState, read with regexes: no XML parser in React Native). SOAP with fetch.
+- Devices sheet (OUTPUT button, Play on…): a Sonos section, the rooms the phone finds and those the players list,
+  once (taken out of each player's outputs). Chosen: the player playing now plays there -- this phone (its queue
+  given to the room) or, following, the player followed (op output). "Play here…" under this phone: back to the
+  phone, where the room was. The sheet scrolls to the one in use.
+- The queue: react-native-track-player keeps it, paused and at volume 0; its queue from the active song is the
+  room's (300 at most). Its play (a queue played, the lock screen) is caught (PlaybackState: paused at once) and
+  done on the room; its song changed (next, previous, a song chosen) is a jump in the room's queue; its queue's
+  edits are compared every 2 s and the songs after the one playing replaced there. The room going on moves the
+  phone's active song (the views, the history, the lock screen show it).
+- Where songs come from: a library's (http) URL as the phone plays it (?client= the phone's id: the room fetches
+  as the phone); the phone's own songs from its player service (server.ts /queue/<id>/file, while the phone is on
+  the LAN); iOS Music app songs (no file): left out.
+- now.ts: the room's playing state and position for the views (play bar, lyrics, meters: levels.ts).
+- Volume: the Amp's knob and MUTE are the room's (0..100), following it when changed there. Android: the volume
+  keys and the system's slider too, as casting apps do (AudioOutput.kt remoteVolume: a VolumeProviderCompat on the
+  player's media session, android/kotlinaudio BaseAudioPlayer.setRemoteVolume). iOS has no such API: the knob.
+- Followers of the phone (server.ts): its state is the room's (playing, position, volume, output "Sonos: <room>"),
+  their toggle/play/pause/volume/mute go to the room.
+- Kept between runs (settings sonos/session: the room, its queue's songs, the one playing): the app started again
+  goes on as the room's remote.

@@ -1,7 +1,7 @@
 // A menu of choices for a long press: iOS's own action sheet; on Android a sheet from the bottom (its Alert shows
 // three buttons at most and drops the rest). showActions() from anywhere; <ActionSheetHost /> once, in the app.
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ActionSheetIOS,
   Modal,
@@ -75,6 +75,18 @@ export function ActionSheetHost() {
     };
   }, []);
   const close = () => setSheet(null);
+  // a long list: scrolled to the one in use (its section's heading on top), not left at the top
+  const scroll = useRef<any>(null); // (a ScrollView)
+  const firstChecked = sheet ? sheet.actions.findIndex(a => a.checked) : -1;
+  let headingOfChecked = firstChecked;
+  while (
+    headingOfChecked > 0 &&
+    sheet?.actions[headingOfChecked].section === undefined
+  ) {
+    headingOfChecked--;
+  }
+  const scrollTo = (y: number) =>
+    scroll.current?.scrollTo({ y: Math.max(0, y), animated: false });
   const choose = (action: Action) => {
     setSheet(null);
     action.onPress();
@@ -109,11 +121,16 @@ export function ActionSheetHost() {
                   {sheet.message}
                 </Text>
               )}
-              <ScrollView style={{ maxHeight: 420 }}>
+              <ScrollView ref={scroll} style={{ maxHeight: 420 }}>
                 {sheet.actions.map((action, index) => (
                   <React.Fragment key={index}>
                     {action.section !== undefined && (
                       <Text
+                        onLayout={
+                          index === headingOfChecked
+                            ? e => scrollTo(e.nativeEvent.layout.y)
+                            : undefined
+                        }
                         style={[
                           styles.section,
                           { color: p.dim, borderTopColor: p.line },
@@ -124,6 +141,12 @@ export function ActionSheetHost() {
                     )}
                     <Pressable
                       onPress={() => choose(action)}
+                      onLayout={
+                        index === firstChecked &&
+                        sheet.actions[headingOfChecked]?.section === undefined
+                          ? e => scrollTo(e.nativeEvent.layout.y - 40)
+                          : undefined
+                      }
                       style={({ pressed }) => [
                         styles.row,
                         action.icon && styles.iconRow,

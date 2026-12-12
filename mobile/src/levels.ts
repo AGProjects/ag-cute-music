@@ -2,6 +2,7 @@
 // player gives none. Read at the playing position, extrapolated between the player's progress reports.
 
 import { useCallback, useEffect, useRef } from 'react';
+import { sonosPosition, sonosRoom } from './sonos';
 import TrackPlayer from 'react-native-track-player';
 import {
   followed,
@@ -242,6 +243,8 @@ export function useLiveLevels() {
     const poll = async () => {
       const { position } = followed()
         ? { position: followedPosition() }
+        : sonosRoom()
+        ? { position: sonosPosition() }
         : await TrackPlayer.getProgress();
       if (live) {
         const now = Date.now();

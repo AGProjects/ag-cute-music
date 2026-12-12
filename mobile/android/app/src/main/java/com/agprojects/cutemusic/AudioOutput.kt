@@ -270,6 +270,52 @@ class AudioOutputModule(context: ReactApplicationContext) : ReactContextBaseJava
     }
 
     // The output media plays on now, by name ("Phone speaker", "Headphones", a Bluetooth device's own name)
+    // The music on a Sonos room (src/sonos.ts): the volume keys set the room's volume (0..100), told to JS
+    // (RemoteVolume) which sends it there; volume < 0: the phone's own volume again. Called again with the room's
+    // volume when it changes there.
+    private var remote: androidx.media.VolumeProviderCompat? = null
+
+    @ReactMethod
+    fun remoteVolume(volume: Int) {
+        UiThreadUtil.runOnUiThread {
+            val player = com.doublesymmetry.kotlinaudio.players.BaseAudioPlayer.current
+            if (volume < 0) {
+                if (remote != null) {
+                    remote = null
+                    player?.setRemoteVolume(null)
+                    Log.i("AudioOutput", "volume keys: the phone's")
+                }
+                return@runOnUiThread
+            }
+            val provider = remote
+            if (provider != null) {
+                provider.currentVolume = volume.coerceIn(0, 100)
+                return@runOnUiThread
+            }
+            val made = object : androidx.media.VolumeProviderCompat(VOLUME_CONTROL_ABSOLUTE, 100, volume.coerceIn(0, 100)) {
+                override fun onSetVolumeTo(volume: Int) = told(volume)
+                override fun onAdjustVolume(direction: Int) = told(currentVolume + direction * 2)
+
+                private fun told(value: Int) {
+                    val v = value.coerceIn(0, 100)
+                    currentVolume = v
+                    val data = Arguments.createMap()
+                    data.putInt("volume", v)
+                    try {
+                        reactApplicationContext
+                            .getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter::class.java)
+                            .emit("RemoteVolume", data)
+                    } catch (e: Exception) {
+                        Log.w("AudioOutput", "remote volume: $e")
+                    }
+                }
+            }
+            remote = made
+            player?.setRemoteVolume(made)
+            Log.i("AudioOutput", "volume keys: a remote volume (${player != null})")
+        }
+    }
+
     @ReactMethod
     fun current(promise: Promise) {
         try {

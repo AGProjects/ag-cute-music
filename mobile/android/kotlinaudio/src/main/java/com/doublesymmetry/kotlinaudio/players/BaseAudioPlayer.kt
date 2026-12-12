@@ -236,6 +236,7 @@ abstract class BaseAudioPlayer internal constructor(
             .build()
 
         mediaSession.isActive = true
+        current = this      // (AG CuteMusic) its media session reached by AudioOutput (remoteVolume)
 
         val playerToUse =
             if (playerConfig.interceptPlayerActionsTriggeredExternally) createForwardingPlayer() else exoPlayer
@@ -598,7 +599,21 @@ abstract class BaseAudioPlayer internal constructor(
         playerEventHolder.updateOnAudioFocusChanged(isPaused, isPermanent)
     }
 
+    // (AG CuteMusic) the music on a Sonos room (src/sonos.ts): the volume keys and the system's volume slider set the
+    // room's volume (a remote playback, as casting apps do), not the phone's; null: the phone's own again
+    fun setRemoteVolume(provider: androidx.media.VolumeProviderCompat?) {
+        if (provider != null) {
+            mediaSession.setPlaybackToRemote(provider)
+        } else {
+            mediaSession.setPlaybackToLocal(android.media.AudioManager.STREAM_MUSIC)
+        }
+    }
+
     companion object {
+        // (AG CuteMusic) the player made last (the one the app uses): its media session, for AudioOutput
+        @Volatile
+        var current: BaseAudioPlayer? = null
+
         const val APPLICATION_NAME = "react-native-track-player"
     }
 

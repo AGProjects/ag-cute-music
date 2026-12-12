@@ -29,6 +29,7 @@ import {
 import { playOrder } from './library';
 import { settings } from './settings';
 import { ui } from './log';
+import { sonosPosition, sonosRoom, sonosSeek, sonosToggle } from './sonos';
 import {
   command as toFollowed,
   followed,
@@ -256,6 +257,10 @@ export async function togglePlay(playing: boolean) {
     return;
   }
   await setupPlayer();
+  if (sonosRoom() && (await TrackPlayer.getQueue()).length) {
+    await sonosToggle(); // (a Sonos room plays: sonos.ts)
+    return;
+  }
   if (!playing && !(await TrackPlayer.getQueue()).length && current) {
     // nothing queued: the library shown, from its start (as the browser orders it), shuffled when shuffle is on
     const order = playOrder(current.tracks);
@@ -276,8 +281,14 @@ export async function previous() {
     await toFollowed('previous');
     return;
   }
-  const { position } = await TrackPlayer.getProgress();
+  const { position } = sonosRoom()
+    ? { position: sonosPosition() }
+    : await TrackPlayer.getProgress();
   if (position > 3) {
+    if (sonosRoom()) {
+      sonosSeek(0);
+      return;
+    }
     await TrackPlayer.seekTo(0);
   } else {
     await TrackPlayer.skipToPrevious().catch(() => TrackPlayer.seekTo(0));
@@ -296,6 +307,9 @@ export const seek = (seconds: number) => {
   ui('seek', `${Math.round(seconds)}s`);
   if (following()) {
     return toFollowed('seek', { pos: Math.max(0, seconds) });
+  }
+  if (sonosRoom()) {
+    return sonosSeek(seconds);
   }
   return TrackPlayer.seekTo(seconds);
 };

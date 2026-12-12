@@ -29,6 +29,14 @@ import TrackPlayer from 'react-native-track-player';
 import { useNowPlaying, useNowProgress, useNowTrack } from './now';
 import { command, followed, useFollowed } from './follow';
 import { onRemoteVolume } from './server';
+import {
+  onSonosVolume,
+  sonosRoom,
+  sonosSetMuted,
+  sonosSetVolume,
+  sonosVolume,
+  useSonos,
+} from './sonos';
 
 import { AnalogMeter } from './AnalogFaces';
 import { useLiveLevels } from './levels';
@@ -700,10 +708,33 @@ export function Amp({
       .get<MeterStyle>('amp/meter', 'analog')
       .then(s => METERS.some(([k]) => k === s) && setStyle(s));
     settings.get('player/volume', 0.8).then(v => {
+      if (sonosRoom()) {
+        return; // (the phone's own player silent while a Sonos room plays: sonos.ts)
+      }
       setVolume(v);
       TrackPlayer.setVolume(v).catch(() => {});
     });
   }, []);
+  // a Sonos room played on: the knob is its volume (0..100 there), and follows it when changed there (the Sonos
+  // app, the volume keys); the phone's own back when it plays here again
+  const sonos = useSonos();
+  const onRoom = !!sonos.room && !follow;
+  useEffect(() => {
+    if (!onRoom) {
+      settings.get('player/volume', 0.8).then(v => setVolume(v));
+      return;
+    }
+    const known = sonosVolume();
+    if (known !== null) {
+      setVolume(known / 100);
+    }
+    setMuted(false);
+    return onSonosVolume(v => {
+      if (Date.now() - sentAt.current > 1000) {
+        setVolume(v / 100);
+      }
+    });
+  }, [onRoom]);
   const chooseStyle = (value: MeterStyle) => {
     ui('amp meter', value);
     setStyle(value);
@@ -764,6 +795,11 @@ export function Amp({
       }, 150);
       return;
     }
+    if (sonosRoom()) {
+      sentAt.current = Date.now();
+      sonosSetVolume(v);
+      return;
+    }
     settings.set('player/volume', v);
     if (!muted) {
       TrackPlayer.setVolume(v).catch(() => {});
@@ -773,6 +809,11 @@ export function Amp({
     ui('mute', muted ? 'off' : 'on');
     if (followed()) {
       command('mute', { muted: !muted });
+      setMuted(!muted);
+      return;
+    }
+    if (sonosRoom()) {
+      sonosSetMuted(!muted);
       setMuted(!muted);
       return;
     }

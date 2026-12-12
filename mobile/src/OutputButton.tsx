@@ -13,6 +13,7 @@ import { Icon } from './icons';
 import { isIOS, outputAvailable } from './output';
 import { useFollowed } from './follow';
 import { showDevices } from './server';
+import { useSonos } from './sonos';
 
 const RoutePicker = isIOS
   ? requireNativeComponent<{
@@ -32,11 +33,14 @@ export function OutputButton({
   style?: ViewStyle;
 }) {
   const follow = useFollowed();
-  if (follow) {
+  const sonos = useSonos();
+  if (follow || sonos.room) {
     // following a player on the LAN: its outputs (follow.ts), not this phone's
     return (
       <Pressable
-        accessibilityLabel={`${follow.player.name}'s output`}
+        accessibilityLabel={
+          follow ? `${follow.player.name}'s output` : `Sonos ${sonos.room}`
+        }
         hitSlop={8}
         onPress={showDevices}
         style={({ pressed }) => [

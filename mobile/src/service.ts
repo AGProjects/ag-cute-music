@@ -3,18 +3,22 @@
 import { NativeModules } from 'react-native';
 import TrackPlayer, { Event, State } from 'react-native-track-player';
 
-import { QueuedTrack, libraryOf, next, previous } from './player';
+import { QueuedTrack, libraryOf, next, previous, seek } from './player';
+import { sonosPause, sonosResume, sonosRoom } from './sonos';
 import { fileInfo, formatFileInfo } from './protocol';
 
 export default async function PlaybackService() {
-  TrackPlayer.addEventListener(Event.RemotePlay, () => TrackPlayer.play());
-  TrackPlayer.addEventListener(Event.RemotePause, () => TrackPlayer.pause());
+  // (a Sonos room plays: the lock screen's buttons are its remote, sonos.ts)
+  TrackPlayer.addEventListener(Event.RemotePlay, () =>
+    sonosRoom() ? sonosResume() : TrackPlayer.play(),
+  );
+  TrackPlayer.addEventListener(Event.RemotePause, () =>
+    sonosRoom() ? sonosPause() : TrackPlayer.pause(),
+  );
   TrackPlayer.addEventListener(Event.RemoteStop, () => TrackPlayer.stop());
   TrackPlayer.addEventListener(Event.RemoteNext, () => next());
   TrackPlayer.addEventListener(Event.RemotePrevious, () => previous());
-  TrackPlayer.addEventListener(Event.RemoteSeek, event =>
-    TrackPlayer.seekTo(event.position),
-  );
+  TrackPlayer.addEventListener(Event.RemoteSeek, event => seek(event.position));
   // (interruptions, ducking: handled by the player itself, autoHandleInterruptions)
   // what the player does, in the log (release-logs.sh: ReactNativeJS)
   TrackPlayer.addEventListener(Event.PlaybackError, event =>

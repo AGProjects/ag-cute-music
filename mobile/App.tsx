@@ -28,6 +28,7 @@ import TrackPlayer from 'react-native-track-player';
 import { useNowTrack } from './src/now';
 import { startFollowing } from './src/follow';
 import { startServer } from './src/server';
+import { startSonos } from './src/sonos';
 import { startShared } from './src/shared';
 
 import { Amp } from './src/Amp';
@@ -226,6 +227,7 @@ function Main() {
   const { found, error: discoveryError } = useDiscovery(lan);
   // the players on the LAN, followed as the setting says (src/follow.ts); off the LAN, none
   useEffect(() => startFollowing(lan), [lan]);
+  useEffect(() => startSonos(lan), [lan]);
   // this phone's player on the LAN: followed and controlled by the others (src/server.ts)
   useEffect(() => {
     startServer(lan);

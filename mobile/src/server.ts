@@ -58,6 +58,24 @@ import {
   trackOf,
 } from './protocol';
 import { onSwitch, readSwitch, settings } from './settings';
+import {
+  PREFIX as SONOS,
+  freshRooms,
+  playHere,
+  playOnRoom,
+  roomOf,
+  setOwnAddress,
+  sonosDuration,
+  sonosPause,
+  sonosPlaying,
+  sonosPosition,
+  sonosResume,
+  sonosRoom,
+  sonosSetMuted,
+  sonosSetVolume,
+  sonosToggle,
+  sonosVolume,
+} from './sonos';
 
 const native = NativeModules.PlayerServer;
 const PORT = 47102;
@@ -156,18 +174,26 @@ async function snapshot(outputs = false) {
   }
   checkQueue(queue);
   const current = index !== undefined ? queue[index] : undefined;
-  const playing = playback === State.Playing;
+  const room = sonosRoom(); // (a Sonos room plays: its state and position, sonos.ts)
+  if (room) {
+    position = sonosPosition();
+    duration = sonosDuration() || duration;
+  }
+  const playing = room ? sonosPlaying() : playback === State.Playing;
   const now = Date.now() / 1000;
   anchor = { pos: position, at: now, playing };
   const dev = phoneId();
-  const { volume, muted } = await ownVolume();
+  const own = await ownVolume();
+  const volume =
+    room && sonosVolume() !== null ? sonosVolume()! / 100 : own.volume;
+  const muted = room ? false : own.muted;
   return {
     seq,
     device: dev,
     name: deviceName(),
     control,
     owner: followed()?.player.dev || dev, // (following: whose music it is, its followers follow that one)
-    output: { device_id: dev, output_id: '' },
+    output: { device_id: dev, output_id: room ? SONOS + room : '' },
     state: playing ? 'playing' : queue.length ? 'paused' : 'stopped',
     anchor: { pos: position, at: now },
     duration: duration || current?.duration || 0,
@@ -457,6 +483,10 @@ async function command(body: any, who: string): Promise<[number, any]> {
   try {
     switch (op) {
       case 'toggle': {
+        if (sonosRoom()) {
+          await sonosToggle();
+          break;
+        }
         const { state } = await TrackPlayer.getPlaybackState();
         await (state === State.Playing
           ? TrackPlayer.pause()
@@ -464,10 +494,10 @@ async function command(body: any, who: string): Promise<[number, any]> {
         break;
       }
       case 'play':
-        await TrackPlayer.play();
+        await (sonosRoom() ? sonosResume() : TrackPlayer.play());
         break;
       case 'pause':
-        await TrackPlayer.pause();
+        await (sonosRoom() ? sonosPause() : TrackPlayer.pause());
         break;
       case 'next':
         await next();
@@ -483,12 +513,20 @@ async function command(body: any, who: string): Promise<[number, any]> {
         if (Number.isNaN(v)) {
           return [400, { ok: false, error: 'volume: no value' }];
         }
-        await settings.set('player/volume', v);
-        await TrackPlayer.setVolume(v);
+        if (sonosRoom()) {
+          sonosSetVolume(v);
+        } else {
+          await settings.set('player/volume', v);
+          await TrackPlayer.setVolume(v);
+        }
         volumeListeners.forEach(listener => listener(v, false));
         break;
       }
       case 'mute': {
+        if (sonosRoom()) {
+          sonosSetMuted(!!body.muted);
+          break;
+        }
         const v = await settings.get('player/volume', 0.8);
         await TrackPlayer.setVolume(body.muted ? 0 : v);
         volumeListeners.forEach(listener => listener(v, !!body.muted));
@@ -706,7 +744,9 @@ function watching() {
       const { volume, muted } = await ownVolume();
       const key = `${queue
         .map(item => item.id)
-        .join('\n')}|${volume}|${muted}|${control}`;
+        .join(
+          '\n',
+        )}|${volume}|${muted}|${control}|${sonosRoom()}|${sonosPlaying()}|${sonosVolume()}`;
       if (key !== lastPoll) {
         lastPoll = key;
         publish();
@@ -780,6 +820,7 @@ export async function startServer(lan: boolean) {
   }
   console.log(`[server] player service on port ${port} (LAN only)`);
   setSource(ownAddress); // (the phone's songs sent to a player followed: fetched from here)
+  setOwnAddress(ownAddress); // (and to a Sonos room: sonos.ts)
   const emitter = new NativeEventEmitter(native);
   subscriptions.push(
     emitter.addListener('PlayerServerRequest', (r: any) => {
@@ -859,7 +900,10 @@ export function stopServer() {
 }
 
 // The devices and their outputs (the OUTPUT button, Play on…): a section per device, its outputs under it, the
-// one in use ticked, the device playing named so. Chosen: this phone's own (its system's picker); the player
+// one in use ticked, the device playing named so; the Sonos rooms once, in a section of their own (the rooms this
+// phone finds, and those the players list): chosen, the player playing now plays there (this phone: it is the
+// room's remote, sonos.ts; the player followed: its output).
+// The list scrolled to the one in use (ActionSheet). Chosen: this phone's own (its system's picker); the player
 // followed: its output; another player: the music moved there (a handoff: from here, or asked of the player
 // followed); nothing playing anywhere: that player's output only.
 // an output's kind (the player's /player/state kinds) -> its icon in the sheet
@@ -898,13 +942,19 @@ export async function showDevices() {
   } catch {
     // (not set up)
   }
+  const rooms = await freshRooms();
+  const room = sonosRoom();
   const actions: Action[] = [];
+  const roomNames = Object.keys(rooms);
+  let roomPlaying: string | null = null; // (following: the room the player followed plays on)
   // this phone
   actions.push({
-    section: deviceName() + (f ? '' : queued ? ' · playing here' : ''),
-    text: f ? 'Play here…' : 'Choose its output…',
+    section: deviceName() + (f || room ? '' : queued ? ' · playing here' : ''),
+    text: f || room ? 'Play here…' : 'Choose its output…',
     onPress: () => {
-      if (f) {
+      if (room && !f) {
+        playHere(); // (from the Sonos room, where it was)
+      } else if (f) {
         // the followed player's music moved to this phone (it hands over: transfer, above)
         toFollowed('handoff', { target: phoneId(), output: '' });
       } else {
@@ -927,7 +977,19 @@ export async function showDevices() {
       continue;
     }
     const current = state.output?.output_id || '';
-    const outputs: string[] = state.outputs || [];
+    // (its Sonos rooms: in the Sonos section)
+    const outputs: string[] = (state.outputs || []).filter(
+      (name: string) => !roomOf(name),
+    );
+    (state.outputs || []).forEach((name: string) => {
+      const r = roomOf(name);
+      if (r && !roomNames.includes(r)) {
+        roomNames.push(r);
+      }
+    });
+    if (roomOf(current)) {
+      roomPlaying = roomPlaying || (playing ? roomOf(current) : null);
+    }
     const kinds: Record<string, string> = state.kinds || {};
     ['', ...outputs].forEach((name, i) =>
       actions.push({
@@ -959,9 +1021,31 @@ export async function showDevices() {
       }),
     );
   }
+  // the Sonos rooms
+  const playingRoom = f ? roomPlaying : room;
+  roomNames.sort((a, b) => a.localeCompare(b));
+  roomNames.forEach((name, i) =>
+    actions.push({
+      section: i === 0 ? 'Sonos' : undefined,
+      text:
+        name +
+        (rooms[name] && rooms[name].group.length > 1
+          ? ` (with ${rooms[name].group.filter(n => n !== name).join(', ')})`
+          : ''),
+      icon: 'speaker',
+      checked: name === playingRoom,
+      onPress: () => {
+        if (f) {
+          toFollowed('output', { output: SONOS + name });
+        } else {
+          playOnRoom(name);
+        }
+      },
+    }),
+  );
   showActions(
     'Devices',
     actions,
-    list.length ? undefined : 'No other player on the LAN',
+    list.length || roomNames.length ? undefined : 'No other player on the LAN',
   );
 }
