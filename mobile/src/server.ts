@@ -20,6 +20,7 @@ import TrackPlayer, { Event, State } from 'react-native-track-player';
 import {
   PLAYER_TYPE,
   Player,
+  command as toFollowed,
   Ref,
   follow,
   followed,
@@ -28,7 +29,8 @@ import {
   players_ as foundPlayers,
   refOf,
 } from './follow';
-import { showActions } from './ActionSheet';
+import { Action, showActions } from './ActionSheet';
+import { showOutputPicker } from './output';
 import { ui } from './log';
 import { rawLevels } from './levels';
 import {
@@ -278,44 +280,8 @@ export async function handoff(target: Player, output: string) {
   }
 }
 
-// Play on… (the menu): a player, then one of its outputs; the music moved there
-export function chooseHandoff() {
-  const list = foundPlayers().filter(p => p.control);
-  if (!list.length) {
-    showActions(
-      'Play on…',
-      [{ text: 'OK', onPress: () => {} }],
-      'No player on the LAN allows control',
-    );
-    return;
-  }
-  showActions(
-    'Play on…',
-    list.map(player => ({
-      text: player.name,
-      onPress: async () => {
-        let outputs: string[] = [];
-        try {
-          const state = await (
-            await fetch(`${player.address}/player/state`)
-          ).json();
-          outputs = state.outputs || [];
-        } catch {
-          // (its default output only)
-        }
-        showActions(
-          `${player.name}: output`,
-          ['', ...outputs].map(name => ({
-            text: name || 'System default',
-            onPress: () => {
-              handoff(player, name);
-            },
-          })),
-        );
-      },
-    })),
-  );
-}
+// Play on… (the menu): the device sheet (showDevices)
+export const chooseHandoff = () => showDevices();
 
 function reply(id: number, status: number, data: any) {
   native.respond(id, status, 'application/json', JSON.stringify(data));
@@ -787,4 +753,104 @@ export function stopServer() {
   zeroconf = null;
   native.stop();
   console.log('[server] player service stopped');
+}
+
+// The devices and their outputs (the OUTPUT button, Play on…): a section per device, its outputs under it, the
+// one in use ticked, the device playing named so. Chosen: this phone's own (its system's picker); the player
+// followed: its output; another player: the music moved there (a handoff: from here, or asked of the player
+// followed); nothing playing anywhere: that player's output only.
+export async function showDevices() {
+  const f = followed();
+  const list = foundPlayers();
+  const read = await Promise.all(
+    list.map(async player => {
+      try {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 2000);
+        const state = await (
+          await fetch(`${player.address}/player/state`, {
+            signal: controller.signal,
+          })
+        ).json();
+        clearTimeout(timer);
+        return { player, state };
+      } catch {
+        return { player, state: null };
+      }
+    }),
+  );
+  let queued = false;
+  try {
+    queued = (await TrackPlayer.getQueue()).length > 0;
+  } catch {
+    // (not set up)
+  }
+  const actions: Action[] = [];
+  // this phone
+  actions.push({
+    section: deviceName() + (f ? '' : queued ? ' · playing here' : ''),
+    text: f ? 'Play here…' : 'Choose its output…',
+    onPress: () => {
+      if (f) {
+        // the followed player's music moved to this phone: not yet (the phone is not a handoff target)
+        showActions(
+          'Play here',
+          [{ text: 'OK', onPress: () => {} }],
+          'This phone cannot take the music over yet',
+        );
+      } else {
+        showOutputPicker();
+      }
+    },
+  });
+  for (const { player, state } of read) {
+    const playing = f?.player.dev === player.dev;
+    const header =
+      player.name +
+      (playing ? ' · playing' : '') +
+      (player.control ? '' : ' · no control');
+    if (!state) {
+      actions.push({
+        section: header,
+        text: 'Not reachable',
+        onPress: () => {},
+      });
+      continue;
+    }
+    const current = state.output?.output_id || '';
+    const outputs: string[] = state.outputs || [];
+    ['', ...outputs].forEach((name, i) =>
+      actions.push({
+        section: i === 0 ? header : undefined,
+        text: name || 'System default',
+        checked: name === current && (playing || state.state === 'playing'),
+        onPress: () => {
+          if (!player.control) {
+            showActions(
+              player.name,
+              [{ text: 'OK', onPress: () => {} }],
+              'It does not allow control from the LAN',
+            );
+          } else if (playing) {
+            toFollowed('output', { output: name });
+          } else if (f) {
+            toFollowed('handoff', { target: player.dev, output: name });
+          } else if (queued) {
+            handoff(player, name);
+          } else {
+            fetch(`${player.address}/player/command`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ op: 'output', output: name }),
+            }).catch(() => {});
+          }
+        },
+      }),
+    );
+  }
+  showActions(
+    'Devices',
+    actions,
+    list.length ? undefined : 'No other player on the LAN',
+  );
 }

@@ -321,23 +321,6 @@ export async function followedOutputs(): Promise<{
   }
 }
 
-export async function chooseFollowedOutput() {
-  const f = followed();
-  const read = await followedOutputs();
-  if (!f || !read) {
-    return;
-  }
-  showActions(
-    `${f.player.name}: output`,
-    ['', ...read.outputs].map(name => ({
-      text: (name === read.current ? '✓ ' : '') + (name || 'System default'),
-      onPress: () => {
-        command('output', { output: name });
-      },
-    })),
-  );
-}
-
 // The levels of the followed song (cutemusic/sync.py: GET /player/levels?index=), as /levels' JSON, or null
 export async function followedLevelsJson(index: number): Promise<any | null> {
   const f = followed();

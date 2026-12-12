@@ -19,6 +19,8 @@ export type Action = {
   text: string;
   onPress: () => void;
   destructive?: boolean;
+  section?: string; // a heading above it (Android: shown as one; iOS: before its text)
+  checked?: boolean; // the one in use: ticked
 };
 type Sheet = { title: string; message?: string; actions: Action[] };
 
@@ -37,11 +39,19 @@ export function showActions(
     const destructive = actions
       .map((a, i) => (a.destructive ? i : -1))
       .filter(i => i >= 0);
+    // (no headings there: each one named with its section)
+    let section = '';
+    const labels = actions.map(a => {
+      section = a.section ?? section;
+      return (
+        (a.checked ? '✓ ' : '') + (section ? `${section}: ${a.text}` : a.text)
+      );
+    });
     ActionSheetIOS.showActionSheetWithOptions(
       {
         title,
         message,
-        options: [...actions.map(a => a.text), 'Cancel'],
+        options: [...labels, 'Cancel'],
         cancelButtonIndex: actions.length,
         destructiveButtonIndex: destructive.length ? destructive : undefined,
       },
@@ -98,25 +108,43 @@ export function ActionSheetHost() {
                 </Text>
               )}
               <ScrollView style={{ maxHeight: 420 }}>
-                {sheet.actions.map(action => (
-                  <Pressable
-                    key={action.text}
-                    onPress={() => choose(action)}
-                    style={({ pressed }) => [
-                      styles.row,
-                      { borderTopColor: p.line },
-                      pressed && { backgroundColor: p.button },
-                    ]}
-                  >
-                    <Text
-                      style={[
-                        styles.label,
-                        { color: action.destructive ? DESTRUCTIVE : p.text },
+                {sheet.actions.map((action, index) => (
+                  <React.Fragment key={index}>
+                    {action.section !== undefined && (
+                      <Text
+                        style={[
+                          styles.section,
+                          { color: p.dim, borderTopColor: p.line },
+                        ]}
+                      >
+                        {action.section}
+                      </Text>
+                    )}
+                    <Pressable
+                      onPress={() => choose(action)}
+                      style={({ pressed }) => [
+                        styles.row,
+                        { borderTopColor: p.line },
+                        pressed && { backgroundColor: p.button },
                       ]}
                     >
-                      {action.text}
-                    </Text>
-                  </Pressable>
+                      <Text
+                        style={[
+                          styles.label,
+                          {
+                            color: action.destructive
+                              ? DESTRUCTIVE
+                              : action.checked
+                              ? p.accent
+                              : p.text,
+                          },
+                          action.checked && styles.checked,
+                        ]}
+                      >
+                        {action.checked ? `✓ ${action.text}` : action.text}
+                      </Text>
+                    </Pressable>
+                  </React.Fragment>
                 ))}
                 <Pressable
                   onPress={close}
@@ -169,5 +197,16 @@ const styles = StyleSheet.create({
     marginTop: 0,
   },
   label: { fontSize: 16, textAlign: 'center' },
+  section: {
+    fontSize: 12,
+    fontWeight: '600',
+    textTransform: 'uppercase',
+    letterSpacing: 0.5,
+    paddingTop: 14,
+    paddingBottom: 6,
+    paddingHorizontal: 16,
+    borderTopWidth: StyleSheet.hairlineWidth,
+  },
+  checked: { fontWeight: '600' },
   cancel: { fontWeight: '600' },
 });

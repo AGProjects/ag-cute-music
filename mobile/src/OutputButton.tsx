@@ -10,8 +10,9 @@ import {
 } from 'react-native';
 
 import { Icon } from './icons';
-import { isIOS, outputAvailable, showOutputPicker } from './output';
-import { chooseFollowedOutput, useFollowed } from './follow';
+import { isIOS, outputAvailable } from './output';
+import { useFollowed } from './follow';
+import { showDevices } from './server';
 
 const RoutePicker = isIOS
   ? requireNativeComponent<{
@@ -37,7 +38,7 @@ export function OutputButton({
       <Pressable
         accessibilityLabel={`${follow.player.name}'s output`}
         hitSlop={8}
-        onPress={chooseFollowedOutput}
+        onPress={showDevices}
         style={({ pressed }) => [
           { padding: 6, opacity: pressed ? 0.5 : 1 },
           style,
@@ -75,7 +76,7 @@ export function OutputButton({
     <Pressable
       accessibilityLabel="Output"
       hitSlop={8}
-      onPress={showOutputPicker}
+      onPress={showDevices}
       style={({ pressed }) => [
         { padding: 6, opacity: pressed ? 0.5 : 1 },
         style,
