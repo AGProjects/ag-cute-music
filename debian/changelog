@@ -1,3 +1,11 @@
+ag-cute-music (2.1.1) unstable; urgency=medium
+
+  * Shared audio and videos (Telegram) played at once, a video's frame as the cover
+  * Handoff to and from the phone; followers of a follower follow the music's own player
+  * Fixed: the play bar and lyrics jumping while following
+
+ -- AG Projects <support@ag-projects.com>  Sat, 12 Dec 2026 10:35:35 -0300
+
 ag-cute-music (2.1.0) unstable; urgency=medium
 
   * Player sync on the LAN: follow another player, control it, one shared queue

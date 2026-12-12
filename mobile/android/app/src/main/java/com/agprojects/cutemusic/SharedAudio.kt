@@ -111,7 +111,7 @@ class SharedAudioModule(context: ReactApplicationContext) : ReactContextBaseJava
                         results.add(copy(context, resolver, uri))
                     } catch (e: Exception) {
                         Log.w("SharedAudio", "cannot copy $uri: $e")
-                        results.add(mapOf("error" to (e.message ?: e.toString()), "name" to name(resolver, uri)))
+                        results.add(mapOf("error" to reason(e), "name" to name(resolver, uri)))
                     }
                 }
                 val module = instance
@@ -121,6 +121,20 @@ class SharedAudioModule(context: ReactApplicationContext) : ReactContextBaseJava
                     synchronized(waiting) { waiting.addAll(results) }
                 }
             }
+        }
+
+        // What to tell: a file the sharing app gave but does not have (Telegram shares a video it only streamed,
+        // not downloaded: "open failed: ENOENT")
+        private fun reason(e: Exception): String {
+            val text = e.message ?: e.toString()
+            var cause: Throwable? = e
+            while (cause != null) {
+                if (cause is java.io.FileNotFoundException || (cause.message ?: "").contains("ENOENT")) {
+                    return "the app sharing it does not have the file yet (Telegram: let it download first, then share again)"
+                }
+                cause = cause.cause
+            }
+            return text
         }
 
         @Suppress("DEPRECATION")
