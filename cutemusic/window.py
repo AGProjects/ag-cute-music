@@ -317,6 +317,8 @@ class MainWindow(QMainWindow):
         from cutemusic.sharing import Discovery, Downloader, LibraryServer
         self.local_tracks = []
         self.remote = None              # the library on the LAN shown in the tree, None: this computer's
+        self.remote_tracks = []         # its tracks (the last one read): refs resolved against them too (sync.py)
+        self._resolver = None
         self._access_waiting = None     # a library refusing this computer for now: asked again (_access_look)
         self._access_timer = QTimer(self, interval=4000)
         self._access_timer.timeout.connect(self._access_look)
@@ -1381,11 +1383,27 @@ class MainWindow(QMainWindow):
         """This computer's tracks: in the tree unless a library on the LAN is shown, shared when sharing."""
         self.local_tracks = tracks
         self._tracks_by_path = {track.path: track for track in tracks}
+        self._resolver = None
         self.library_server.set_library(tracks, self.root)
         self.history_view.set_library(tracks)
         self.playlist_view.set_library(tracks, self.root)
         if self.remote is None:
             self.browser.set_tracks(tracks, self.root)
+
+    # Player sync (sync.py, doc/player-sync.md)
+
+    def track_ref(self, track):
+        from cutemusic.sync import ref
+        return ref(track, self.root)
+
+    def resolve_ref(self, ref):
+        """The track a ref names on this computer (its library, else the library on the LAN last read), or None."""
+        if self._resolver is None:
+            from cutemusic.sync import Resolver
+            self._resolver = Resolver()
+            self._resolver.add(self.local_tracks, self.root)
+            self._resolver.add(self.remote_tracks)
+        return self._resolver.resolve(ref)
 
     def organize_library(self):
         """Compilations gathered, album folders named with their year, duplicates shown (organizer.py)."""
@@ -2200,6 +2218,8 @@ class MainWindow(QMainWindow):
             self._connected = self._connected + [library]       # connected by address: kept in the list
         self._libraries_found(list(self.discovery.libraries.values()))
         self.remote = library
+        self.remote_tracks = tracks
+        self._resolver = None
         self.browser.source.set_current(library)
         self.browser.set_tracks(tracks, cache_root(library['id']))
         self._show_negatives()

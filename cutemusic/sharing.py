@@ -823,6 +823,7 @@ def fetch_library(address, parts=None):
         track = Track(entry)
         track['rel'] = relative
         track['remote'] = address
+        track['library'] = identifier       # its library's id: the player sync's refs (sync.py)
         track['path'] = os.path.join(cache, *relative.split('/'))
         tracks.append(track)
     libraries = [dict(name=str(part.get('name')), tracks=int(part.get('tracks') or 0)) for part in data.get('libraries') or []
