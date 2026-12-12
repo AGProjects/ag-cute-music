@@ -288,12 +288,51 @@ export async function command(
   }
 }
 
-export const sendTracks = (
+// The phone's own songs sent to the followed player: offered from this phone's player port (server.ts serves them
+// at /queue/<id>/file: their URL kept here by ref), its address the commands' source
+const offered = new Map<string, string>(); // `${library_id}|${rel}` -> the song's URL here
+export const offeredUrl = (library: string, rel: string) =>
+  offered.get(`${library}|${rel}`);
+let sourceOf: (() => Promise<string | null>) | null = null;
+export const setSource = (getter: () => Promise<string | null>) => {
+  sourceOf = getter;
+};
+
+export async function sendTracks(
   op: string,
   library: Library | undefined,
   tracks: Track[],
   args: Record<string, any> = {},
-) => command(op, { ...args, refs: tracks.map(t => refOf(library, t)) });
+) {
+  return command(op, { ...args, ...(await offer(library, tracks)) });
+}
+
+// refs, and the source when some are this phone's own (the followed player fetches them from here)
+export async function offer(
+  library: Library | undefined,
+  tracks: Track[],
+  urls?: (string | undefined)[],
+) {
+  const refs = tracks.map(t => refOf(library, t));
+  let own = false;
+  refs.forEach((ref, i) => {
+    const url =
+      urls?.[i] ||
+      tracks[i].url ||
+      (library && library.kind === 'local'
+        ? `content://media/external/audio/media/${tracks[i].mediaId}`
+        : undefined);
+    if (ref.library_id === phoneId() && ref.rel && url) {
+      offered.set(`${ref.library_id}|${ref.rel}`, url);
+      own = true;
+    }
+  });
+  if (offered.size > 2000) {
+    offered.delete(offered.keys().next().value as string);
+  }
+  const source = own && sourceOf ? await sourceOf() : null;
+  return { refs, ...(source ? { source } : {}) };
+}
 
 // The queue's edits, on the queue as shown (its queue_seq)
 export const queueCommand = (op: string, args: Record<string, any>) =>

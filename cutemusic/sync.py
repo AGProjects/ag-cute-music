@@ -341,7 +341,8 @@ class PlayerSync(QObject):
             if window.mirror.active:
                 return dict(ok=False, error=f'{device_name()} follows {window.mirror.entry["name"]}')
             refs = command.get('refs') or []
-            tracks, missing = self.tracks(refs)
+            # (songs only on the sender, a phone's own: fetched from its player port, as in a handoff)
+            tracks, missing = self.tracks(refs, command.get('source') or None)
             log.info(f'[sync] {who}: {op} {len(tracks)} tracks' + (f', {len(missing)} not available here' if missing else ''))
             if not tracks:
                 return dict(ok=False, error=f'not available on {device_name()}', missing=len(missing))

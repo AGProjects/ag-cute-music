@@ -51,6 +51,14 @@
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.LAUNCHER" />
         </intent-filter>
+        <!-- audio shared from other apps (Telegram: a podcast, a voice note): copied, played (SharedAudio.kt) -->
+        <intent-filter android:label="Play in AG CuteMusic">
+            <action android:name="android.intent.action.SEND" />
+            <action android:name="android.intent.action.SEND_MULTIPLE" />
+            <category android:name="android.intent.category.DEFAULT" />
+            <data android:mimeType="audio/*" />
+            <data android:mimeType="application/ogg" />
+        </intent-filter>
       </activity>
       <!-- the installer's answers to an update (Updater.kt) -->
       <receiver android:name=".UpdateReceiver" android:exported="false" />

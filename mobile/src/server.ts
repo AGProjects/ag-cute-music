@@ -27,6 +27,8 @@ import {
   knownLibraries,
   libraryById,
   players_ as foundPlayers,
+  offeredUrl,
+  setSource,
   refOf,
 } from './follow';
 import { Action, showActions } from './ActionSheet';
@@ -221,6 +223,13 @@ const mimeOf = (rel: string) =>
 
 // The handoff: this queue played by another player (on one of its outputs) from where it is; the songs only here
 // fetched from this phone (/queue/.../file); this phone then paused, following it
+// This phone's player as the others reach it (its Wi-Fi address), null when not on a LAN or not serving
+async function ownAddress(): Promise<string | null> {
+  const net: any = await NetInfo.fetch();
+  const ip = net?.details?.ipAddress;
+  return ip && port ? `http://${ip}:${port}` : null;
+}
+
 export async function handoff(target: Player, output: string) {
   const queue = (await TrackPlayer.getQueue()) as QueuedTrack[];
   const index = await TrackPlayer.getActiveTrackIndex();
@@ -230,9 +239,8 @@ export async function handoff(target: Player, output: string) {
   const { position } = await TrackPlayer.getProgress();
   const playing =
     (await TrackPlayer.getPlaybackState()).state === State.Playing;
-  const net: any = await NetInfo.fetch();
-  const ip = net?.details?.ipAddress;
-  if (!ip || !port) {
+  const source = await ownAddress();
+  if (!source) {
     console.warn('[server] handoff: no address on the LAN');
     return;
   }
@@ -244,7 +252,7 @@ export async function handoff(target: Player, output: string) {
     pos: position,
     playing,
     output,
-    source: `http://${ip}:${port}`,
+    source,
     from_dev: phoneId(),
     from_name: deviceName(),
   };
@@ -545,8 +553,11 @@ async function request(r: {
         const ref = refOf(libraryAt(q.library), q.source);
         return ref.library_id === library && ref.rel === args.path;
       });
-      const url = item ? String(item.url || '') : '';
-      if (item && url && !/^https?:/.test(url)) {
+      // (a song of the queue, else one of this phone's sent to the player it follows: offered)
+      const url = item
+        ? String(item.url || '')
+        : offeredUrl(library, args.path) || '';
+      if (url && !/^https?:/.test(url)) {
         console.log(`[server] ${r.remote} fetches ${args.path}`);
         native.respondFile(r.id, url, mimeOf(args.path));
       } else {
@@ -678,6 +689,7 @@ export async function startServer(lan: boolean) {
     return;
   }
   console.log(`[server] player service on port ${port} (LAN only)`);
+  setSource(ownAddress); // (the phone's songs sent to a player followed: fetched from here)
   const emitter = new NativeEventEmitter(native);
   subscriptions.push(
     emitter.addListener('PlayerServerRequest', (r: any) => {

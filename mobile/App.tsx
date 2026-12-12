@@ -28,6 +28,7 @@ import TrackPlayer from 'react-native-track-player';
 import { useNowTrack } from './src/now';
 import { startFollowing } from './src/follow';
 import { startServer } from './src/server';
+import { startShared } from './src/shared';
 
 import { Amp } from './src/Amp';
 import { Browser } from './src/Browser';
@@ -539,6 +540,11 @@ function Main() {
       );
     }
   };
+  // audio shared from another app (Telegram...): into this phone's music, played (src/shared.ts)
+  const reloadLocalRef = useRef(reloadLocal);
+  reloadLocalRef.current = reloadLocal;
+  useEffect(() => startShared(() => reloadLocalRef.current()), []);
+
   const deleteMemo = (r: Recording) =>
     showActions(
       `Delete “${r.name}”?`,

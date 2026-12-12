@@ -32,7 +32,7 @@ import { ui } from './log';
 import {
   command as toFollowed,
   followed,
-  refOf,
+  offer,
   rememberLibrary,
   sendTracks,
 } from './follow';
@@ -49,11 +49,20 @@ async function sendItems(
   items: QueuedTrack[],
   args: Record<string, any> = {},
 ) {
-  // (the refs made each with its own library)
-  return toFollowed(op, {
-    ...args,
-    refs: itemsOf(items).map(({ library, track }) => refOf(library, track)),
-  });
+  // (the refs made each with its own library; the phone's own songs offered from here)
+  const refs: any[] = [];
+  let source: string | undefined;
+  const all = itemsOf(items);
+  for (let i = 0; i < all.length; i++) {
+    const offered: any = await offer(
+      all[i].library,
+      [all[i].track],
+      [items[i].url],
+    );
+    refs.push(...offered.refs);
+    source = source || offered.source;
+  }
+  return toFollowed(op, { ...args, refs, ...(source ? { source } : {}) });
 }
 
 let ready: Promise<void> | null = null;
