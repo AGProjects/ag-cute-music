@@ -13,7 +13,7 @@ from PyQt6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup, QFra
 
 from cutemusic import colors as markers, util
 from cutemusic.icons import set_line_icon
-from cutemusic.library import file_time, unique_tracks
+from cutemusic.library import AUDIO_EXTENSIONS, file_time, unique_tracks
 from cutemusic.style import make_segmented
 
 
@@ -63,11 +63,46 @@ UNKNOWN_GENRE = 'Unknown genre'
 TRACK = Qt.ItemDataRole.UserRole          # a track item: its Track
 TRACKS = Qt.ItemDataRole.UserRole + 1     # a group item: its tracks, in play order
 COLORS = Qt.ItemDataRole.UserRole + 2     # the color markers drawn after the name: a song's, those all of a group's have
+FOLDER = Qt.ItemDataRole.UserRole + 3     # a folder item (the Folder view): its path (under the browser's root)
 TRACKS_MIME = 'application/x-ag-cute-music-tracks'      # dragged to the queue: the tracks' paths, JSON
 
 
 class _LibraryTree(QTreeWidget):
-    """Items dragged out (to the Queue): their tracks, in play order; file URLs too, for other applications."""
+    """Items dragged out (to the Queue): their tracks, in play order; file URLs too, for other applications. Files
+    and folders dropped in (a file manager's): on_files(paths, position), when it is set and says yes (may_drop)."""
+
+    on_files = None
+    may_drop = None
+
+    def _dropped(self, event):
+        data = event.mimeData()
+        if data.hasFormat(TRACKS_MIME) or not data.hasUrls() or self.on_files is None or \
+                (self.may_drop is not None and not self.may_drop()):
+            return []
+        return [url.toLocalFile() for url in data.urls() if url.isLocalFile() and url.toLocalFile()]
+
+    def dragEnterEvent(self, event):
+        if self._dropped(event):
+            event.setDropAction(Qt.DropAction.CopyAction)
+            event.accept()
+        else:
+            event.ignore()          # (the tree's own items: dragged out only, never moved in it)
+
+    def dragMoveEvent(self, event):
+        if self._dropped(event):
+            event.setDropAction(Qt.DropAction.CopyAction)
+            event.accept()
+        else:
+            event.ignore()          # (the tree's own items: dragged out only, never moved in it)
+
+    def dropEvent(self, event):
+        paths = self._dropped(event)
+        if paths:
+            event.setDropAction(Qt.DropAction.CopyAction)
+            event.accept()
+            self.on_files(paths, event.position().toPoint())
+        else:
+            event.ignore()          # (the tree's own items: dragged out only, never moved in it)
 
     def mimeTypes(self):
         return [TRACKS_MIME, 'text/uri-list']
@@ -634,12 +669,16 @@ class Browser(QWidget):
     edit_tags = pyqtSignal(list, str)           # (tracks, what they are: the item's name): Edit metadata...
     trash = pyqtSignal(list, str)               # (tracks, what they are): Move to Trash (Delete), confirmed by the window
     rename = pyqtSignal(object)                 # (a track): Rename... (this computer's, or a library's that lets this one change it)
+    rename_folder = pyqtSignal(object)          # (a track): Rename Folder... (its folder: as Rename...)
+    add_files = pyqtSignal(list, object)        # (files and folders, the folder in the library: '' its top, None by
+                                                # their tags): dropped in, Add Files.../Add Folder... (copied in)
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.tracks = []
         self.root = ''
         self.remote_write = False       # the library on the LAN shown lets this computer change its songs (/info: write)
+        self.may_add = lambda: False    # files may be added to the library shown (the window says)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(6, 6, 0, 6)
         top = QHBoxLayout()         # whose library, then the views; the filter under them, the full width
@@ -684,7 +723,11 @@ class Browser(QWidget):
         self.tree = _LibraryTree()
         self.tree.setHeaderLabels(['Name', 'Time', 'Songs'])     # Songs: how many under a group (the last column)
         self.tree.setDragEnabled(True)          # to the Queue tab
-        self.tree.setDragDropMode(QAbstractItemView.DragDropMode.DragOnly)
+        self.tree.setDragDropMode(QAbstractItemView.DragDropMode.DragDrop)     # files dropped in: _files_dropped
+        self.tree.setAcceptDrops(True)
+        self.tree.setDropIndicatorShown(False)
+        self.tree.on_files = self._files_dropped
+        self.tree.may_drop = lambda: self.may_add()
         self.tree.setUniformRowHeights(True)
         self.tree.setItemDelegate(_NativeRows(self.tree))
         self.tree.setTextElideMode(Qt.TextElideMode.ElideRight)      # a name too long for the pane: cut with an ...
@@ -1105,6 +1148,7 @@ class Browser(QWidget):
                 return top
             parent = folder_item(os.path.dirname(path))
             item = items[path] = QTreeWidgetItem(parent, [os.path.basename(path), ''])
+            item.setData(0, FOLDER, path)
             return item
         for path in sorted(folders, key=str.lower):
             members = sorted(folders[path], key=lambda t: t.sort_key())
@@ -1202,7 +1246,47 @@ class Browser(QWidget):
         elif keyboard:
             item.setExpanded(not item.isExpanded())
 
+    def target_folder(self, item):
+        """Where files added at item go: the Folder view, its folder (the song's, for a song; '' the library's top,
+        no item); the others, None (by their tags)."""
+        if self.mode.currentData() != 'folder':
+            return None
+        while item is not None and item.data(0, FOLDER) is None:
+            item = item.parent()
+        if item is None or not self.root:
+            return ''
+        relative = os.path.relpath(item.data(0, FOLDER), self.root)
+        return '' if relative == '.' else relative.replace(os.sep, '/')
+
+    def _files_dropped(self, paths, position):
+        self.add_files.emit(paths, self.target_folder(self.tree.itemAt(position)))
+
+    def _add_menu(self, menu, item):
+        """Add Files.../Add Folder...: copied in where item is (target_folder)."""
+        from PyQt6.QtWidgets import QFileDialog
+        target = self.target_folder(item)
+        where = (f' to {target}' if target else ' to the top' if target == '' else ' (by their tags)')
+
+        def files():
+            chosen, _ = QFileDialog.getOpenFileNames(self, 'Add Files' + where, os.path.expanduser('~'),
+                                                     'Music (' + ' '.join(f'*{e}' for e in sorted(AUDIO_EXTENSIONS)) +
+                                                     ' *.lrc *.txt *.jpg *.jpeg *.png);;All files (*)')
+            if chosen:
+                self.add_files.emit(chosen, target)
+
+        def folder():
+            chosen = QFileDialog.getExistingDirectory(self, 'Add Folder' + where, os.path.expanduser('~'))
+            if chosen:
+                self.add_files.emit([chosen], target)
+        menu.addAction('Add Files' + where + '...', files)
+        menu.addAction('Add Folder' + where + '...', folder)
+
     def _context_menu(self, position):
+        if not self._selected_tracks() and not self._selected_tracks(pending=True) and self.may_add():
+            menu = QMenu(self)      # (nothing clicked: the library's top)
+            self._add_menu(menu, self.tree.itemAt(position))
+            menu.exec(self.tree.viewport().mapToGlobal(position))
+            return
         tracks = self._selected_tracks()
         pending = self._selected_tracks(pending=True)
         if not tracks and pending and self.pending_menu is not None:      # only negatives not made yet
@@ -1268,8 +1352,12 @@ class Browser(QWidget):
             menu.addAction('Edit metadata...', lambda: self.edit_tags.emit(tracks, title))
             if len(tracks) == 1:
                 menu.addAction('Rename...', lambda: self.rename.emit(tracks[0]))
+                menu.addAction('Rename Folder...', lambda: self.rename_folder.emit(tracks[0]))
             if self.delete is None:     # (another computer's: into its own Trash, sharing.py POST /trash)
                 menu.addAction('Move to Trash...', lambda: self.trash.emit(tracks, title))
+        if self.may_add():
+            menu.addSeparator()
+            self._add_menu(menu, self.tree.itemAt(position))
         if any(track.get('remote') for track in tracks):
             menu.addAction(f'Copy to this computer ({len(tracks)} track' + ('s' if len(tracks) != 1 else '') + ')',
                            lambda: self.copy_local.emit(tracks))

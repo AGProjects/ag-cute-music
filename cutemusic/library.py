@@ -662,6 +662,28 @@ def _set_tag(audio, key, text):
             pass
 
 
+def rename_folder(folder, name, root):
+    """The folder (a song's, in the library at root, not root itself) renamed name where it is; never over another.
+    (new path, None), or (None, why not)."""
+    name = (name or '').strip()
+    if not name or name in ('.', '..') or '/' in name or '\\' in name or name.startswith('.') or '\0' in name:
+        return None, 'not a folder name'
+    folder = folder.rstrip(os.sep)
+    if os.path.realpath(folder) == os.path.realpath(root) or \
+            not os.path.realpath(folder).startswith(os.path.realpath(root).rstrip(os.sep) + os.sep):
+        return None, "the library's own folder"
+    target = os.path.join(os.path.dirname(folder), name)
+    if target == folder:
+        return None, 'the same name'
+    if os.path.lexists(target) and os.path.normcase(target) != os.path.normcase(folder):
+        return None, f'{name} is there already'
+    try:
+        os.rename(folder, target)
+    except OSError as e:
+        return None, e.strerror or str(e)
+    return target, None
+
+
 def rename_song(path, name):
     """The song at path renamed name in its folder (its extension kept when name has none; its .lrc/.txt renamed with
     it); never over another file, never out of its folder. (new path, None), or (None, why not)."""

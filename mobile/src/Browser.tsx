@@ -165,6 +165,7 @@ export function Browser({
   onDeleteRecording,
   onEditTags,
   onRename,
+  onRenameFolder,
   onTrash,
 }: {
   library: Library;
@@ -174,6 +175,7 @@ export function Browser({
   // a server's songs changed there (it gave this phone write rights: library.write): App.tsx asks, sends, shows
   onEditTags?: (tracks: Track[], title: string) => void;
   onRename?: (track: Track) => void;
+  onRenameFolder?: (track: Track) => void;
   onTrash?: (tracks: Track[], title: string) => void;
 }) {
   const p = usePalette();
@@ -427,6 +429,14 @@ export function Browser({
     }
     if (onRename && node.track && !node.track.origin) {
       items.push(['Rename…', () => onRename(node.track!)]);
+    }
+    if (
+      onRenameFolder &&
+      node.track &&
+      !node.track.origin &&
+      node.track.rel.includes('/')
+    ) {
+      items.push(['Rename folder…', () => onRenameFolder(node.track!)]);
     }
     if (onTrash) {
       items.push([

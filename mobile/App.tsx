@@ -92,6 +92,7 @@ import {
   Track,
   editTags,
   fetchLibrary,
+  renameFolder,
   renameSong,
   servedPath,
   trashSong,
@@ -631,6 +632,7 @@ function Main() {
     title: string;
   } | null>(null);
   const [renaming, setRenaming] = useState<Track | null>(null);
+  const [renamingFolder, setRenamingFolder] = useState<Track | null>(null);
   const changed = (updated: Map<string, Track>) => {
     setLibrary(shown => {
       if (!shown) {
@@ -743,6 +745,31 @@ function Main() {
       return;
     }
     changed(new Map([[track.rel, answer.track]]));
+  };
+
+  // The folder of a song renamed on its server (write rights there): its songs replaced, by their path before
+  const saveFolderName = async (track: Track, name: string) => {
+    const folder = track.rel.slice(0, track.rel.lastIndexOf('/'));
+    if (!library || !name.trim() || name.trim() === folder.split('/').pop()) {
+      return;
+    }
+    ui('rename folder', `${folder} -> ${name.trim()}`);
+    const answer = await renameFolder(library, track.rel, name.trim());
+    if (!answer.ok) {
+      console.warn(`[library] ${folder} not renamed: ${answer.error}`);
+      showActions(
+        'Rename folder',
+        [{ text: 'OK', onPress: () => {} }],
+        String(answer.error),
+      );
+      return;
+    }
+    console.log(
+      `[library] folder ${folder} -> ${answer.path} (${
+        answer.tracks?.length || 0
+      } songs)`,
+    );
+    changed(new Map((answer.tracks || []).map(t => [t.old, t.track])));
   };
 
   // A server's songs moved to its Trash (write rights there), once confirmed: out of the queue and the library shown
@@ -1045,6 +1072,10 @@ function Main() {
             ui('delete songs asked', `${title}: ${tracks.length}`);
             trashSongs(tracks, title);
           }}
+          onRenameFolder={track => {
+            ui('rename folder asked', track.rel);
+            setRenamingFolder(track);
+          }}
           onRename={track => {
             ui('rename song', track.rel);
             setRenaming(track);
@@ -1344,6 +1375,33 @@ function Main() {
             setRenaming(null);
             if (values) {
               saveName(track, values[0]);
+            }
+          }}
+        />
+      )}
+      {renamingFolder && (
+        <Prompt
+          title="Rename folder"
+          message={`${renamingFolder.rel.slice(
+            0,
+            renamingFolder.rel.lastIndexOf('/'),
+          )}, on ${library?.name}: its songs go with it`}
+          fields={[
+            {
+              label: 'Folder name',
+              initial:
+                renamingFolder.rel
+                  .slice(0, renamingFolder.rel.lastIndexOf('/'))
+                  .split('/')
+                  .pop() || '',
+            },
+          ]}
+          ok="Rename"
+          onDone={values => {
+            const track = renamingFolder;
+            setRenamingFolder(null);
+            if (values) {
+              saveFolderName(track, values[0]);
             }
           }}
         />

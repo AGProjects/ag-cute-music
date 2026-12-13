@@ -413,6 +413,7 @@ export type Changed = {
   error?: string;
   track?: Track;
   path?: string;
+  tracks?: { old: string; track: Track }[]; // /renamefolder: its songs, by their path before
 };
 async function post(
   address: string,
@@ -442,6 +443,14 @@ async function post(
       ok: true,
       track: answer.track ? toTrack(answer.track) || undefined : undefined,
       path: answer.path,
+      tracks: Array.isArray(answer.tracks)
+        ? answer.tracks
+            .map((t: any) => ({
+              old: String(t?.old || ''),
+              track: toTrack(t?.track),
+            }))
+            .filter((t: any) => t.old && t.track)
+        : undefined,
     };
   } catch (e: any) {
     return { ok: false, error: String(e?.message || e) };
@@ -459,6 +468,9 @@ export const trashSong = (library: Library, rel: string) =>
 // name: the file's new name in its folder (its extension kept)
 export const renameSong = (library: Library, rel: string, name: string) =>
   post(library.address, '/rename', { path: rel, name });
+// name: the new name of the folder of the song at rel, where it is (not the library's own folder)
+export const renameFolder = (library: Library, rel: string, name: string) =>
+  post(library.address, '/renamefolder', { path: rel, name });
 
 export function fileUrl(library: Library, rel: string): string {
   if (isLocal(library)) {

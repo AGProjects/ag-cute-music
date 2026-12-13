@@ -494,6 +494,12 @@ class MainWindow(QMainWindow):
         self.browser.set_colors.connect(self.set_colors)
         self.browser.trash.connect(self.move_to_trash)
         self.browser.rename.connect(self.rename_track)
+        self.browser.rename_folder.connect(self.rename_folder)
+        self.browser.add_files.connect(self.add_files)
+        self.browser.may_add = lambda: ((self.remote is None and self.web_token is None and bool(self.root)) or
+                                        (self.remote is not None and not self.remote.get('web') and
+                                         self.browser.remote_write))
+        self._adding = None
         self.discovery.changed.connect(self._libraries_found)
         self.discovery.start()
         self.player_sync.start()
@@ -1560,6 +1566,145 @@ class MainWindow(QMainWindow):
             log.info(f'[library] renamed {old_path} -> {target}')
         for queued in [track] + [queued for queued in self.queue.tracks if queued.path == old_path and queued is not track]:
             queued.update(changes)
+        self._save_queue()
+        self.browser.tags_changed()
+        if not track.get('remote'):
+            self.scanner.scan(self.root)
+
+    def add_files(self, paths, target):
+        """Files and folders added to the library shown (adding.py: copied in, never over another file): this
+        computer's, into its folder; another computer's, sent to it (write rights there). In a thread, its window
+        (adding.ProgressWindow) and the status bar telling how far; the library read again after."""
+        import threading
+        from cutemusic.adding import Cancelled, ProgressWindow, copy_in, plan
+        if self._adding is not None:        # one at a time: the one going shown
+            self._adding.show()
+            self._adding.raise_()
+            return
+        remote = self.remote
+        address = ((self.remote_tracks[0].get('remote') if self.remote_tracks else None) or remote['address']) \
+            if remote is not None else None
+        name = remote['name'] if remote is not None else 'this computer'
+        root = self.root
+        where = (f'into {target}' if target else 'at the top' if target == '' else 'into folders by their tags') + \
+            f' ({len(paths)} item' + ('s' if len(paths) != 1 else '') + ' chosen)'
+        stop = threading.Event()
+        window = self._adding = ProgressWindow(name, where, stop.set, self)
+        window.show()
+
+        def gui(function, *args):
+            util.call_in_gui_thread(function, *args)
+
+        def work():
+            from cutemusic.sharing import upload
+            jobs = plan(paths, target)
+            sizes = [os.path.getsize(file) for file, _ in jobs]
+            gui(window.planned, len(jobs), sum(sizes))
+            done, added, skipped, errors = 0, 0, [], []
+            log.info(f'[library] adding {len(jobs)} files to {name} ({where})')
+            for index, ((file, relative), size) in enumerate(zip(jobs, sizes)):
+                if stop.is_set():
+                    break
+                base = done
+                gui(window.file_started, index, relative, size)
+                gui(self.browser.status.setText, f'Adding to {name}: {index + 1} of {len(jobs)}')
+                last = [0.0]
+
+                def progress(sent, base=base, last=last):
+                    import time
+                    if stop.is_set() and sent < size:
+                        raise Cancelled()
+                    if time.monotonic() - last[0] > 0.2 or sent >= size:
+                        last[0] = time.monotonic()
+                        gui(window.progress, sent, base + sent)
+                try:
+                    if remote is not None:
+                        answer = upload(address, relative, file, progress)
+                        why = None if answer.get('ok') else \
+                            'there already' if answer.get('status') == 409 else answer.get('error')
+                    else:
+                        why = copy_in(file, root, relative, progress)
+                except Cancelled:
+                    gui(window.file_done, relative, 'error', 'stopped')
+                    break
+                done += size
+                gui(window.progress, size, done)
+                if why is None:
+                    added += 1
+                    gui(window.file_done, relative, 'added')
+                elif why == 'there already':
+                    skipped.append(relative)
+                    gui(window.file_done, relative, 'there')
+                else:
+                    errors.append(f'{relative}: {why}')
+                    gui(window.file_done, relative, 'error', why)
+                    if remote is not None and 'Read only' in why:
+                        break
+            log.info(f'[library] {added} files added to {name}' + (f', {len(skipped)} there already' if skipped else '')
+                     + (f', {len(errors)} not: {errors[0]}' if errors else '') + (' (stopped)' if stop.is_set() else ''))
+            gui(finished, len(jobs), added, skipped, errors, stop.is_set())
+
+        def finished(count, added, skipped, errors, cancelled):
+            self._adding = None
+            text = (f'{added} of {count} files added to {name}' if count else 'Nothing to add: no songs there') + \
+                (f', {len(skipped)} there already' if skipped else '') + (f', {len(errors)} not added' if errors else '')
+            self.browser.status.setText(text)
+            window.all_done(text, cancelled)
+            if added:
+                if remote is not None:
+                    if self.remote is remote:
+                        self._show_library(remote)      # read again (the songs sent)
+                else:
+                    self.scanner.scan(self.root)
+
+        threading.Thread(target=work, name='add files', daemon=True).start()
+
+    def rename_folder(self, track):
+        """The folder of a song renamed where it is (Rename Folder...; not the library's own folder): this computer's
+        here (library.rename_folder), another computer's by it (write rights there: sharing.post /renamefolder); its
+        songs follow, in the queue too, the library shown again."""
+        from PyQt6.QtWidgets import QInputDialog, QMessageBox
+        rel = track.get('rel') or os.path.relpath(track.path, self.root).replace(os.sep, '/')
+        folder = rel.rpartition('/')[0]
+        if not folder:
+            QMessageBox.information(self, 'Rename Folder', f'"{os.path.basename(rel)}" is in the library\'s own folder.')
+            return
+        old_name = folder.rpartition('/')[2]
+        name, ok = QInputDialog.getText(self, 'Rename Folder', f'New name of the folder "{folder}":', text=old_name)
+        name = name.strip()
+        if not ok or not name or name == old_name:
+            return
+        if track.get('remote'):
+            from cutemusic.sharing import cache_root, post
+            answer = post(track['remote'], '/renamefolder', dict(path=track['rel'], name=name))
+            if not answer.get('ok'):
+                QMessageBox.warning(self, 'Rename Folder', f'{folder}: {answer.get("error") or "refused"}')
+                return
+            identifier = (self.remote or {}).get('id') or track.get('library') or ''
+            renamed = {}
+            for item in answer.get('tracks') or []:
+                told = item.get('track') or {}
+                new_rel = told.get('path') or ''
+                changes = dict(rel=new_rel, path=os.path.join(cache_root(identifier), *new_rel.split('/')))
+                changes.update({key: told[key] for key in ('title', 'artist', 'albumartist', 'album', 'genres', 'year',
+                                                           'track', 'disc') if key in told})
+                renamed[item.get('old')] = changes
+            for known in {id(t): t for t in self.remote_tracks + self.browser.tracks + self.queue.tracks}.values():
+                if known.get('remote') == track['remote'] and known.get('rel') in renamed:
+                    known.update(renamed[known['rel']])
+            log.info(f'[sharing] folder {folder} -> {answer.get("path")} on {track["remote"]} ({len(renamed)} songs)')
+        else:
+            from cutemusic.library import rename_folder
+            old = os.path.dirname(track.path)
+            target, error = rename_folder(old, name, self.root)
+            if error:
+                QMessageBox.warning(self, 'Rename Folder', f'{folder}: {error}')
+                return
+            prefix = old.rstrip(os.sep) + os.sep
+            for queued in self.queue.tracks:
+                if queued.path.startswith(prefix):
+                    queued['path'] = os.path.join(target, queued.path[len(prefix):])
+            log.info(f'[library] folder {old} -> {target}')
         self._save_queue()
         self.browser.tags_changed()
         if not track.get('remote'):

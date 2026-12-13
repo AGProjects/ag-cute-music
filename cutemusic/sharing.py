@@ -27,6 +27,10 @@ artists, albums or songs into their own music folder.
                                 {ok: false, error}
     POST /rename                {path, name}: the song renamed in its folder (its extension kept when name has none;
                                 its .lrc/.txt with it); {ok, path, track}, else {ok: false, error}
+    POST /renamefolder          {path, name}: the folder of the song at path renamed (not a library's own folder); its
+                                songs read again: {ok, path: the folder's, tracks: [{old, track}]}, else {ok: false, error}
+    PUT /upload?path=           the request's body written as the file at path (a song, its .lrc/.txt, an image; its folders
+                                made), never over another (409); a song added to the library: {ok, path, track?}
     POST /trash                 {path}: the song moved to its music folder's Trash (trash.py: put back by hand, File ->
                                 Empty Trash there deletes it), out of the library; {ok}, else {ok: false, error}
   The POSTs need write rights (access.py: --write N; this computer always): a client without gets 403
@@ -87,8 +91,10 @@ CLIENT_HEADER = 'X-AGCuteMusic-Client'      # user@computer (the phone: its name
 CLIENT_ID_HEADER = 'X-AGCuteMusic-Client-Id'        # the installation's id (also ?client=<id>)
 DEVICE_HEADER = 'X-AGCuteMusic-Device'      # what it is: "Linux, x86_64", "Pixel 7, Android 14"
 CHUNK = 256 * 1024
-ENDPOINTS = ['info', 'library', 'file', 'file/', 'extras', 'cover', 'lyrics', 'levels', 'fileinfo', 'tags', 'rename', 'trash']     # /info tells them (the mobile app)
+ENDPOINTS = ['info', 'library', 'file', 'file/', 'extras', 'cover', 'lyrics', 'levels', 'fileinfo', 'tags', 'rename', 'renamefolder', 'trash', 'upload']     # /info tells them (the mobile app)
 MAX_BODY = 64 * 1024        # a POST's JSON at most
+MAX_UPLOAD = 4 << 30        # a PUT /upload's file at most
+UPLOADED = AUDIO_EXTENSIONS | set(IMAGE_EXTENSIONS) | {'.lrc', '.txt'}
 TYPES = {'.mp3': 'audio/mpeg', '.flac': 'audio/flac', '.ogg': 'audio/ogg', '.oga': 'audio/ogg', '.opus': 'audio/ogg',
          '.m4a': 'audio/mp4', '.mp4': 'audio/mp4', '.aac': 'audio/aac', '.alac': 'audio/mp4', '.wav': 'audio/wav',
          '.aif': 'audio/aiff', '.aiff': 'audio/aiff', '.wma': 'audio/x-ms-wma', '.jpg': 'image/jpeg',
@@ -248,8 +254,46 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def do_PUT(self):
+        """/upload?path=: a file added to the library (a song, its .lrc/.txt, a cover), by a client given write rights
+        (read only: 403), its body streamed to disk; never over another file (409)."""
+        url = urllib.parse.urlsplit(self.path)
+        query = urllib.parse.parse_qs(url.query)
+        library = self.server.library
+        relative = (query.get('path') or [''])[0]
+        refused = self._identify(query, url.path, relative)
+        if refused is not None:
+            self._refuse(refused)
+            return
+        if url.path != '/upload':
+            self.send_error(404)
+            return
+        if not self._may_write():
+            log.warning(f'[sharing] {self._who()} upload {relative}: refused (read only)')
+            number = (access.load()['clients'].get(self._key) or {}).get('number')
+            self._answer(403, dict(error='read-only', ok=False,
+                                   message=f'Read only: {library_name()} has not given this device write rights'
+                                           + (f' (there: ag-cute-music --write {number})' if number else '')))
+            return
+        try:
+            length = int(self.headers.get('Content-Length') or -1)
+        except ValueError:
+            length = -1
+        if length < 0 or length > MAX_UPLOAD:
+            self._answer(413 if length > MAX_UPLOAD else 411, dict(ok=False, error='no length' if length < 0 else 'too big'))
+            return
+        try:
+            status, answer = library.upload(relative, self.rfile, length)
+        except (BrokenPipeError, ConnectionResetError):
+            return
+        if answer.get('ok'):
+            log.info(f'[sharing] {self._who()} uploaded {answer["path"]} ({length} bytes)')
+        else:
+            log.warning(f'[sharing] {self._who()} upload {relative}: {answer.get("error")}')
+        self._answer(status, answer)
+
     def do_POST(self):
-        """/tags, /rename, /trash: a song's file changed, by a client given write rights (read only: 403)."""
+        """/tags, /rename, /renamefolder, /trash: a song's file changed, by a client given write rights (read only: 403)."""
         url = urllib.parse.urlsplit(self.path)
         query = urllib.parse.parse_qs(url.query)
         library = self.server.library
@@ -272,7 +316,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         if refused is not None:
             self._refuse(refused)
             return
-        if url.path not in ('/tags', '/rename', '/trash'):
+        if url.path not in ('/tags', '/rename', '/renamefolder', '/trash'):
             self.send_error(404)
             return
         if not self._may_write():
@@ -291,13 +335,15 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 answer = library.retag(path, {field: asked[field] for field in asked if field != 'path'})
             elif url.path == '/trash':
                 answer = library.trash(path)
+            elif url.path == '/renamefolder':
+                answer = library.rename_folder(path, str(asked.get('name') or ''))
             else:
                 answer = library.rename(path, str(asked.get('name') or ''))
         except (BrokenPipeError, ConnectionResetError):
             return
         if answer.get('ok'):
             log.info(f'[sharing] {self._who()} {url.path[1:]} {relative}'
-                     + (f' -> {answer["path"]}' if url.path == '/rename' else ': to the Trash' if url.path == '/trash' else
+                     + (f' -> {answer["path"]}' if url.path in ('/rename', '/renamefolder') else ': to the Trash' if url.path == '/trash' else
                         ': ' + ', '.join(f'{k} {v!r}' for k, v in asked.items() if k != 'path')))
         else:
             log.warning(f'[sharing] {self._who()} {url.path[1:]} {relative}: {answer.get("error")}')
@@ -689,6 +735,106 @@ class LibraryServer(object):
         told = self._replaced(path, track)
         return dict(ok=True, path=told['path'] if told else os.path.basename(target), track=told)
 
+    def upload(self, relative, stream, length):
+        """PUT /upload: length bytes of stream written as the file relative names (as told: <library>/... with
+        several), its folders made, never over another file; a song added to the library. (status, {ok, path,
+        track?}) or (status, {ok: false, error})."""
+        from cutemusic.library import read_track
+        parts = (relative or '').split('/')
+        if not relative or any(not part or part.startswith('.') or '\\' in part or '\0' in part for part in parts) or \
+                os.path.splitext(relative)[1].lower() not in UPLOADED:
+            return 400, dict(ok=False, error=f'not a path for a song: {relative}')
+        places = [(root, rest) for root, rest in self.resolve(relative) if root and rest]
+        if not places:
+            return 404, dict(ok=False, error='no library for it')
+        root, rest = places[0]
+        target = os.path.normpath(os.path.join(root, rest))
+        if not target.startswith(os.path.normpath(root).rstrip(os.sep) + os.sep):
+            return 400, dict(ok=False, error=f'not in the library: {relative}')
+        if os.path.lexists(target):
+            return 409, dict(ok=False, error=f'{relative} is there already')
+        folder = os.path.dirname(target)
+        try:
+            os.makedirs(folder, exist_ok=True)
+            if not os.path.realpath(folder).startswith(os.path.realpath(root).rstrip(os.sep) + os.sep) and \
+                    os.path.realpath(folder) != os.path.realpath(root):
+                return 400, dict(ok=False, error=f'not in the library: {relative}')
+            partial = os.path.join(folder, f'.{os.path.basename(target)}.{uuid.uuid4().hex[:8]}.part')
+            left = length
+            with open(partial, 'wb') as f:
+                while left:
+                    chunk = stream.read(min(left, 1 << 20))
+                    if not chunk:
+                        break
+                    f.write(chunk)
+                    left -= len(chunk)
+            if left:
+                os.remove(partial)
+                return 400, dict(ok=False, error=f'{length - left} of {length} bytes received')
+            try:
+                os.link(partial, target)        # (never over another, even one arrived meanwhile)
+                os.remove(partial)
+            except FileExistsError:
+                os.remove(partial)
+                return 409, dict(ok=False, error=f'{relative} is there already')
+            except OSError:                     # no hard links there
+                if os.path.lexists(target):
+                    os.remove(partial)
+                    return 409, dict(ok=False, error=f'{relative} is there already')
+                os.rename(partial, target)
+        except OSError as e:
+            return 500, dict(ok=False, error=e.strerror or str(e))
+        told = None
+        if os.path.splitext(target)[1].lower() in AUDIO_EXTENSIONS:
+            track = read_track(target, root, durations=False)
+            with self._lock:
+                for name, (folder_of, tracks) in self.libraries.items():
+                    if folder_of == root:
+                        tracks.append(track)
+                        told = dict(track, path=(f'{name}/' if len(self.libraries) > 1 else '') + rest.replace(os.sep, '/'),
+                                    library=name)
+                        break
+                self._shared, self._by_path = None, None
+            self._write_status()
+        if self.on_changed is not None:
+            util.call_in_gui_thread(self.on_changed, [target])
+        return 200, dict(ok=True, path=relative, **(dict(track=told) if told else {}))
+
+    def rename_folder(self, path, name):
+        """POST /renamefolder: the folder of the song at path renamed (library.rename_folder), its songs read again
+        (an album named by its folder). {ok, path: the folder as told, tracks: [{old: path as told, track}]}."""
+        from cutemusic.library import read_track, rename_folder
+        library, root = self._folder_of(path)
+        if not root:
+            return dict(ok=False, error='not in a library')
+        folder = os.path.dirname(path)
+        target, error = rename_folder(folder, name, root)
+        if error:
+            return dict(ok=False, error=error)
+        old_prefix, new_prefix = folder.rstrip(os.sep) + os.sep, target.rstrip(os.sep) + os.sep
+        several = len(self.libraries) > 1
+        told = lambda absolute: (f'{library}/' if several else '') + os.path.relpath(absolute, root).replace(os.sep, '/')
+        changed = []
+        with self._lock:
+            tracks = self.libraries[library][1]
+            for index, known in enumerate(tracks):
+                for prefix in {old_prefix, os.path.realpath(folder).rstrip(os.sep) + os.sep}:
+                    if known.path.startswith(prefix):
+                        new_path = new_prefix + known.path[len(prefix):]
+                        track = read_track(new_path, root, durations=False)
+                        if not track.get('duration'):
+                            track['duration'] = known.get('duration') or 0.0
+                        tracks[index] = track
+                        changed.append(dict(old=told(known.path) if known.path.startswith(old_prefix) else
+                                            told(old_prefix + known.path[len(prefix):]),
+                                            track=dict(track, path=told(new_path), library=library)))
+                        break
+            self._shared, self._by_path = None, None
+        self._write_status()
+        if self.on_changed is not None:
+            util.call_in_gui_thread(self.on_changed, [folder, target])
+        return dict(ok=True, path=told(target), tracks=changed)
+
     def trash(self, path):
         """POST /trash: path moved to its music folder's Trash (trash.py), out of the library. {ok}."""
         from cutemusic.trash import move_to_trash
@@ -978,6 +1124,46 @@ def post(address, endpoint, body, timeout=TIMEOUT):
         return dict(ok=False, error=answer.get('message') or answer.get('error') or f'HTTP {e.code}')
     except (OSError, ValueError) as e:
         return dict(ok=False, error=str(getattr(e, 'reason', None) or e))
+
+
+def upload(address, relative, path, progress=None, timeout=TIMEOUT):
+    """The file at path sent to the library at address as relative (PUT /upload: write rights there, never over
+    another file), progress(bytes sent) as it goes: its answer, {ok, path, track?}, else {ok: false, error}."""
+    parsed = urllib.parse.urlsplit(address)
+    secure = parsed.scheme == 'https'
+    connection = (http.client.HTTPSConnection if secure else http.client.HTTPConnection)(
+        parsed.hostname, parsed.port or (443 if secure else 80), timeout=max(timeout, 30),
+        **(dict(context=_ssl_context()) if secure else {}))
+    size = os.path.getsize(path)
+    headers = {'User-Agent': f'AGCuteMusic/{__version__}', CLIENT_ID_HEADER: library_id(),
+               CLIENT_HEADER: urllib.parse.quote(_whoami()), DEVICE_HEADER: urllib.parse.quote(_device()),
+               'Content-Length': str(size), 'Content-Type': 'application/octet-stream'}
+    try:
+        connection.putrequest('PUT', (parsed.path.rstrip('/') + '/upload?' +
+                                      urllib.parse.urlencode(dict(path=relative))), skip_accept_encoding=True)
+        for key, value in headers.items():
+            connection.putheader(key, value)
+        connection.endheaders()
+        sent = 0
+        with open(path, 'rb') as f:
+            while chunk := f.read(1 << 20):
+                connection.send(chunk)
+                sent += len(chunk)
+                if progress is not None:
+                    progress(sent)
+        response = connection.getresponse()
+        try:
+            answer = json.loads(response.read() or b'{}')
+        except ValueError:
+            answer = {}
+        if response.status != 200 or not answer.get('ok'):
+            return dict(ok=False, status=response.status,
+                        error=answer.get('message') or answer.get('error') or f'HTTP {response.status}')
+        return answer
+    except (OSError, http.client.HTTPException) as e:
+        return dict(ok=False, error=str(getattr(e, 'reason', None) or e))
+    finally:
+        connection.close()
 
 
 class AccessRefused(OSError):
