@@ -32,7 +32,7 @@ AUDIO_EXTENSIONS = {'.mp3', '.flac', '.ogg', '.oga', '.opus', '.m4a', '.mp4', '.
                     '.wv', '.ape', '.wma', '.mpc', '.dsf'}
 COVER_NAMES = ('cover', 'folder', 'front', 'album', 'albumart', 'albumartsmall')
 IMAGE_EXTENSIONS = ('.jpg', '.jpeg', '.png', '.webp', '.bmp', '.gif')
-CACHE_VERSION = 2         # 2: the color markers (colors.py) read too
+CACHE_VERSION = 3         # 2: the color markers (colors.py) read too; 3: no date taken for a track number
 
 
 def music_folder():
@@ -149,9 +149,14 @@ def read_track(path, root, durations=True):
         track['artist'] = folders[-2]
     if not track['title']:
         name = os.path.splitext(relative[-1])[0]
-        track['title'] = re.sub(r'^\d+[\s.\-_]+', '', name) or name
-        if not track['track']:
-            track['track'] = _number(name)
+        # a track number before it ("03 ", "1-03. "), not a longer number: a date or a time ("20171201 154308")
+        numbered = re.match(r'^(?:\d{1,2}-)?(\d{1,3})[\s.\-_]+(?=\D|\d+\D*$)', name)
+        if numbered and not re.match(r'^\d{1,3}[\s.\-_]*\d{3,}', name):
+            track['title'] = name[numbered.end():] or name
+            if not track['track']:
+                track['track'] = int(numbered.group(1))
+        else:
+            track['title'] = name
     return track
 
 

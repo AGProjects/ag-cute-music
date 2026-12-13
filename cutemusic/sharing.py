@@ -174,7 +174,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             elif url.path == '/library':
                 chosen = [name for name in (query.get('libraries') or [''])[0].split(',') if name] or None
                 self._json({'name': library.name, 'id': library.id, 'public': library.public, 'lan': self._lan(None),
-                            'libraries': library.parts(), 'tracks': library.shared_tracks(chosen)})
+                            'libraries': library.parts(self._may_write()), 'tracks': library.shared_tracks(chosen)})
             elif url.path == '/extras':
                 path = self._local(relative)
                 if path is None:
@@ -505,10 +505,12 @@ class LibraryServer(object):
             return dict(ok=False, message='the service did not answer')
         return answer
 
-    def parts(self):
-        """The libraries as told (to a client allowed only): [{name, tracks}] (not their folders here)."""
+    def parts(self, folders=False):
+        """The libraries as told (to a client allowed only): [{name, tracks}]; their folders here too (folder) to one
+        that may change them (Edit metadata: the file there)."""
         with self._lock:
-            return [dict(name=name, tracks=len(tracks)) for name, (_, tracks) in self.libraries.items()]
+            return [dict(name=name, tracks=len(tracks), **(dict(folder=folder) if folders else {}))
+                    for name, (folder, tracks) in self.libraries.items()]
 
     def resolve(self, relative):
         """[(folder, path in it)] a path as told may name, tried in turn: <library>/<path> with several, the path
@@ -1026,6 +1028,15 @@ def fetch_library(address, parts=None):
         tracks.append(track)
     libraries = [dict(name=str(part.get('name')), tracks=int(part.get('tracks') or 0)) for part in data.get('libraries') or []
                  if isinstance(part, dict) and part.get('name')]
+    folders = {str(part.get('name')): part['folder'] for part in data.get('libraries') or []
+               if isinstance(part, dict) and isinstance(part.get('folder'), str)}
+    if folders:     # (write rights there) each song's file there: served_path, as it is told (Edit metadata)
+        for track in tracks:
+            name, _, rest = track['rel'].partition('/')
+            if len(folders) == 1:
+                track['served_path'] = next(iter(folders.values())).rstrip('/') + '/' + track['rel']
+            elif name in folders and rest:
+                track['served_path'] = folders[name].rstrip('/') + '/' + rest
     return dict(name=data.get('name') or address, id=identifier, tracks=tracks, public=_urls(data.get('public')),
                 lan=_urls(data.get('lan')), parts=libraries)
 

@@ -42,9 +42,24 @@ class TagEditor(QDialog):
         self.setWindowTitle('Edit metadata')
         layout = QVBoxLayout(self)
         count = f'{len(tracks)} song' + ('s' if len(tracks) != 1 else '')
-        heading = QLabel(f'<b>{title}</b><br>{count}' if len(tracks) != 1 else f'<b>{title}</b>')
-        heading.setWordWrap(True)
-        layout.addWidget(heading)
+        if len(tracks) != 1:
+            heading = QLabel(f'<b>{title}</b><br>{count}')
+            heading.setWordWrap(True)
+            layout.addWidget(heading)
+        else:                       # its name in the browser and its file (the tags are not its name), selectable:
+            track = tracks[0]       # another computer's, its path there (sharing.fetch_library served_path) or as told
+            remote = track.get('remote')
+            about = QFormLayout()
+            for label, text in (('Shown as:', title),
+                                ('File:', track.get('served_path') or track.get('rel') if remote else track.path)):
+                value = QLabel(text)
+                value.setWordWrap(True)
+                value.setTextFormat(Qt.TextFormat.PlainText)
+                value.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+                if label == 'File:' and remote:
+                    value.setToolTip(f'On {remote}')
+                about.addRow(label, value)
+            layout.addLayout(about)
         form = QFormLayout()
         self.edits, self.original = {}, {}
         for field, label in FIELDS:

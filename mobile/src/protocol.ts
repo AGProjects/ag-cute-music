@@ -273,7 +273,21 @@ export async function info(address: string, timeout = 5000) {
 }
 
 // One of the libraries a server shares (server.ini: several, the phone choosing all or some)
-export type Part = { name: string; tracks: number };
+// folder: where it is on the server (told to a device that may change its songs)
+export type Part = { name: string; tracks: number; folder?: string };
+
+// A song's file on its server (its libraries' folders told: write rights there), else its path as told
+export function servedPath(library: Library, rel: string): string {
+  const folders = (library.parts || []).filter(p => p.folder);
+  if (folders.length === 1 && (library.parts || []).length === 1) {
+    return `${folders[0].folder!.replace(/\/$/, '')}/${rel}`;
+  }
+  const slash = rel.indexOf('/');
+  const part = folders.find(p => p.name === rel.slice(0, slash));
+  return part && slash > 0
+    ? `${part.folder!.replace(/\/$/, '')}/${rel.slice(slash + 1)}`
+    : rel;
+}
 
 // The folder a set of songs shares (the deepest one), as a path in the library
 export function commonFolder(rels: string[]): string {

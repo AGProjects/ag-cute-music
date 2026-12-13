@@ -93,6 +93,7 @@ import {
   editTags,
   fetchLibrary,
   renameSong,
+  servedPath,
   trashSong,
   isDemoServer,
   isLanUrl,
@@ -1297,11 +1298,19 @@ function Main() {
       </SafeAreaView>
       {tagging && (
         <Prompt
-          title={`Edit tags: ${tagging.title}`}
+          title={
+            tagging.tracks.length > 1
+              ? `Edit tags: ${tagging.title}`
+              : 'Edit tags'
+          }
           message={
             tagging.tracks.length > 1
               ? `${tagging.tracks.length} songs, on ${library?.name}`
-              : `On ${library?.name}`
+              : `Shown as: ${tagging.title}\nFile: ${
+                  library
+                    ? servedPath(library, tagging.tracks[0].rel)
+                    : tagging.tracks[0].rel
+                }\nOn ${library?.name}`
           }
           fields={tagFields(tagging.tracks).map(f => f.field)}
           ok="Save"
