@@ -25,7 +25,7 @@ except ImportError:         # no tags: titles from the file names, artists and a
 
 
 __all__ = ['AUDIO_EXTENSIONS', 'Track', 'Scanner', 'music_folder', 'set_music_folder', 'read_cover', 'read_lyrics',
-           'write_tags', 'split_genres', 'TAG_FIELDS']
+           'write_tags', 'split_genres', 'TAG_FIELDS', 'rename_song']
 
 
 AUDIO_EXTENSIONS = {'.mp3', '.flac', '.ogg', '.oga', '.opus', '.m4a', '.mp4', '.aac', '.alac', '.wav', '.aif', '.aiff',
@@ -655,3 +655,31 @@ def _set_tag(audio, key, text):
             del audio[key]
         except (KeyError, ValueError):
             pass
+
+
+def rename_song(path, name):
+    """The song at path renamed name in its folder (its extension kept when name has none; its .lrc/.txt renamed with
+    it); never over another file, never out of its folder. (new path, None), or (None, why not)."""
+    name = (name or '').strip()
+    if not name or name in ('.', '..') or '/' in name or '\\' in name or name.startswith('.') or '\0' in name:
+        return None, 'not a file name'
+    extension = os.path.splitext(path)[1]
+    if os.path.splitext(name)[1].lower() != extension.lower():
+        name += extension
+    target = os.path.join(os.path.dirname(path), name)
+    if target == path:
+        return None, 'the same name'
+    if os.path.exists(target):
+        return None, f'{name} is there already'
+    try:
+        os.rename(path, target)
+    except OSError as e:
+        return None, e.strerror or str(e)
+    base, new_base = os.path.splitext(path)[0], os.path.splitext(target)[0]
+    for sidecar in ('.lrc', '.LRC', '.txt'):
+        if os.path.isfile(base + sidecar) and not os.path.exists(new_base + sidecar):
+            try:
+                os.rename(base + sidecar, new_base + sidecar)
+            except OSError as e:
+                log.warning(f'[library] {base + sidecar}: {e}')
+    return target, None

@@ -90,7 +90,10 @@ import {
 import {
   Library,
   Track,
+  editTags,
   fetchLibrary,
+  renameSong,
+  trashSong,
   isDemoServer,
   isLanUrl,
   lanAddressOf,
@@ -126,7 +129,7 @@ import {
 import { ui } from './src/log';
 import { lanFresh, useLan } from './src/network';
 import { startUpdater } from './src/updater';
-import { RecorderView } from './src/RecorderView';
+import { Prompt, RecorderView } from './src/RecorderView';
 
 type Tab = 'library' | 'queue' | 'history';
 const TABS: [Tab, string][] = [
@@ -620,6 +623,195 @@ function Main() {
   reloadLocalRef.current = reloadLocal;
   useEffect(() => startShared(() => reloadLocalRef.current()), []);
 
+  // A server's songs changed there (it gave this phone write rights: Browser's Edit tags…, Rename…): asked here,
+  // sent to it (protocol.ts editTags, renameSong), the library shown with them as they are now
+  const [tagging, setTagging] = useState<{
+    tracks: Track[];
+    title: string;
+  } | null>(null);
+  const [renaming, setRenaming] = useState<Track | null>(null);
+  const changed = (updated: Map<string, Track>) => {
+    setLibrary(shown => {
+      if (!shown) {
+        return shown;
+      }
+      const next = {
+        ...shown,
+        tracks: shown.tracks.map(t => updated.get(t.rel) || t),
+      };
+      registerLibrary(next);
+      return next;
+    });
+  };
+  const tagFields = (tracks: Track[]) => {
+    const one = tracks.length === 1;
+    const values: Record<string, (t: Track) => string> = {
+      title: t => t.title || '',
+      artist: t => t.artist || '',
+      albumartist: t => t.albumartist || '',
+      album: t => t.album || '',
+      genre: t => (t.genres || []).join('; '),
+      year: t => (t.year ? String(t.year) : ''),
+      track: t => (t.track ? String(t.track) : ''),
+      disc: t => (t.disc ? String(t.disc) : ''),
+    };
+    const labels: [string, string][] = [
+      ['title', 'Title'],
+      ['artist', 'Artist'],
+      ['albumartist', 'Album artist'],
+      ['album', 'Album'],
+      ['genre', 'Genre (several: separated by ;)'],
+      ['year', 'Year'],
+      ['track', 'Track'],
+      ['disc', 'Disc'],
+    ];
+    // (a song's own title and track number: for one song only)
+    return labels
+      .filter(([key]) => one || (key !== 'title' && key !== 'track'))
+      .map(([key, label]) => {
+        const seen = new Set(tracks.map(values[key]));
+        const same = seen.size === 1;
+        return {
+          key,
+          same,
+          field: {
+            label,
+            initial: same ? [...seen][0] : '',
+            numeric: ['year', 'track', 'disc'].includes(key),
+            placeholder: same ? undefined : 'Multiple values',
+          },
+        };
+      });
+  };
+  const saveTags = async (tracks: Track[], values: string[]) => {
+    const fields = tagFields(tracks);
+    const changes: Record<string, string> = {};
+    fields.forEach(({ key, same, field }, i) => {
+      const value = values[i].trim();
+      // (differing ones: changed only when something is typed; the same: emptied removes the tag)
+      if (same ? value !== field.initial : !!value) {
+        changes[key] = value;
+      }
+    });
+    if (!Object.keys(changes).length || !library) {
+      return;
+    }
+    if (changes.year && !/^\d{4}$/.test(changes.year)) {
+      showActions(
+        'Edit tags',
+        [{ text: 'OK', onPress: () => {} }],
+        'The year: four digits',
+      );
+      return;
+    }
+    ui('edit tags', `${tracks.length} songs: ${JSON.stringify(changes)}`);
+    const updated = new Map<string, Track>();
+    const errors: string[] = [];
+    for (const track of tracks) {
+      const answer = await editTags(library, track.rel, changes);
+      if (answer.ok && answer.track) {
+        updated.set(track.rel, answer.track);
+      } else {
+        errors.push(`${track.title || track.rel}: ${answer.error}`);
+      }
+    }
+    changed(updated);
+    if (errors.length) {
+      console.warn(`[library] tags not written: ${errors.join(' | ')}`);
+      showActions(
+        'Edit tags',
+        [{ text: 'OK', onPress: () => {} }],
+        `${errors.length} of ${tracks.length} not changed: ${errors[0]}`,
+      );
+    }
+  };
+  const saveName = async (track: Track, name: string) => {
+    const base = (track.rel.split('/').pop() || '').replace(/\.[^.]+$/, '');
+    if (!library || !name.trim() || name.trim() === base) {
+      return;
+    }
+    ui('rename song', `${track.rel} -> ${name.trim()}`);
+    const answer = await renameSong(library, track.rel, name.trim());
+    if (!answer.ok || !answer.track) {
+      console.warn(`[library] ${track.rel} not renamed: ${answer.error}`);
+      showActions(
+        'Rename',
+        [{ text: 'OK', onPress: () => {} }],
+        String(answer.error),
+      );
+      return;
+    }
+    changed(new Map([[track.rel, answer.track]]));
+  };
+
+  // A server's songs moved to its Trash (write rights there), once confirmed: out of the queue and the library shown
+  const trashSongs = (tracks: Track[], title: string) => {
+    const shown = library;
+    if (!shown) {
+      return;
+    }
+    const what = tracks.length === 1 ? `“${title}”` : `${tracks.length} songs`;
+    showActions(
+      `Delete ${what}?`,
+      [
+        {
+          text: 'Delete',
+          destructive: true,
+          onPress: async () => {
+            ui('delete songs', `${tracks.length} on ${shown.name}`);
+            const gone = new Set<string>();
+            const errors: string[] = [];
+            for (const track of tracks) {
+              const answer = await trashSong(shown, track.rel);
+              if (answer.ok) {
+                gone.add(track.rel);
+              } else {
+                errors.push(`${track.title || track.rel}: ${answer.error}`);
+              }
+            }
+            // (out of the queue first: not played while it goes)
+            try {
+              const queue = (await TrackPlayer.getQueue()) as QueuedTrack[];
+              const indexes = queue
+                .map((q, i) =>
+                  q.library === shown.address && gone.has(q.rel) ? i : -1,
+                )
+                .filter(i => i >= 0);
+              if (indexes.length === queue.length && queue.length) {
+                await TrackPlayer.reset();
+              } else if (indexes.length) {
+                await TrackPlayer.remove(indexes);
+              }
+            } catch {}
+            setLibrary(current => {
+              if (!current) {
+                return current;
+              }
+              const next = {
+                ...current,
+                tracks: current.tracks.filter(t => !gone.has(t.rel)),
+              };
+              registerLibrary(next);
+              return next;
+            });
+            console.log(
+              `[library] ${gone.size} songs moved to the Trash on ${shown.name}` +
+                (errors.length ? `, not: ${errors.join(' | ')}` : ''),
+            );
+            if (errors.length) {
+              showActions(
+                'Delete',
+                [{ text: 'OK', onPress: () => {} }],
+                `${errors.length} of ${tracks.length} not deleted: ${errors[0]}`,
+              );
+            }
+          },
+        },
+      ],
+      `Moved to the Trash on ${shown.name}: taken out of its library (put back there by hand)`,
+    );
+  };
+
   const deleteMemo = (r: Recording) =>
     showActions(
       `Delete “${r.name}”?`,
@@ -844,6 +1036,18 @@ function Main() {
         <Browser
           library={shownLibrary || library}
           onDeleteRecording={deleteMemo}
+          onEditTags={(tracks, title) => {
+            ui('edit tags', `${title}: ${tracks.length} songs`);
+            setTagging({ tracks, title });
+          }}
+          onTrash={(tracks, title) => {
+            ui('delete songs asked', `${title}: ${tracks.length}`);
+            trashSongs(tracks, title);
+          }}
+          onRename={track => {
+            ui('rename song', track.rel);
+            setRenaming(track);
+          }}
           playingRel={
             active &&
             (active.library === library.address ||
@@ -1091,6 +1295,50 @@ function Main() {
           </>
         )}
       </SafeAreaView>
+      {tagging && (
+        <Prompt
+          title={`Edit tags: ${tagging.title}`}
+          message={
+            tagging.tracks.length > 1
+              ? `${tagging.tracks.length} songs, on ${library?.name}`
+              : `On ${library?.name}`
+          }
+          fields={tagFields(tagging.tracks).map(f => f.field)}
+          ok="Save"
+          onDone={values => {
+            const { tracks } = tagging;
+            setTagging(null);
+            if (values) {
+              saveTags(tracks, values);
+            }
+          }}
+        />
+      )}
+      {renaming && (
+        <Prompt
+          title="Rename"
+          message={`${renaming.rel.split('/').pop()}, on ${
+            library?.name
+          }: its folder and extension kept`}
+          fields={[
+            {
+              label: 'Name',
+              initial: (renaming.rel.split('/').pop() || '').replace(
+                /\.[^.]+$/,
+                '',
+              ),
+            },
+          ]}
+          ok="Rename"
+          onDone={values => {
+            const track = renaming;
+            setRenaming(null);
+            if (values) {
+              saveName(track, values[0]);
+            }
+          }}
+        />
+      )}
       <ActionSheetHost />
       <AboutHost />
     </ThemeContext.Provider>

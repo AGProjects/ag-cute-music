@@ -1,6 +1,8 @@
-"""Edit the tags of songs (the library's context menu, "Edit metadata..."): year, artist, album and genre, for one song or
-all those of an album (or any selection). A field the songs disagree on shows "Multiple values" and is left as it
-is unless typed in; a field emptied removes the tag. Several genres: separated by ";"."""
+"""Edit the tags of songs (the library's context menu, "Edit metadata..."): title, artist, album artist, album, genre,
+year, track and disc number, for one song or all those of an album (or any selection; the title and the track number
+for one song only). A field the songs disagree on shows "Multiple values" and is left as it is unless typed in; a
+field emptied removes the tag. Several genres: separated by ";". This computer's songs written here; another
+computer's (a library on the LAN that gave this one write rights) sent to it (writer: sharing.post /tags)."""
 
 
 from PyQt6.QtCore import Qt, pyqtSignal
@@ -13,7 +15,10 @@ from cutemusic.util import log
 __all__ = ['TagEditor', 'write_tags']
 
 
-FIELDS = (('year', 'Year'), ('artist', 'Artist'), ('album', 'Album'), ('genre', 'Genre'))
+FIELDS = (('title', 'Title'), ('artist', 'Artist'), ('albumartist', 'Album artist'), ('album', 'Album'), ('genre', 'Genre'),
+          ('year', 'Year'), ('track', 'Track'), ('disc', 'Disc'))
+SINGLE = ('title', 'track')         # one song's own: not offered for several
+NUMBERS = ('year', 'track', 'disc')
 MULTIPLE = 'Multiple values'
 
 
@@ -29,9 +34,11 @@ class TagEditor(QDialog):
 
     edited = pyqtSignal(list, dict)
 
-    def __init__(self, tracks, title, parent=None, genres=()):
+    def __init__(self, tracks, title, parent=None, genres=(), writer=None):
+        """writer(track, changes): None, or why not (another computer's songs: sent to it); default: the file here."""
         super().__init__(parent)
         self.tracks = tracks
+        self.writer = writer or (lambda track, changes: write_tags(track.path, changes))
         self.setWindowTitle('Edit metadata')
         layout = QVBoxLayout(self)
         count = f'{len(tracks)} song' + ('s' if len(tracks) != 1 else '')
@@ -41,6 +48,8 @@ class TagEditor(QDialog):
         form = QFormLayout()
         self.edits, self.original = {}, {}
         for field, label in FIELDS:
+            if field in SINGLE and len(tracks) != 1:
+                continue
             values = {_value(track, field) for track in tracks}
             edit = QLineEdit()
             if len(values) == 1:
@@ -51,6 +60,8 @@ class TagEditor(QDialog):
                 self.original[field] = None         # untouched: kept as each file has it
             if field == 'year':
                 edit.setMaxLength(4)
+            elif field in NUMBERS:
+                edit.setMaxLength(3)
             if field == 'genre' and genres:       # the library's, offered as typed
                 completer = QCompleter(sorted(genres, key=str.lower), edit)
                 completer.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
@@ -87,24 +98,28 @@ class TagEditor(QDialog):
         if year and not (year.isdigit() and len(year) == 4):
             QMessageBox.warning(self, 'Edit metadata', 'The year: four digits (1970, say).')
             return
+        for field in ('track', 'disc'):
+            if changes.get(field) and not changes[field].isdigit():
+                QMessageBox.warning(self, 'Edit metadata', f'The {field} number: digits only.')
+                return
         errors = []
         for track in self.tracks:
-            error = write_tags(track.path, changes)
+            error = self.writer(track, changes)
             if error:
-                errors.append(f'{track.path}: {error}')
+                errors.append(f'{track.get("rel") or track.path}: {error}')
                 continue
             for field, text in changes.items():
-                if field == 'year':
-                    track['year'] = int(text) if text else 0
+                if field in NUMBERS:
+                    track[field] = int(text) if text else 0
                 elif field == 'genre':
                     track['genres'] = _genres(text)
                 else:
-                    if field == 'artist' and track.get('albumartist') == track.get('artist'):
+                    if field == 'artist' and 'albumartist' not in changes and track.get('albumartist') == track.get('artist'):
                         track['albumartist'] = text
                     track[field] = text
         for error in errors:
             log.warning(f'[tags] {error}')
-        written = [track for track in self.tracks if not any(e.startswith(track.path + ':') for e in errors)]
+        written = [track for track in self.tracks if not any(e.startswith((track.get('rel') or track.path) + ':') for e in errors)]
         if written:
             self.edited.emit(written, changes)
         if errors:

@@ -112,13 +112,17 @@ function revealPath(roots: Node[], rel: string, what: RevealWhat): string[] {
   return ids;
 } // the groups named when a grouping is chosen (the logs: what the view shows)
 
-// a voice memo: the Recorder's (local.ts: its genre My Memos, as the desktop's Recorder tags its own), or a file in
-// a folder of memos (My Memos, My Recordings, Voice Memos, Voice Recordings, Recordings, Recording, Memos: any
-// case, anywhere in its path)
-const MEMO_FOLDERS =
-  /(^|\/)(my memos|my recordings|voice memos|voice recordings|recordings|recording|memos)\//i;
+// a voice memo: by its genre (the Recorder's own, My Memos, as the desktop's Recorder tags its memos; or one set by
+// hand: Memo, Voice Memo, Recording...) or its folder (My Memos, Voice Recordings, Recordings...): either one of
+// these names, any case
+const MEMO_NAMES =
+  'my memos|my memo|my recordings|my recording|voice memos|voice memo|voice recordings|voice recording|recordings|recording|memos|memo';
+const MEMO_GENRE = new RegExp(`^(${MEMO_NAMES})$`, 'i');
+const MEMO_FOLDERS = new RegExp(`(^|/)(${MEMO_NAMES})/`, 'i');
 const isMemo = (t: Track) =>
-  t.genres.includes(RECORDER_GENRE) || MEMO_FOLDERS.test(t.rel || '');
+  t.genres.includes(RECORDER_GENRE) ||
+  t.genres.some(g => MEMO_GENRE.test(g.trim())) ||
+  MEMO_FOLDERS.test(t.rel || '');
 
 // A memo's year from its file name's timestamp: 20231215_093012, 2023-12-15 09.30, Recording 2023.12.15,
 // VID_20231215, 15-12-2023, a Unix time (1702650000, or in ms), a year alone (Memo 2019); else the file's time
@@ -159,11 +163,18 @@ export function Browser({
   playingRel,
   reveal,
   onDeleteRecording,
+  onEditTags,
+  onRename,
+  onTrash,
 }: {
   library: Library;
   playingRel?: string;
   reveal?: Reveal;
   onDeleteRecording?: (recording: Recording) => void; // (App.tsx: asked, then gone)
+  // a server's songs changed there (it gave this phone write rights: library.write): App.tsx asks, sends, shows
+  onEditTags?: (tracks: Track[], title: string) => void;
+  onRename?: (track: Track) => void;
+  onTrash?: (tracks: Track[], title: string) => void;
 }) {
   const p = usePalette();
   const [mode, setMode] = useState<Mode>('artist');
@@ -386,6 +397,7 @@ export function Browser({
       ['Play next', () => enqueue(library, tracks, true)],
       ['Add to queue', () => enqueue(library, tracks, false)],
       ...keepMenu(tracks),
+      ...changeMenu(tracks, node),
       ...(recording && onDeleteRecording
         ? ([['Delete recording…', () => onDeleteRecording(recording)]] as [
             string,
@@ -393,6 +405,36 @@ export function Browser({
           ][])
         : []),
     ]);
+  };
+
+  // a server's songs that it lets this phone change (library.write): their tags, a song's name
+  const changeMenu = (all: Track[], node: Node): [string, () => void][] => {
+    const tracks = all.filter(t => !t.origin); // (this device's memos shown here: not the server's)
+    if (
+      !library.write ||
+      library.kind === 'local' ||
+      library.kind === 'saved' ||
+      !tracks.length
+    ) {
+      return [];
+    }
+    const items: [string, () => void][] = [];
+    if (onEditTags) {
+      items.push([
+        tracks.length > 1 ? `Edit tags (${tracks.length})…` : 'Edit tags…',
+        () => onEditTags(tracks, node.name.trim()),
+      ]);
+    }
+    if (onRename && node.track && !node.track.origin) {
+      items.push(['Rename…', () => onRename(node.track!)]);
+    }
+    if (onTrash) {
+      items.push([
+        tracks.length > 1 ? `Delete (${tracks.length})…` : 'Delete…',
+        () => onTrash(tracks, node.name.trim()),
+      ]);
+    }
+    return items;
   };
 
   // a LAN library's songs saved on the phone (saved.ts), or taken off it again

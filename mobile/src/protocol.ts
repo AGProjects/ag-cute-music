@@ -101,6 +101,7 @@ export type Library = {
   lan?: string; // reached through a public address: its address on the LAN
   lanUrls?: string[]; // its addresses on the LAN, as it tells them (once this phone is allowed)
   parts?: Part[]; // the libraries the server shares (several: chosen in Libraries; settings parts)
+  write?: boolean; // the server lets this phone change its songs (tags, names: /info access write; POST /tags, /rename)
   savedFrom?: string; // a saved library: the id of the LAN library its songs come from
 };
 
@@ -327,6 +328,7 @@ export type Access = {
   state: 'approved' | 'allowed' | 'pending' | 'denied' | 'revoked';
   number?: number | null;
   message?: string;
+  write?: boolean; // may change the songs (ag-cute-music --write number there)
 };
 export const accessOf = (address: string): Promise<Access | undefined> =>
   info(address, 4000)
@@ -385,9 +387,64 @@ export async function fetchLibrary(
     public: publicUrls(data.public || about?.public),
     lanUrls: publicUrls(data.lan || about?.lan),
     parts: Array.isArray(data.libraries) ? data.libraries : about?.libraries,
+    write: !!about?.access?.write,
     tracks,
   };
 }
+
+// A song's tags or name changed on the server that has it (write rights there: cutemusic/sharing.py POST /tags,
+// /rename): the song as it is now ({ok, track, path?}), else {ok: false, error} (read only: its message)
+export type Changed = {
+  ok: boolean;
+  error?: string;
+  track?: Track;
+  path?: string;
+};
+async function post(
+  address: string,
+  endpoint: string,
+  body: any,
+): Promise<Changed> {
+  await ready;
+  try {
+    const response = await fetch(withClient(`${address}${endpoint}`), {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-AGCuteMusic-Client-Id': clientId,
+        'X-AGCuteMusic-Client': encodeURIComponent(deviceName()),
+        'X-AGCuteMusic-Device': encodeURIComponent(deviceDescription()),
+      },
+      body: JSON.stringify(body),
+    });
+    const answer = await response.json().catch(() => ({}));
+    if (!response.ok || !answer.ok) {
+      return {
+        ok: false,
+        error: answer.message || answer.error || `HTTP ${response.status}`,
+      };
+    }
+    return {
+      ok: true,
+      track: answer.track ? toTrack(answer.track) || undefined : undefined,
+      path: answer.path,
+    };
+  } catch (e: any) {
+    return { ok: false, error: String(e?.message || e) };
+  }
+}
+// changes: {title, artist, albumartist, album, genre ("a; b"), year, track, disc}: '' removes the tag
+export const editTags = (
+  library: Library,
+  rel: string,
+  changes: Record<string, string>,
+) => post(library.address, '/tags', { ...changes, path: rel });
+// the song moved to its music folder's Trash there (put back by hand; Empty Trash there deletes it), out of its library
+export const trashSong = (library: Library, rel: string) =>
+  post(library.address, '/trash', { path: rel });
+// name: the file's new name in its folder (its extension kept)
+export const renameSong = (library: Library, rel: string, name: string) =>
+  post(library.address, '/rename', { path: rel, name });
 
 export function fileUrl(library: Library, rel: string): string {
   if (isLocal(library)) {

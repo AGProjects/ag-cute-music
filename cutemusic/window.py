@@ -493,6 +493,7 @@ class MainWindow(QMainWindow):
         self.browser.edit_tags.connect(self.edit_tags)
         self.browser.set_colors.connect(self.set_colors)
         self.browser.trash.connect(self.move_to_trash)
+        self.browser.rename.connect(self.rename_track)
         self.discovery.changed.connect(self._libraries_found)
         self.discovery.start()
         self.player_sync.start()
@@ -1454,8 +1455,18 @@ class MainWindow(QMainWindow):
         """Year, artist, album of tracks written in their files (tagedit.py); the queue follows, the library is
         read again (only the files changed) and the first of them selected in it."""
         from cutemusic.tagedit import TagEditor
-        genres = {genre for track in self.local_tracks for genre in (track.get('genres') or [])}
-        dialog = TagEditor(tracks, title, self, genres)
+        writer = None       # this computer's songs: written here (tagedit's own)
+        if tracks and tracks[0].get('remote'):
+            # another computer's songs (it gave this one write rights): sent to it, written there
+            from cutemusic.sharing import post
+
+            def remote_writer(track, changes):
+                answer = post(track['remote'], '/tags', dict(changes, path=track['rel']))
+                return None if answer.get('ok') else answer.get('error') or 'refused'
+            writer = remote_writer
+        known = self.browser.tracks if writer is not None else self.local_tracks
+        genres = {genre for track in known for genre in (track.get('genres') or [])}
+        dialog = TagEditor(tracks, title, self, genres, writer)
         dialog.edited.connect(self._tags_edited)
         dialog.exec()
 
@@ -1509,9 +1520,50 @@ class MainWindow(QMainWindow):
                     track[key] = edited[track.path].get(key)
         self._save_queue()
         self._reveal = tracks[0]
-        self.browser.rebuild()
+        self.browser.tags_changed()     # (a genre new: in the Genre filter at once)
         self._reveal_track()
-        self.scanner.scan(self.root)
+        if not any(track.get('remote') for track in tracks):      # (another computer's: it read them again itself)
+            self.scanner.scan(self.root)
+
+    def rename_track(self, track):
+        """A song renamed in its folder (Rename...): this computer's here (library.rename_song), another computer's
+        by it (write rights there: sharing.post /rename); the queue follows, the library shown again."""
+        from PyQt6.QtWidgets import QInputDialog, QMessageBox
+        old_name = os.path.basename(track.get('rel') or track.path)
+        base = os.path.splitext(old_name)[0]
+        name, ok = QInputDialog.getText(self, 'Rename', f'New name of "{old_name}" (its folder and extension kept):',
+                                        text=base)
+        name = name.strip()
+        if not ok or not name or name == base:
+            return
+        old_path = track.path
+        if track.get('remote'):
+            from cutemusic.sharing import cache_root, post
+            answer = post(track['remote'], '/rename', dict(path=track['rel'], name=name))
+            if not answer.get('ok'):
+                QMessageBox.warning(self, 'Rename', f'{old_name}: {answer.get("error") or "refused"}')
+                return
+            rel = answer['path']
+            identifier = (self.remote or {}).get('id') or track.get('library') or ''
+            changes = dict(rel=rel, path=os.path.join(cache_root(identifier), *rel.split('/')))
+            told = answer.get('track') or {}
+            changes.update({key: told[key] for key in ('title', 'artist', 'albumartist', 'album', 'genres', 'year', 'track',
+                                                       'disc') if key in told})
+            log.info(f'[sharing] renamed {track["rel"]} -> {rel} on {track["remote"]}')
+        else:
+            from cutemusic.library import rename_song
+            target, error = rename_song(old_path, name)
+            if error:
+                QMessageBox.warning(self, 'Rename', f'{old_name}: {error}')
+                return
+            changes = dict(path=target)
+            log.info(f'[library] renamed {old_path} -> {target}')
+        for queued in [track] + [queued for queued in self.queue.tracks if queued.path == old_path and queued is not track]:
+            queued.update(changes)
+        self._save_queue()
+        self.browser.tags_changed()
+        if not track.get('remote'):
+            self.scanner.scan(self.root)
 
     def move_to_trash(self, tracks, title):
         """Songs moved to the Trash in the music folder (trash.py), once confirmed: out of the queue, the library read
@@ -1519,6 +1571,8 @@ class MainWindow(QMainWindow):
         from cutemusic.trash import move_to_trash
         if self.web_token is not None:      # a token's songs: removed (web.py), not the music folder's Trash
             return self._web_remove(tracks)
+        if tracks and all(track.get('remote') for track in tracks) and self.browser.remote_write:
+            return self._trash_remote(tracks, title)      # another computer's, that lets this one change them
         tracks = [track for track in tracks if not track.get('remote')]
         if not tracks:
             return
@@ -1551,6 +1605,44 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, 'Move to Trash', f'{len(errors)} not moved:\n\n' + '\n'.join(errors[:10]) +
                                 ('\n...' if len(errors) > 10 else ''))
         self.scanner.scan(self.root)
+
+    def _trash_remote(self, tracks, title):
+        """Another computer's songs moved to its own Trash (write rights there: sharing.post /trash), once confirmed:
+        out of the queue and of the library shown."""
+        from cutemusic.sharing import post
+        count = f'{len(tracks)} song' + ('s' if len(tracks) != 1 else '')
+        name = (self.remote or {}).get('name') or 'the other computer'
+        what = f'"{title}"' if len(tracks) == 1 else count
+        box = QMessageBox(QMessageBox.Icon.Question, 'Move to Trash', f'Move {what} to the Trash on {name}?', parent=self)
+        box.setInformativeText('They are taken out of its library, into the Trash in its music folder '
+                               '(File -> Empty Trash there deletes them for good).')
+        box.setDetailedText('\n'.join(track['rel'] for track in tracks))
+        move = box.addButton('Move to Trash', QMessageBox.ButtonRole.DestructiveRole)
+        box.addButton(QMessageBox.StandardButton.Cancel)
+        box.setDefaultButton(move)
+        box.exec()
+        if box.clickedButton() is not move:
+            return
+        gone, errors = set(), []
+        for track in tracks:
+            answer = post(track['remote'], '/trash', dict(path=track['rel']))
+            if answer.get('ok'):
+                gone.add(track.path)
+            else:
+                errors.append(f'{track["rel"]}: {answer.get("error") or "refused"}')
+        log.info(f'[sharing] {len(gone)} songs moved to the Trash on {name}' + (f', {len(errors)} not' if errors else ''))
+        queued = [index for index, track in enumerate(self.queue.tracks) if track.path in gone]
+        if queued:
+            if self.queue.current is not None and self.queue.current.path in gone:
+                self.player.stop()
+            self._remove_from_queue(queued)
+        self.remote_tracks = [track for track in self.remote_tracks if track.path not in gone]
+        self.browser.tracks = [track for track in self.browser.tracks if track.path not in gone]
+        self.browser.tags_changed()
+        self.browser.status.setText(f'{len(gone)} song' + ('s' if len(gone) != 1 else '') + f' moved to the Trash on {name}')
+        if errors:
+            QMessageBox.warning(self, 'Move to Trash', f'{len(errors)} not moved:\n\n' + '\n'.join(errors[:10]) +
+                                ('\n...' if len(errors) > 10 else ''))
 
     def _update_trash_action(self):
         from cutemusic.trash import trash_contents
@@ -2218,7 +2310,7 @@ class MainWindow(QMainWindow):
         self.browser.status.setText(f'Reading the library of {library["name"]}...')
         self._access_timer.stop()
         import threading
-        from cutemusic.sharing import AccessRefused, addresses_to_try, chosen_parts, fetch_library, on_lan, roaming
+        from cutemusic.sharing import AccessRefused, access_of, addresses_to_try, chosen_parts, fetch_library, on_lan, roaming
         tried = addresses_to_try(library)
         parts = chosen_parts(library.get('id'))
         mode = roaming(library.get('id'))
@@ -2241,8 +2333,11 @@ class MainWindow(QMainWindow):
                 told = read['lan'] if all(on_lan(url) for url in read['lan']) else []
                 lan = next((url for url in [library.get('lan'), library['address']] if url and url not in public and on_lan(url)),
                            None) or (told or [None])[0]
+                # whether it lets this computer change its songs (write rights there: ag-cute-music --write N)
+                write = bool((access_of(address) or {}).get('write'))
                 util.call_in_gui_thread(self._remote_library, dict(library, name=read['name'], id=read['id'], address=address,
-                                                                   public=public, lan=lan or address, parts=read['parts']),
+                                                                   public=public, lan=lan or address, parts=read['parts'],
+                                                                   write=write),
                                         read['tracks'], None)
                 return
             if not tried:
@@ -2273,6 +2368,7 @@ class MainWindow(QMainWindow):
         self._libraries_found(list(self.discovery.libraries.values()))
         self.remote = library
         self.remote_tracks = tracks
+        self.browser.remote_write = bool(library.get('write'))
         self._resolver = None
         self.browser.source.set_current(library)
         self.browser.set_tracks(tracks, cache_root(library['id']))

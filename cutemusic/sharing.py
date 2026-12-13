@@ -27,6 +27,8 @@ artists, albums or songs into their own music folder.
                                 {ok: false, error}
     POST /rename                {path, name}: the song renamed in its folder (its extension kept when name has none;
                                 its .lrc/.txt with it); {ok, path, track}, else {ok: false, error}
+    POST /trash                 {path}: the song moved to its music folder's Trash (trash.py: put back by hand, File ->
+                                Empty Trash there deletes it), out of the library; {ok}, else {ok: false, error}
   The POSTs need write rights (access.py: --write N; this computer always): a client without gets 403
   {error: 'read-only', message}. /info's access tells a client whether it has them (write).
   Only files under the music folder, of those kinds. Who may use it: access.py (approval off, as by default: anyone
@@ -71,7 +73,7 @@ except ImportError:
     zeroconf = None
 
 
-__all__ = ['LibraryServer', 'Discovery', 'Downloader', 'fetch_library', 'library_id', 'library_name', 'PORT']
+__all__ = ['LibraryServer', 'Discovery', 'Downloader', 'fetch_library', 'library_id', 'library_name', 'post', 'PORT']
 
 
 SERVICE = '_agcutemusic._tcp.local.'
@@ -85,7 +87,7 @@ CLIENT_HEADER = 'X-AGCuteMusic-Client'      # user@computer (the phone: its name
 CLIENT_ID_HEADER = 'X-AGCuteMusic-Client-Id'        # the installation's id (also ?client=<id>)
 DEVICE_HEADER = 'X-AGCuteMusic-Device'      # what it is: "Linux, x86_64", "Pixel 7, Android 14"
 CHUNK = 256 * 1024
-ENDPOINTS = ['info', 'library', 'file', 'file/', 'extras', 'cover', 'lyrics', 'levels', 'fileinfo', 'tags', 'rename']     # /info tells them (the mobile app)
+ENDPOINTS = ['info', 'library', 'file', 'file/', 'extras', 'cover', 'lyrics', 'levels', 'fileinfo', 'tags', 'rename', 'trash']     # /info tells them (the mobile app)
 MAX_BODY = 64 * 1024        # a POST's JSON at most
 TYPES = {'.mp3': 'audio/mpeg', '.flac': 'audio/flac', '.ogg': 'audio/ogg', '.oga': 'audio/ogg', '.opus': 'audio/ogg',
          '.m4a': 'audio/mp4', '.mp4': 'audio/mp4', '.aac': 'audio/aac', '.alac': 'audio/mp4', '.wav': 'audio/wav',
@@ -247,7 +249,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_POST(self):
-        """/tags, /rename: a song's file changed, by a client given write rights (read only: 403)."""
+        """/tags, /rename, /trash: a song's file changed, by a client given write rights (read only: 403)."""
         url = urllib.parse.urlsplit(self.path)
         query = urllib.parse.parse_qs(url.query)
         library = self.server.library
@@ -270,7 +272,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         if refused is not None:
             self._refuse(refused)
             return
-        if url.path not in ('/tags', '/rename'):
+        if url.path not in ('/tags', '/rename', '/trash'):
             self.send_error(404)
             return
         if not self._may_write():
@@ -287,13 +289,15 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         try:
             if url.path == '/tags':
                 answer = library.retag(path, {field: asked[field] for field in asked if field != 'path'})
+            elif url.path == '/trash':
+                answer = library.trash(path)
             else:
                 answer = library.rename(path, str(asked.get('name') or ''))
         except (BrokenPipeError, ConnectionResetError):
             return
         if answer.get('ok'):
             log.info(f'[sharing] {self._who()} {url.path[1:]} {relative}'
-                     + (f' -> {answer["path"]}' if url.path == '/rename' else
+                     + (f' -> {answer["path"]}' if url.path == '/rename' else ': to the Trash' if url.path == '/trash' else
                         ': ' + ', '.join(f'{k} {v!r}' for k, v in asked.items() if k != 'path')))
         else:
             log.warning(f'[sharing] {self._who()} {url.path[1:]} {relative}: {answer.get("error")}')
@@ -672,35 +676,36 @@ class LibraryServer(object):
         return dict(ok=True, track=self._replaced(path, track))
 
     def rename(self, path, name):
-        """POST /rename: path renamed name in its folder (its extension kept when name has none; its .lrc/.txt
-        renamed with it); never over another file, never out of its folder. {ok, path, track}."""
-        from cutemusic.library import read_track
-        name = name.strip()
-        if not name or name in ('.', '..') or '/' in name or '\\' in name or name.startswith('.') or '\0' in name:
-            return dict(ok=False, error='not a file name')
-        extension = os.path.splitext(path)[1]
-        if os.path.splitext(name)[1].lower() != extension.lower():
-            name += extension
-        target = os.path.join(os.path.dirname(path), name)
-        if target == path:
-            return dict(ok=False, error='the same name')
-        if os.path.exists(target):
-            return dict(ok=False, error=f'{name} is there already')
-        try:
-            os.rename(path, target)
-        except OSError as e:
-            return dict(ok=False, error=e.strerror or str(e))
-        base, new_base = os.path.splitext(path)[0], os.path.splitext(target)[0]
-        for sidecar in SIDECARS:
-            if os.path.isfile(base + sidecar) and not os.path.exists(new_base + sidecar):
-                try:
-                    os.rename(base + sidecar, new_base + sidecar)
-                except OSError as e:
-                    log.warning(f'[sharing] {base + sidecar}: {e}')
+        """POST /rename: library.rename_song (in its folder, its .lrc/.txt with it, never over another file), the
+        track read again. {ok, path, track}."""
+        from cutemusic.library import read_track, rename_song
+        target, error = rename_song(path, name)
+        if error:
+            return dict(ok=False, error=error)
         library, folder = self._folder_of(target)
         track = read_track(target, folder or os.path.dirname(target), durations=False)
         told = self._replaced(path, track)
-        return dict(ok=True, path=told['path'] if told else name, track=told)
+        return dict(ok=True, path=told['path'] if told else os.path.basename(target), track=told)
+
+    def trash(self, path):
+        """POST /trash: path moved to its music folder's Trash (trash.py), out of the library. {ok}."""
+        from cutemusic.trash import move_to_trash
+        _, folder = self._folder_of(path)
+        if not folder:
+            return dict(ok=False, error='not in a library')
+        moved, errors = move_to_trash([path], folder)
+        if not moved:
+            return dict(ok=False, error=errors[0] if errors else 'not moved')
+        with self._lock:
+            for name, (root, tracks) in self.libraries.items():
+                kept = [track for track in tracks if track.path != path and os.path.realpath(track.path) != path]
+                if len(kept) != len(tracks):
+                    self.libraries[name] = (root, kept)
+            self._shared, self._by_path = None, None
+        self._write_status()
+        if self.on_changed is not None:
+            util.call_in_gui_thread(self.on_changed, [path])
+        return dict(ok=True)
 
     def shared_tracks(self, chosen=None):
         """The tracks as told (chosen: of these libraries only; None, all)."""
@@ -950,6 +955,27 @@ def _get(address, endpoint, _headers=None, _timeout=TIMEOUT, **params):
             if message:
                 raise AccessRefused(message) from None
         raise
+
+
+def post(address, endpoint, body, timeout=TIMEOUT):
+    """A POST of body (JSON) to the library at address (/tags, /rename: write rights there): its answer, {ok, ...},
+    else {ok: false, error} (read only: its message, as the window shows it)."""
+    headers = {'User-Agent': f'AGCuteMusic/{__version__}', CLIENT_ID_HEADER: library_id(),
+               CLIENT_HEADER: urllib.parse.quote(_whoami()), DEVICE_HEADER: urllib.parse.quote(_device()),
+               'Content-Type': 'application/json'}
+    request = urllib.request.Request(address.rstrip('/') + endpoint, data=json.dumps(body).encode('utf-8'),
+                                     headers=headers, method='POST')
+    try:
+        with _opener.open(request, timeout=timeout) as response:
+            return json.loads(response.read())
+    except urllib.error.HTTPError as e:
+        try:
+            answer = json.loads(e.read())
+        except (OSError, ValueError):
+            answer = {}
+        return dict(ok=False, error=answer.get('message') or answer.get('error') or f'HTTP {e.code}')
+    except (OSError, ValueError) as e:
+        return dict(ok=False, error=str(getattr(e, 'reason', None) or e))
 
 
 class AccessRefused(OSError):

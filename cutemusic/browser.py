@@ -633,11 +633,13 @@ class Browser(QWidget):
     set_colors = pyqtSignal(list, str, bool)    # (tracks, a color, on): right-click -> a dot (written in their files)
     edit_tags = pyqtSignal(list, str)           # (tracks, what they are: the item's name): Edit metadata...
     trash = pyqtSignal(list, str)               # (tracks, what they are): Move to Trash (Delete), confirmed by the window
+    rename = pyqtSignal(object)                 # (a track): Rename... (this computer's, or a library's that lets this one change it)
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.tracks = []
         self.root = ''
+        self.remote_write = False       # the library on the LAN shown lets this computer change its songs (/info: write)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(6, 6, 0, 6)
         top = QHBoxLayout()         # whose library, then the views; the filter under them, the full width
@@ -780,6 +782,12 @@ class Browser(QWidget):
         self.tracks = tracks
         self.root = root
         self.genres.set_genres({genre for track in tracks for genre in (track.get('genres') or [UNKNOWN_GENRE])})
+        self.rebuild()
+
+    def tags_changed(self):
+        """Songs' tags edited in place (Edit metadata..., Rename...): the genres offered as they are now (a genre
+        new or gone), the tree drawn again."""
+        self.genres.set_genres({genre for track in self.tracks for genre in (track.get('genres') or [UNKNOWN_GENRE])})
         self.rebuild()
 
     def has_filters(self):
@@ -1249,14 +1257,18 @@ class Browser(QWidget):
                 menu.addAction('Go to artist', lambda checked=False, track=track: self.go_to(track, 'artist'))
         track = clicked
         menu.addSeparator()
-        if not any(track.get('remote') for track in tracks):
+        remote = any(track.get('remote') for track in tracks)
+        # this computer's songs; another's when it gave this one write rights (sharing.py POST /tags, /rename)
+        if not remote or (self.remote_write and all(track.get('remote') for track in tracks)):
             # the song, or the album (artist, year, folder) clicked on: its songs; else the selection
             if item is not None and item.isSelected() and len(self.tree.selectedItems()) == 1:
                 title = item.text(0) if track is None else track.display_title
             else:
                 title = f'{len(tracks)} songs selected'
             menu.addAction('Edit metadata...', lambda: self.edit_tags.emit(tracks, title))
-            if self.delete is None:
+            if len(tracks) == 1:
+                menu.addAction('Rename...', lambda: self.rename.emit(tracks[0]))
+            if self.delete is None:     # (another computer's: into its own Trash, sharing.py POST /trash)
                 menu.addAction('Move to Trash...', lambda: self.trash.emit(tracks, title))
         if any(track.get('remote') for track in tracks):
             menu.addAction(f'Copy to this computer ({len(tracks)} track' + ('s' if len(tracks) != 1 else '') + ')',

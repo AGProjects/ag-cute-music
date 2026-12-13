@@ -23,6 +23,7 @@ import {
   Image,
   Modal,
   Pressable,
+  ScrollView,
   StyleSheet,
   Switch,
   Text,
@@ -163,9 +164,15 @@ function roomFor(bytes: number, profile: Profile, channels: number) {
     : `${minutes} min`;
 }
 
-// Fields asked for: a recording's name and album; the calibration (one, a number)
-type Field = { label: string; initial: string; numeric?: boolean };
-function Prompt({
+// Fields asked for: a recording's name and album; the calibration (one, a number); a song's tags (App.tsx: the
+// library's Edit tags…, Rename…). placeholder: shown while empty (several songs that differ: "Multiple values")
+export type Field = {
+  label: string;
+  initial: string;
+  numeric?: boolean;
+  placeholder?: string;
+};
+export function Prompt({
   title,
   message,
   fields,
@@ -181,6 +188,7 @@ function Prompt({
   onDone: (values: string[] | null, option: boolean) => void;
 }) {
   const p = usePalette();
+  const { height } = useWindowDimensions();
   const [values, setValues] = useState(fields.map(f => f.initial));
   const [on, setOn] = useState(!!option?.initial);
   return (
@@ -197,35 +205,43 @@ function Prompt({
               {message}
             </Text>
           )}
-          {fields.map((field, i) => (
-            <View key={field.label}>
-              {fields.length > 1 && (
-                <Text style={[styles.fieldLabel, { color: p.dim }]}>
-                  {field.label}
-                </Text>
-              )}
-              <TextInput
-                autoFocus={i === 0}
-                selectTextOnFocus
-                value={values[i]}
-                onChangeText={text =>
-                  setValues(values.map((v, j) => (j === i ? text : v)))
-                }
-                keyboardType={field.numeric ? 'numeric' : 'default'}
-                onSubmitEditing={() =>
-                  i === fields.length - 1 && onDone(values, on)
-                }
-                style={[
-                  styles.input,
-                  {
-                    color: p.text,
-                    borderColor: p.line,
-                    backgroundColor: p.base,
-                  },
-                ]}
-              />
-            </View>
-          ))}
+          {/* (many fields, a song's tags: scrolled, the buttons kept in sight) */}
+          <ScrollView
+            style={{ maxHeight: height * 0.5 }}
+            keyboardShouldPersistTaps="handled"
+          >
+            {fields.map((field, i) => (
+              <View key={field.label}>
+                {fields.length > 1 && (
+                  <Text style={[styles.fieldLabel, { color: p.dim }]}>
+                    {field.label}
+                  </Text>
+                )}
+                <TextInput
+                  autoFocus={i === 0}
+                  selectTextOnFocus
+                  value={values[i]}
+                  onChangeText={text =>
+                    setValues(values.map((v, j) => (j === i ? text : v)))
+                  }
+                  keyboardType={field.numeric ? 'numeric' : 'default'}
+                  placeholder={field.placeholder}
+                  placeholderTextColor={p.dim}
+                  onSubmitEditing={() =>
+                    i === fields.length - 1 && onDone(values, on)
+                  }
+                  style={[
+                    styles.input,
+                    {
+                      color: p.text,
+                      borderColor: p.line,
+                      backgroundColor: p.base,
+                    },
+                  ]}
+                />
+              </View>
+            ))}
+          </ScrollView>
           {!!option && (
             <View style={styles.option}>
               <Text style={[styles.optionText, { color: p.text }]}>
