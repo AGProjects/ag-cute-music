@@ -29,6 +29,8 @@ artists, albums or songs into their own music folder.
                                 its .lrc/.txt with it); {ok, path, track}, else {ok: false, error}
     POST /renamefolder          {path, name}: the folder of the song at path renamed (not a library's own folder); its
                                 songs read again: {ok, path: the folder's, tracks: [{old, track}]}, else {ok: false, error}
+    POST /markers               {path, markers: [[seconds, name]]}: written as the song's chapters (chapters.py), in place
+                                of the ones it had ([]: none); {ok, markers}, else {ok: false, error}
     PUT /upload?path=           the request's body written as the file at path (a song, its .lrc/.txt, an image; its folders
                                 made), never over another (409); a song added to the library: {ok, path, track?}
     POST /trash                 {path}: the song moved to its music folder's Trash (trash.py: put back by hand, File ->
@@ -91,7 +93,7 @@ CLIENT_HEADER = 'X-AGCuteMusic-Client'      # user@computer (the phone: its name
 CLIENT_ID_HEADER = 'X-AGCuteMusic-Client-Id'        # the installation's id (also ?client=<id>)
 DEVICE_HEADER = 'X-AGCuteMusic-Device'      # what it is: "Linux, x86_64", "Pixel 7, Android 14"
 CHUNK = 256 * 1024
-ENDPOINTS = ['info', 'library', 'file', 'file/', 'extras', 'cover', 'lyrics', 'levels', 'fileinfo', 'tags', 'rename', 'renamefolder', 'trash', 'upload']     # /info tells them (the mobile app)
+ENDPOINTS = ['info', 'library', 'file', 'file/', 'extras', 'cover', 'lyrics', 'levels', 'fileinfo', 'tags', 'rename', 'renamefolder', 'trash', 'upload', 'markers']     # /info tells them (the mobile app)
 MAX_BODY = 64 * 1024        # a POST's JSON at most
 MAX_UPLOAD = 4 << 30        # a PUT /upload's file at most
 UPLOADED = AUDIO_EXTENSIONS | set(IMAGE_EXTENSIONS) | {'.lrc', '.txt'}
@@ -316,7 +318,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         if refused is not None:
             self._refuse(refused)
             return
-        if url.path not in ('/tags', '/rename', '/renamefolder', '/trash'):
+        if url.path not in ('/tags', '/rename', '/renamefolder', '/trash', '/markers'):
             self.send_error(404)
             return
         if not self._may_write():
@@ -335,6 +337,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 answer = library.retag(path, {field: asked[field] for field in asked if field != 'path'})
             elif url.path == '/trash':
                 answer = library.trash(path)
+            elif url.path == '/markers':
+                answer = library.set_markers(path, asked.get('markers'))
             elif url.path == '/renamefolder':
                 answer = library.rename_folder(path, str(asked.get('name') or ''))
             else:
@@ -343,7 +347,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             return
         if answer.get('ok'):
             log.info(f'[sharing] {self._who()} {url.path[1:]} {relative}'
-                     + (f' -> {answer["path"]}' if url.path in ('/rename', '/renamefolder') else ': to the Trash' if url.path == '/trash' else
+                     + (f' -> {answer["path"]}' if url.path in ('/rename', '/renamefolder') else
+                        f': {len(answer["markers"])} markers' if url.path == '/markers' else ': to the Trash' if url.path == '/trash' else
                         ': ' + ', '.join(f'{k} {v!r}' for k, v in asked.items() if k != 'path')))
         else:
             log.warning(f'[sharing] {self._who()} {url.path[1:]} {relative}: {answer.get("error")}')
@@ -734,6 +739,21 @@ class LibraryServer(object):
         track = read_track(target, folder or os.path.dirname(target), durations=False)
         told = self._replaced(path, track)
         return dict(ok=True, path=told['path'] if told else os.path.basename(target), track=told)
+
+    def set_markers(self, path, markers):
+        """POST /markers: the song's markers (chapters.write_markers), in place of its own. {ok, markers}."""
+        from cutemusic.chapters import writable, write_markers
+        try:
+            markers = sorted((float(seconds), str(name)[:200]) for seconds, name in markers or [])
+        except (TypeError, ValueError):
+            return dict(ok=False, error='markers: [[seconds, name]]')
+        if len(markers) > 500 or any(seconds < 0 for seconds, _ in markers):
+            return dict(ok=False, error='markers: at most 500, from 0 s')
+        if not writable(path):
+            return dict(ok=False, error=f'no markers in a {os.path.splitext(path)[1]} file')
+        if not write_markers(path, markers):
+            return dict(ok=False, error='not written (its tags)')
+        return dict(ok=True, markers=[[seconds, name] for seconds, name in markers])
 
     def upload(self, relative, stream, length):
         """PUT /upload: length bytes of stream written as the file relative names (as told: <library>/... with

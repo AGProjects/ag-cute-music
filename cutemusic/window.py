@@ -500,6 +500,7 @@ class MainWindow(QMainWindow):
                                         (self.remote is not None and not self.remote.get('web') and
                                          self.browser.remote_write))
         self._adding = None
+        self.setWindowTitle(f"This computer — {APP_NAME}")     # (then the library shown: _show_library_title)
         self.discovery.changed.connect(self._libraries_found)
         self.discovery.start()
         self.player_sync.start()
@@ -508,6 +509,7 @@ class MainWindow(QMainWindow):
         sonos.refresh()             # the Sonos rooms (sonos.py), for the output menus
         self.player_discovery.changed.connect(lambda players: self._fill_follow_menu())
         self.mirror.following.connect(lambda name: self._fill_follow_menu())
+        self.mirror.following.connect(self._show_following)
         # the cover view shows what is picked in the library, also while something else plays (until the next track)
         self.browser.selected.connect(lambda track, lines: self.visuals.cover.show_track(track, lines))
         self.browser.set_font_step(self.browser.font_step)      # A− A+ as left last time
@@ -600,8 +602,11 @@ class MainWindow(QMainWindow):
         self._markers = []          # [(seconds, name)]: MARK in the recording now, written as chapters when it stops
         from PyQt6.QtGui import QShortcut
         marker_key = QShortcut(QKeySequence('M'), self)     # M: MARK, while it records (not taken from a text field)
-        marker_key.activated.connect(lambda: self._add_marker() if self.recorder.recording else None)
+        marker_key.activated.connect(lambda: self._add_marker() if self.recorder.recording else
+                                     self._add_marker_at(self._position_seconds, ask=False))     # (else: on what plays)
         # [ and ]: the previous and the next marker of what plays (its chapters, on the play bar)
+        # Ctrl+Shift+W: the widget under the pointer and its parents, logged (what draws something unexpected there)
+        QShortcut(QKeySequence('Ctrl+Shift+W'), self).activated.connect(self._log_widget_under_pointer)
         QShortcut(QKeySequence('['), self).activated.connect(lambda: self._jump_marker(-1))
         QShortcut(QKeySequence(']'), self).activated.connect(lambda: self._jump_marker(1))
         # - and + (= too, + unshifted on most layouts): in full screen, the amplifier smaller or bigger (as its - +)
@@ -1088,6 +1093,8 @@ class MainWindow(QMainWindow):
         self.seek_slider = MarkerSlider()           # (a recording's markers on it: ticks, a click jumps, a right-click renames)
         self.seek_slider.marker_clicked.connect(self._marker_clicked)
         self.seek_slider.marker_rename.connect(self._rename_marker)
+        self.seek_slider.marker_delete.connect(self._delete_marker)
+        self.seek_slider.marker_add.connect(self._add_marker_at)
         self.seek_slider.setRange(0, 0)
         self.seek_slider.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.seek_slider.sliderPressed.connect(lambda: setattr(self, '_seeking', True))
@@ -1572,22 +1579,91 @@ class MainWindow(QMainWindow):
             self.scanner.scan(self.root)
 
     def add_files(self, paths, target):
-        """Files and folders added to the library shown (adding.py: copied in, never over another file): this
-        computer's, into its folder; another computer's, sent to it (write rights there). In a thread, its window
-        (adding.ProgressWindow) and the status bar telling how far; the library read again after."""
+        """Files and folders dropped on the library shown, or Add Files...: looked at first (adding.analyze, in a
+        thread: their tags, where each would go, what is there already or looks like a song the library has), shown
+        (adding.PreviewWindow) to tick what goes; only then copied (_copy_files)."""
         import threading
-        from cutemusic.adding import Cancelled, ProgressWindow, copy_in, plan
+        from cutemusic.adding import PreviewWindow, _key, analyze
         if self._adding is not None:        # one at a time: the one going shown
             self._adding.show()
             self._adding.raise_()
             return
         remote = self.remote
+        root = self.root
+        name = remote['name'] if remote is not None else 'this computer'
+        where = (f'into {target}' if target else 'at the top' if target == '' else 'into folders by their tags')
+        if remote is not None:
+            there = {track.get('rel') for track in self.remote_tracks}
+            exists = there.__contains__
+        else:
+            exists = lambda relative: os.path.lexists(os.path.join(root, *relative.split('/')))   # noqa: E731
+        known = {}
+        for track in (self.remote_tracks if remote is not None else self.local_tracks):
+            if track.get('title'):
+                known.setdefault((_key(track['title']), _key(track.get('artist') or track.get('albumartist'))),
+                                 f'{track.get("artist") or "?"} \u2013 {track["title"]}')
+        self._adding = True
+        self.browser.status.setText(f'Looking at {len(paths)} item' + ('s' if len(paths) != 1 else '') + '...')
+
+        def say(done, count):
+            if done % 20 == 0:
+                util.call_in_gui_thread(self.browser.status.setText, f'Reading the tags: {done} of {count}...')
+
+        def work():
+            try:
+                parts = [part['name'] for part in (remote or {}).get('parts') or []] if remote is not None else None
+                items, ignored = analyze(paths, target, exists, known, say, parts)
+            except Exception as e:      # (a file that went away, unreadable)
+                log.warning(f'[library] cannot look at {paths}: {e}')
+                items, ignored = [], []
+            util.call_in_gui_thread(show, items, ignored)
+
+        def show(items, ignored):
+            from PyQt6.QtWidgets import QMessageBox
+            from cutemusic.adding import chosen
+            self._adding = None
+            self.browser.status.setText('')
+            log.info(f'[library] to add to {name} ({where}): {sum(1 for i in items if i["song"])} songs, '
+                     f'{len(ignored)} files left out')
+            proposed = [item['checked'] for item in items]
+            proposed_tags = [dict(item.get('tags') or {}) for item in items]
+            if not any(item['song'] for item in items):
+                QMessageBox.information(self, 'Add Files', 'No songs there' + (f' ({len(ignored)} other files, left out)'
+                                                                              if ignored else '') + '.')
+                return
+            from cutemusic.adding import describe
+            for line in describe(items, ignored, f'preview: adding to {name} {where} ({len(paths)} dropped: '
+                                                  + ', '.join(paths[:5]) + (', ...' if len(paths) > 5 else '') + ')'):
+                log.info(line)
+            preview = PreviewWindow(name, where, items, ignored, self)
+            accepted = preview.exec() == PreviewWindow.DialogCode.Accepted
+            # what was changed in it (ticked, unticked), then what was decided
+            changed = [item for item, before in zip(items, proposed) if item['checked'] != before and item['song']]
+            for item in changed:
+                log.info(f'[import]   {"ticked" if item["checked"] else "unticked"} in the preview: {item["rel"]}'
+                         + (f' (look at: {", ".join(item["notes"])})' if item['notes'] else ''))
+            for item, before in zip(items, proposed_tags):
+                if (item.get('tags') or {}) != before:
+                    log.info(f'[import]   edited in the preview: {item["rel"]}: {before} -> {item.get("tags") or {}}')
+            log.info(f'[import] {"Add" if accepted else "Cancel"}: '
+                     f'{sum(1 for item in items if item["song"] and item["checked"])} songs ticked, {len(changed)} '
+                     f'changed in the preview' + (f', {len(chosen(items))} files to copy' if accepted else ''))
+            if not accepted:
+                return
+            self._copy_files(chosen(items), name, where)
+
+        threading.Thread(target=work, name='look at files', daemon=True).start()
+
+    def _copy_files(self, jobs, name, where):
+        """The files ticked (jobs: [(file, rel)]) copied into the library shown (adding.py: never over another
+        file): this computer's, into its folder; another computer's, sent to it (write rights there). In a thread,
+        its window (adding.ProgressWindow) and the status bar telling how far; the library read again after."""
+        import threading
+        from cutemusic.adding import Cancelled, ProgressWindow, copy_in
+        remote = self.remote
         address = ((self.remote_tracks[0].get('remote') if self.remote_tracks else None) or remote['address']) \
             if remote is not None else None
-        name = remote['name'] if remote is not None else 'this computer'
         root = self.root
-        where = (f'into {target}' if target else 'at the top' if target == '' else 'into folders by their tags') + \
-            f' ({len(paths)} item' + ('s' if len(paths) != 1 else '') + ' chosen)'
         stop = threading.Event()
         window = self._adding = ProgressWindow(name, where, stop.set, self)
         window.show()
@@ -1597,12 +1673,11 @@ class MainWindow(QMainWindow):
 
         def work():
             from cutemusic.sharing import upload
-            jobs = plan(paths, target)
-            sizes = [os.path.getsize(file) for file, _ in jobs]
+            sizes = [os.path.getsize(file) for file, _, _ in jobs]
             gui(window.planned, len(jobs), sum(sizes))
             done, added, skipped, errors = 0, 0, [], []
             log.info(f'[library] adding {len(jobs)} files to {name} ({where})')
-            for index, ((file, relative), size) in enumerate(zip(jobs, sizes)):
+            for index, ((file, relative, tags), size) in enumerate(zip(jobs, sizes)):
                 if stop.is_set():
                     break
                 base = done
@@ -1624,6 +1699,18 @@ class MainWindow(QMainWindow):
                             'there already' if answer.get('status') == 409 else answer.get('error')
                     else:
                         why = copy_in(file, root, relative, progress)
+                    if why is None and tags:        # (the copy's, never the file it came from)
+                        if remote is not None:
+                            from cutemusic.sharing import post
+                            tagged = post(address, '/tags', dict(tags, path=relative))
+                            untagged = None if tagged.get('ok') else tagged.get('error') or 'refused'
+                        else:
+                            from cutemusic.library import write_tags
+                            untagged = write_tags(os.path.join(root, *relative.split('/')), tags)
+                        if untagged:
+                            log.warning(f'[library] {relative}: added, not tagged {tags}: {untagged}')
+                        else:
+                            log.info(f'[library] {relative}: tagged {tags}')
                 except Cancelled:
                     gui(window.file_done, relative, 'error', 'stopped')
                     break
@@ -2444,12 +2531,14 @@ class MainWindow(QMainWindow):
             self.remote = None
             util.settings().remove('sharing/last')         # this computer's: shown again at the next start
             self.browser.source.set_current(None)
+            self._show_library_title()
             self.browser.set_tracks(self.local_tracks, self.root)
             self._show_negatives()
             return
         if library.get('web'):          # a token's songs sent from the web page (web.py)
             self.remote = library
             self.browser.source.set_current(library)
+            self._show_library_title()
             self._show_web()
             return
         self.browser.status.setText(f'Reading the library of {library["name"]}...')
@@ -2516,6 +2605,7 @@ class MainWindow(QMainWindow):
         self.browser.remote_write = bool(library.get('write'))
         self._resolver = None
         self.browser.source.set_current(library)
+        self._show_library_title()
         self.browser.set_tracks(tracks, cache_root(library['id']))
         self._show_negatives()
         self._reroute(library)
@@ -4033,10 +4123,84 @@ class MainWindow(QMainWindow):
         if target is not None:
             self._seek(target)
 
+    def _log_widget_under_pointer(self):
+        """[widgets] the widget under the mouse pointer, then its parents: class, name, geometry, visible, and its
+        siblings that overlap it (a stray one shown over the others)."""
+        from PyQt6.QtGui import QCursor
+        position = QCursor.pos()
+        widget = QApplication.widgetAt(position)
+        log.info(f'[widgets] under the pointer at {position.x()},{position.y()}: '
+                 f'{type(widget).__module__ + "." + type(widget).__name__ if widget else None}')
+        depth = 0
+        while widget is not None:
+            geometry = widget.geometry()
+            log.info(f'[widgets] {"  " * depth}{type(widget).__module__}.{type(widget).__name__} '
+                     f'{widget.objectName()!r} {geometry.x()},{geometry.y()} {geometry.width()}x{geometry.height()} '
+                     f'visible={widget.isVisible()} style={getattr(widget, "style", None) if isinstance(getattr(widget, "style", None), str) else "-"}')
+            parent = widget.parentWidget()
+            if parent is not None:
+                for sibling in parent.children():
+                    if sibling is not widget and hasattr(sibling, 'geometry') and hasattr(sibling, 'isVisible') and \
+                            sibling.isVisible() and sibling.geometry().intersects(geometry):
+                        g = sibling.geometry()
+                        log.info(f'[widgets] {"  " * depth}  overlapping: {type(sibling).__module__}.'
+                                 f'{type(sibling).__name__} {g.x()},{g.y()} {g.width()}x{g.height()}')
+            widget = parent
+            depth += 1
+
+    def _save_markers(self, track, markers, what):
+        """The markers of track written as its chapters (chapters.py): this computer's file; another computer's by
+        it (write rights there: sharing.post /markers), the copy fetched here too. Shown on the play bar; True when
+        written."""
+        from cutemusic.chapters import writable, write_markers
+        markers = sorted(markers)
+        if not writable(track.path):
+            QMessageBox.information(self, 'Markers', f'No markers in a {os.path.splitext(track.path)[1]} file.')
+            return False
+        if track.get('remote'):
+            from cutemusic.sharing import post
+            answer = post(track['remote'], '/markers', dict(path=track['rel'], markers=[[s, n] for s, n in markers]))
+            if not answer.get('ok'):
+                QMessageBox.warning(self, 'Markers', f'{track.display_title}: {answer.get("error") or "refused"}')
+                return False
+            if os.path.isfile(track.path):
+                write_markers(track.path, markers)      # (the copy played here: the same)
+        elif not write_markers(track.path, markers):
+            QMessageBox.warning(self, 'Markers', f'Cannot write the markers into {track.path}')
+            return False
+        if self.queue.current is track:
+            self.seek_slider.set_markers(markers)
+        log.info(f'[player] {track.get("rel") or track.path}: {what} ({len(markers)} markers)')
+        return True
+
+    def _add_marker_at(self, seconds, ask=True):
+        """A marker on the song playing at seconds (the groove's menu: its name asked; M: "Marker N", renamed
+        later), written into it."""
+        from PyQt6.QtWidgets import QInputDialog
+        from cutemusic.markers import format_time
+        track = self.queue.current
+        if track is None or seconds is None:
+            return
+        markers = list(self.seek_slider.markers)
+        name = f'Marker {len(markers) + 1}'
+        if ask:
+            name, ok = QInputDialog.getText(self, 'Add marker', f'Marker at {format_time(seconds)}:', text=name)
+            name = name.strip()
+            if not ok or not name:
+                return
+        self._save_markers(track, markers + [(float(seconds), name)], f'marker {name!r} added at {seconds:.1f} s')
+
+    def _delete_marker(self, index):
+        track = self.queue.current
+        markers = list(self.seek_slider.markers)
+        if track is None or not 0 <= index < len(markers):
+            return
+        seconds, name = markers.pop(index)
+        self._save_markers(track, markers, f'marker {name!r} at {seconds:.1f} s deleted')
+
     def _rename_marker(self, index):
         """Rename... on a marker's tick: its new name, written into the file's chapters."""
         from PyQt6.QtWidgets import QInputDialog
-        from cutemusic import recorder as _recorder
         track = self.queue.current
         markers = list(self.seek_slider.markers)
         if track is None or not 0 <= index < len(markers):
@@ -4047,11 +4211,7 @@ class MainWindow(QMainWindow):
         if not ok or not new or new == name:
             return
         markers[index] = (seconds, new)
-        if _recorder.write_markers(track.path, markers):
-            self.seek_slider.set_markers(markers)
-            log.info(f'[player] {track.path}: marker {index + 1} renamed {new!r}')
-        else:
-            QMessageBox.warning(self, 'Rename marker', f'Cannot write the markers into {track.path}')
+        self._save_markers(track, markers, f'marker {index + 1} renamed {new!r}')
 
     _tapes_back = None      # TAPES pressed: what the library showed before, for the next press
 
@@ -4676,9 +4836,14 @@ class MainWindow(QMainWindow):
         """The bar's title, artist and album (links), in the theme's text colour (written into the links: shown
         again when the theme changes, changeEvent)."""
         self._now_playing_shown = (track, ended)
+        following = self.mirror.entry['name'] if self.mirror.active and self.mirror.entry else None
+        # following another player: said first (what plays is its, the controls act on it)
+        lead = (f'<span style="color: {self.palette().color(self.palette().ColorRole.Highlight).name()}">'
+                f'\u21c4 Following {_html(following)}</span>' if following else '')
+        self.now_playing.setToolTip(f'Following {following}: its songs, play and pause, volume and output'
+                                    if following else '')
         if track is None:
-            self.now_playing.setText('')
-            self.setWindowTitle(APP_NAME)
+            self.now_playing.setText(lead)
             return
         artist = track.get('artist') or track.album_artist
         palette = self.now_playing.palette()
@@ -4689,11 +4854,27 @@ class MainWindow(QMainWindow):
         from cutemusic.colors import QCOLORS
         dots = ''.join(f'<span style="color: {QCOLORS[name].name()}">\u25cf</span>'
                        for name in (track.get('colors') or ()) if name in QCOLORS)
-        self.now_playing.setText((dots + '&nbsp;' if dots else '') +
+        self.now_playing.setText((lead + ' \u00b7 ' if lead else '') + (dots + '&nbsp;' if dots else '') +
                                  f'<a href="track" {link}><b>{_html(track.display_title)}</b></a>'
                                  f' — <a href="artist" {link}>{_html(artist)}</a>'
                                  + (f' · <a href="album" {link}>{_html(track["album"])}</a>' if track.get('album') else ''))
-        self.setWindowTitle(APP_NAME if ended else f'{track.display_title} — {artist} — {APP_NAME}')
+
+    def _show_library_title(self):
+        """The window's title: the library shown (as its source button names it), not the song playing (the bar);
+        the player followed, when one is."""
+        following = self.mirror.entry['name'] if self.mirror.active and self.mirror.entry else None
+        shown = self.browser.source.text()
+        parts = [part['name'] for part in (self.remote or {}).get('parts') or []]
+        if self.remote is not None and len(parts) > 1:     # a server sharing several: the one chosen, or how many
+            from cutemusic.sharing import chosen_parts
+            chosen = [name for name in chosen_parts(self.remote.get('id')) if name in parts] or parts
+            shown += f' - {chosen[0]}' if len(chosen) == 1 else f' - {len(chosen)} libraries'
+        self.setWindowTitle(shown + (f' — following {following}' if following else '') + f' — {APP_NAME}')
+
+    def _show_following(self, name):
+        """Following another player (name), or no more (''): said in the bar and the title."""
+        self._show_library_title()
+        self._show_now_playing(*getattr(self, '_now_playing_shown', (None, False)))
 
     # Where it was left: the queue, the track playing and the point in it (~/.ag-cute-music/queue.json)
 

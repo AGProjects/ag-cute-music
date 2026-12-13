@@ -22,7 +22,7 @@ from cutemusic.link import CAPS, FRAME_BYTES, QUANTUM, QUANTUM_BYTES, RATE, Link
 
 Gst = _player.Gst
 
-__all__ = ['Recorder', 'FileWriter']
+__all__ = ['Recorder', 'FileWriter', 'write_markers', 'read_markers']
 
 
 # encoders tried in turn: (element, extension)
@@ -253,58 +253,7 @@ def tag(path, title, artist, genre):
         return False
 
 
-def write_markers(path, markers, length=None):
-    """The markers ([(seconds, name)]) as chapters in the recording, in place of any it had: Vorbis comments in FLAC
-    (CHAPTER001=hh:mm:ss.mmm, CHAPTER001NAME), ID3 CHAP frames under a CTOC in MP3 (each to the next marker, the last
-    to length: None, the file's); none in WAV (no such tags). False when they could not be written."""
-    try:
-        import mutagen
-    except ImportError:
-        return False
-
-    def stamp(seconds):
-        milliseconds = int(round(seconds * 1000))
-        return f'{milliseconds // 3600000:02d}:{milliseconds // 60000 % 60:02d}:{milliseconds // 1000 % 60:02d}.{milliseconds % 1000:03d}'
-    try:
-        if path.endswith('.flac'):
-            from mutagen.flac import FLAC
-            audio = FLAC(path)
-            if audio.tags is None:
-                audio.add_tags()
-            for key in [key for key in audio.tags.keys() if key.upper().startswith('CHAPTER')]:
-                del audio.tags[key]
-            for number, (seconds, name) in enumerate(markers, 1):
-                audio[f'CHAPTER{number:03d}'] = stamp(seconds)
-                audio[f'CHAPTER{number:03d}NAME'] = name
-            audio.save()
-        elif path.endswith('.mp3'):
-            from mutagen.id3 import CHAP, CTOC, CTOCFlags, ID3, TIT2
-            from mutagen.mp3 import MP3
-            if length is None:
-                length = MP3(path).info.length
-            tags = ID3(path)
-            tags.delall('CHAP')
-            tags.delall('CTOC')
-            if markers:
-                ids = []
-                ends = [seconds for seconds, name in markers[1:]] + [max(length, markers[-1][0])]
-                for number, ((seconds, name), end) in enumerate(zip(markers, ends), 1):
-                    element = f'chp{number}'
-                    ids.append(element)
-                    tags.add(CHAP(element_id=element, start_time=int(seconds * 1000), end_time=int(end * 1000),
-                                  sub_frames=[TIT2(encoding=3, text=[name])]))
-                tags.add(CTOC(element_id='toc', flags=CTOCFlags.TOP_LEVEL | CTOCFlags.ORDERED, child_element_ids=ids,
-                              sub_frames=[TIT2(encoding=3, text=['Markers'])]))
-            tags.save(path)
-        else:
-            if markers:
-                log.info(f'[recorder] {path}: no chapters in this format, {len(markers)} markers not kept')
-            return False
-        log.info(f'[recorder] {path}: {len(markers)} markers as chapters ({", ".join(stamp(seconds) for seconds, name in markers)})')
-        return True
-    except Exception as e:
-        log.warning(f'[recorder] cannot write the markers into {path}: {e}')
-        return False
+from cutemusic.chapters import write_markers  # noqa: E402  (here before: chapters.py)
 
 
 VORBIS_COMMENTS = ('.flac', '.ogg', '.oga', '.opus')      # chapters as CHAPTERnnn / CHAPTERnnnNAME comments
@@ -318,39 +267,9 @@ def read_markers(path):
     file's table of contents (QuickTime chapter tracks, Matroska); [] for none, or a stream."""
     if not path or not os.path.isfile(path):      # (not a stream's)
         return []
+    from cutemusic.chapters import read_tag_markers
     lowered = path.lower()
-    markers = []
-    try:
-        import mutagen
-    except ImportError:
-        mutagen = None
-    if mutagen is not None:
-        try:
-            if lowered.endswith(VORBIS_COMMENTS):
-                tags = mutagen.File(path).tags or {}
-                keys = {key.upper(): key for key in tags.keys()}
-                numbers = sorted({key[7:10] for key in keys if key.startswith('CHAPTER') and key[7:10].isdigit() and len(key) == 10})
-                for number in numbers:
-                    value = (tags.get(keys[f'CHAPTER{number}']) or [''])[0]
-                    name_key = keys.get(f'CHAPTER{number}NAME')
-                    name = ((tags.get(name_key) if name_key else None) or [f'Chapter {int(number)}'])[0]
-                    try:
-                        hours, minutes, seconds = value.split(':')
-                        markers.append((int(hours) * 3600 + int(minutes) * 60 + float(seconds), name))
-                    except ValueError:
-                        continue
-            elif lowered.endswith('.mp3'):
-                from mutagen.id3 import ID3
-                for frame in ID3(path).getall('CHAP'):
-                    titles = [sub.text[0] for sub in frame.sub_frames.values() if getattr(sub, 'FrameID', '') == 'TIT2' and sub.text]
-                    markers.append((frame.start_time / 1000.0, titles[0] if titles else frame.element_id))
-            elif lowered.endswith(MP4):
-                from mutagen.mp4 import MP4 as _MP4
-                for index, chapter in enumerate(getattr(_MP4(path), 'chapters', None) or []):       # (mutagen 1.45+)
-                    markers.append((float(chapter.start), chapter.title or f'Chapter {index + 1}'))
-        except Exception as e:
-            log.warning(f'[recorder] cannot read the chapters of {path}: {e}')
-            markers = []
+    markers = read_tag_markers(path)
     if not markers and lowered.endswith(MP4 + MATROSKA):      # (only where chapters may be that mutagen does not read:
         markers = _toc_markers(path)                         # the discoverer opens the file, not for every song)
     return sorted(markers)

@@ -707,12 +707,22 @@ class VUMeter(AnalogFaces, QWidget):
         height = bottom - slot_top
         width = step - gap
         white = QColor('#e8eaf0')
+        # the lit picture drawn whole, clipped to each bar's part up to its level (no source rectangle: a Retina
+        # screen's device pixels against the picture's drew them elsewhere, a red row under the frequencies)
+        from PyQt6.QtGui import QPainterPath
+        clip = QPainterPath()
         for index in range(count):
             x = left + side + index * step + gap / 2
             level = bottom - max(0.0, min(1.0, (bars[index] - self.DB_LOW) / span)) * height
             if level < bottom:
-                target = QRectF(x, top + level, width, bottom - level)
-                painter.drawImage(target, lit, QRectF(x * ratio, (top + level) * ratio, width * ratio, (bottom - level) * ratio))
+                clip.addRect(QRectF(x, top + level, width, bottom - level))
+        if not clip.isEmpty():
+            painter.save()
+            painter.setClipPath(clip)
+            painter.drawImage(QPointF(0, 0), lit)
+            painter.restore()
+        for index in range(count):
+            x = left + side + index * step + gap / 2
             peak = bottom - max(0.0, min(1.0, (peaks[index][0] - self.DB_LOW) / span)) * height
             if peak < bottom - 1:
                 painter.fillRect(QRectF(x, top + peak - 1, width, 2), white)

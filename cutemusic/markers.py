@@ -1,7 +1,7 @@
 """The markers of what plays (a recording's MARKs, any file's chapters: recorder.read_markers) on the play bar's
 position slider: a small amber tick on the groove for each, its name and time as the tip; a click on a tick jumps
-there, a right-click renames it (written back into the file). [ and ] jump to the previous and the next one
-(window.py)."""
+there, a right-click renames or deletes it (written back into the file); a right-click on the groove adds one there
+(M: where it plays). [ and ] jump to the previous and the next one (window.py)."""
 
 from PyQt6.QtCore import QPointF, QRectF, Qt, pyqtSignal
 from PyQt6.QtGui import QColor, QPainter, QPainterPath
@@ -22,6 +22,8 @@ class MarkerSlider(QSlider):
 
     marker_clicked = pyqtSignal(int)
     marker_rename = pyqtSignal(int)
+    marker_delete = pyqtSignal(int)
+    marker_add = pyqtSignal(float)          # (seconds): Add marker here, on the groove's menu
 
     REACH = 5       # px either side of a tick that is still the tick
 
@@ -98,12 +100,24 @@ class MarkerSlider(QSlider):
                 return
         super().mousePressEvent(event)
 
+    def _seconds(self, x):
+        """The time at x on the groove (the inverse of _x)."""
+        groove, handle = self._groove()
+        span = groove.width() - handle.width()
+        return float(QStyle.sliderValueFromPosition(self.minimum(), self.maximum(),
+                                                    int(x - groove.left() - handle.width() / 2), max(span, 1)))
+
     def contextMenuEvent(self, event):
-        index = self._marker_at(event.pos().x())
-        if index is None:
+        if self.maximum() <= self.minimum():
             return super().contextMenuEvent(event)
-        seconds, name = self.markers[index]
+        index = self._marker_at(event.pos().x())
         menu = QMenu(self)
-        menu.addAction(f'{name}, {format_time(seconds)}').setEnabled(False)
-        menu.addAction('Rename...', lambda: self.marker_rename.emit(index))
+        if index is None:
+            seconds = self._seconds(event.pos().x())
+            menu.addAction(f'Add marker at {format_time(seconds)}', lambda: self.marker_add.emit(seconds))
+        else:
+            seconds, name = self.markers[index]
+            menu.addAction(f'{name}, {format_time(seconds)}').setEnabled(False)
+            menu.addAction('Rename...', lambda: self.marker_rename.emit(index))
+            menu.addAction('Delete', lambda: self.marker_delete.emit(index))
         menu.exec(event.globalPos())
