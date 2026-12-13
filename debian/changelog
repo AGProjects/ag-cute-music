@@ -1,3 +1,14 @@
+ag-cute-music (2.2.4) unstable; urgency=medium
+
+  * Recorder on iOS: sound level meter and voice memos, recording in the background
+  * Recordings renamed from the Recorder, and an In the library link to find them
+  * Playing to Sonos and other AG CuteMusic players from the iPhone; the devices list in collapsible sections, unreachable players left out
+  * Songs handed over from the iPhone to a desktop or a Sonos room no longer stall
+  * Each output remembers its own volume on the phone
+  * Play at the end of a song starts it over; VU meters fall again
+
+ -- AG Projects <support@ag-projects.com>  Sun, 13 Dec 2026 14:15:48 +0000
+
 ag-cute-music (2.2.3) unstable; urgency=medium
 
   * The phone shows the song a Sonos room really plays, lined up again when another player changed the room's queue

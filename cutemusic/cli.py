@@ -20,6 +20,8 @@
   ag-cute-music --requests                  the clients waiting for approval (approval on)
   ag-cute-music --approve N | --deny N      a client's request answered (N: its number, --requests, --clients)
   ag-cute-music --revoke N                  client N refused from now on, approval on or off (--approve N: back)
+  ag-cute-music --write N | --read-only N   client N may change the songs (their tags, their names: the apps'
+                                            Edit tags and Rename), or only read them (the default)
   ag-cute-music --forget N|all              client N's entry removed (stale: an old app at a phone's address), or
                                             all of them (pairing again from scratch, numbered from 1); back, each is
                                             a new client (approval on: waiting for --approve)
@@ -61,6 +63,7 @@ __all__ = ['main', 'wants_cli', 'OPTIONS']
 
 
 OPTIONS = ('--status', '--show-config', '--scan', '--progress', '--clients', '--json', '--approval', '--requests', '--approve', '--deny', '--revoke',
+           '--write', '--read-only',
            '--forget', '--public-url', '--tunnel', '--no-tunnel', '--public-tunnel', '--no-public-tunnel')
 UNIT = 'ag-cute-music-share'        # systemd/ag-cute-music-share.service
 WEB_PORT = 47101        # cutemusic.web.PORT
@@ -530,13 +533,13 @@ def _clients_table(clients, approval):
         last = (_ago(client['last']) + (' *' if time.time() - client['last'] < ACTIVE else '')) if client['last'] else ''
         song = os.path.splitext(os.path.basename(client['file']))[0] if client.get('file') else ''
         rows.append((str(client['number']) if client.get('number') else '-', _access(client, approval), client['name'] or '',
-                     _device_text(client), client['address'] or '', _ago(client['first']), last,
+                     _rights(client), _device_text(client), client['address'] or '', _ago(client['first']), last,
                      f'{client["requests"]:,}' if client['seen_by'] else '', f'{client["files"]:,}' if client['seen_by'] else '',
                      _size(client['bytes']) if client['seen_by'] else '', song))
-    headers = ('#', 'Access', 'Name', 'Device', 'Address', 'First seen', 'Last seen', 'Requests', 'Songs', 'Sent', 'Last song')
+    headers = ('#', 'Access', 'Name', 'Rights', 'Device', 'Address', 'First seen', 'Last seen', 'Requests', 'Songs', 'Sent', 'Last song')
     used = [column for column in range(len(headers)) if column < 2 or any(row[column] for row in rows)]
     widths = {column: max(len(headers[column]), *(len(row[column]) for row in rows)) for column in used}
-    right = {0, 7, 8, 9}
+    right = {0, 8, 9, 10}
 
     def line(cells):
         return '  ' + '  '.join(cells[column].rjust(widths[column]) if column in right else cells[column].ljust(widths[column])
@@ -546,7 +549,14 @@ def _clients_table(clients, approval):
     for row in rows:
         print(line(row))
     print(f'\n  * active: seen in the last {ACTIVE // 60} min. Last seen and the counts: since the service started.')
-    print('  --approve N   --deny N   --revoke N   --forget N')
+    print('  --approve N   --deny N   --revoke N   --forget N   --write N   --read-only N')
+
+
+def _rights(client):
+    """read only, can change (write rights: tags, rename), or nothing to say (this computer: always; not known)."""
+    if client.get('state') in ('local', 'unknown'):
+        return ''
+    return 'can change' if client.get('write') else 'read only'
 
 
 def _requests(as_json):
@@ -632,7 +642,7 @@ def _public(options):
 
 
 def _answer(options):
-    """--approval, --approve, --deny, --revoke; 1 when one failed."""
+    """--approval, --approve, --deny, --revoke, --write, --read-only, --forget; 1 when one failed."""
     from cutemusic import access
     failed = 0
     if options.approval is not None:
@@ -652,6 +662,15 @@ def _answer(options):
         try:
             entry = access.set_state(value, state, allowed_from)
             print(f'{_who(entry)}: {done}')
+        except access.AccessError as e:
+            print(str(e), file=sys.stderr)
+            failed = 1
+    for value, write in ((options.write, True), (options.read_only, False)):
+        if value is None:
+            continue
+        try:
+            entry = access.set_write(value, write)
+            print(f'{_who(entry)}: ' + ('can change the songs (tags, names)' if write else 'read only'))
         except access.AccessError as e:
             print(str(e), file=sys.stderr)
             failed = 1
@@ -687,6 +706,8 @@ def main(arguments=None):
     parser.add_argument('--deny', metavar='N', help=argparse.SUPPRESS)
     parser.add_argument('--revoke', metavar='N', help=argparse.SUPPRESS)
     parser.add_argument('--forget', metavar='N', help=argparse.SUPPRESS)
+    parser.add_argument('--write', metavar='N', help=argparse.SUPPRESS)
+    parser.add_argument('--read-only', metavar='N', help=argparse.SUPPRESS)
     parser.add_argument('--public-url', metavar='URL', help=argparse.SUPPRESS)
     parser.add_argument('--tunnel', '--public-tunnel', dest='public_tunnel', nargs='?', const=0, type=int, metavar='PORT',
                         help=argparse.SUPPRESS)
@@ -697,7 +718,8 @@ def main(arguments=None):
         if options.status:
             _status(options.json)
         return failed
-    if any(value is not None for value in (options.approval, options.approve, options.deny, options.revoke, options.forget)):
+    if any(value is not None for value in (options.approval, options.approve, options.deny, options.revoke, options.forget,
+                                           options.write, options.read_only)):
         failed = _answer(options)
         if options.requests:
             _requests(options.json)

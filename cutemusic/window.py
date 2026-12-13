@@ -323,6 +323,8 @@ class MainWindow(QMainWindow):
         self._access_timer = QTimer(self, interval=4000)
         self._access_timer.timeout.connect(self._access_look)
         self.library_server = LibraryServer()
+        # a client given write rights changed songs (tags, a rename: sharing.py POST /tags, /rename): read again
+        self.library_server.on_changed = lambda paths: self.scanner.scan(self.root)
         self.discovery = Discovery(self)
         from cutemusic.sync import Mirror, PlayerDiscovery, PlayerSync
         self.player_sync = PlayerSync(self)     # this player's state on the LAN (sync.py, doc/player-sync.md)

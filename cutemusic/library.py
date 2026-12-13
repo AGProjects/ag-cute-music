@@ -24,7 +24,8 @@ except ImportError:         # no tags: titles from the file names, artists and a
     mutagen = None
 
 
-__all__ = ['AUDIO_EXTENSIONS', 'Track', 'Scanner', 'music_folder', 'set_music_folder', 'read_cover', 'read_lyrics']
+__all__ = ['AUDIO_EXTENSIONS', 'Track', 'Scanner', 'music_folder', 'set_music_folder', 'read_cover', 'read_lyrics',
+           'write_tags', 'split_genres', 'TAG_FIELDS']
 
 
 AUDIO_EXTENSIONS = {'.mp3', '.flac', '.ogg', '.oga', '.opus', '.m4a', '.mp4', '.aac', '.alac', '.wav', '.aif', '.aiff',
@@ -595,3 +596,62 @@ def read_lyrics(track):
         from cutemusic.online import cached_lyrics         # looked up online (cutemusic/online.py)
         text = cached_lyrics(track)
     return text
+
+
+# Writing tags (tagedit.py's dialog, and the clients given write rights: sharing.py POST /tags)
+
+TAG_FIELDS = ('title', 'artist', 'albumartist', 'album', 'genre', 'year', 'track', 'disc')
+_EASY = {'year': 'date', 'track': 'tracknumber', 'disc': 'discnumber'}
+
+
+def split_genres(text):
+    """The genres of "Jazz; Vocal Jazz" (split as the scanner does), each once."""
+    genres = []
+    for genre in re.split(r'\s*[;/]\s*', text or ''):
+        if genre.strip() and genre.strip() not in genres:
+            genres.append(genre.strip())
+    return genres
+
+
+def write_tags(path, changes):
+    """changes {field: text ('' removes it)} written in the file at path (mutagen, easy tags); fields: TAG_FIELDS.
+    The album artist follows the artist when it was the same (unless changed too). None, or the error."""
+    if mutagen is None:
+        return 'mutagen is missing (python3-mutagen)'
+    try:
+        audio = mutagen.File(path, easy=True)
+        if audio is None:
+            return 'unknown format'
+        if audio.tags is None:
+            audio.add_tags()
+        for field, text in changes.items():
+            if field not in TAG_FIELDS:
+                continue
+            text = str(text if text is not None else '').strip()
+            key = _EASY.get(field, field)
+            if field == 'artist' and 'albumartist' not in changes:
+                old = (audio.get('artist') or [''])[0]
+                if audio.get('albumartist') and audio['albumartist'][0] == old:
+                    _set_tag(audio, 'albumartist', text)
+            _set_tag(audio, key, split_genres(text) if field == 'genre' else text)
+            if field == 'year':
+                for other in ('originaldate', 'year'):      # else read_track could still find the old year
+                    try:
+                        if other in audio:
+                            del audio[other]
+                    except (KeyError, ValueError):
+                        pass
+        audio.save()
+    except Exception as e:
+        return str(e) or e.__class__.__name__
+    return None
+
+
+def _set_tag(audio, key, text):
+    if text:
+        audio[key] = text
+    else:
+        try:
+            del audio[key]
+        except (KeyError, ValueError):
+            pass

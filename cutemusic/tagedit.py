@@ -2,11 +2,11 @@
 all those of an album (or any selection). A field the songs disagree on shows "Multiple values" and is left as it
 is unless typed in; a field emptied removes the tag. Several genres: separated by ";"."""
 
-import re
 
 from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtWidgets import QCompleter, QDialog, QDialogButtonBox, QFormLayout, QLabel, QLineEdit, QMessageBox, QVBoxLayout
 
+from cutemusic.library import split_genres as _genres, write_tags
 from cutemusic.util import log
 
 
@@ -17,63 +17,11 @@ FIELDS = (('year', 'Year'), ('artist', 'Artist'), ('album', 'Album'), ('genre', 
 MULTIPLE = 'Multiple values'
 
 
-def _genres(text):
-    """The genres of "Jazz; Vocal Jazz" (split as the scanner does), each once."""
-    genres = []
-    for genre in re.split(r'\s*[;/]\s*', text or ''):
-        if genre.strip() and genre.strip() not in genres:
-            genres.append(genre.strip())
-    return genres
-
-
 def _value(track, field):
     if field == 'genre':
         return '; '.join(track.get('genres') or [])
     value = track.get(field) or ''
     return str(value) if value else ''
-
-
-def write_tags(path, changes):
-    """changes {'year'|'artist'|'album'|'genre': text ('' removes it)} written in the file at path (mutagen, easy tags).
-    The album artist follows the artist when it was the same. None, or the error."""
-    try:
-        import mutagen
-    except ImportError:
-        return 'mutagen is missing (python3-mutagen)'
-    try:
-        audio = mutagen.File(path, easy=True)
-        if audio is None:
-            return 'unknown format'
-        if audio.tags is None:
-            audio.add_tags()
-        for field, text in changes.items():
-            key = 'date' if field == 'year' else field
-            if field == 'artist':
-                old = (audio.get('artist') or [''])[0]
-                if audio.get('albumartist') and audio['albumartist'][0] == old:
-                    _set(audio, 'albumartist', text)
-            _set(audio, key, _genres(text) if field == 'genre' else text)
-            if field == 'year':
-                for other in ('originaldate', 'year'):      # else read_track could still find the old year
-                    try:
-                        if other in audio:
-                            del audio[other]
-                    except (KeyError, ValueError):
-                        pass
-        audio.save()
-    except Exception as e:
-        return str(e) or e.__class__.__name__
-    return None
-
-
-def _set(audio, key, text):
-    if text:
-        audio[key] = text
-    else:
-        try:
-            del audio[key]
-        except KeyError:
-            pass
 
 
 class TagEditor(QDialog):

@@ -13,6 +13,10 @@ when first seen, and a state:
 Approval off (the default, as before): every client but the denied and revoked ones. Approval on: only the approved
 ones. Turning it on approves the clients seen so far (the computers and phones that used it already). This computer
 (127.0.0.1) is never refused; /info answers everyone (the clients tell why they are refused).
+
+Rights, as AG CutePhotos' (cutephotos/pair.py): a client reads only (browse, play, fetch) until given write rights
+(--write N, --read-only N): then it may also change the files (sharing.py POST /tags, /rename). This computer always
+may; a client refused may not, whatever its rights.
 """
 
 import json
@@ -25,7 +29,7 @@ except ImportError:         # Windows: no lock (only the server writes there, in
     fcntl = None
 
 
-__all__ = ['PATH', 'load', 'change', 'allowed', 'seen', 'AccessError', 'STATES']
+__all__ = ['PATH', 'load', 'change', 'allowed', 'can_write', 'set_write', 'seen', 'AccessError', 'STATES']
 
 
 PATH = os.path.join(os.path.expanduser('~/.ag-cute-music'), 'sharing', 'access.json')       # util.CONFIG_DIR/sharing
@@ -89,6 +93,20 @@ def allowed(data, client):
     if data.get('approval'):
         return state == 'approved'
     return True
+
+
+def can_write(data, client):
+    """client (an entry, or None) may change the files: allowed, and given write rights."""
+    return bool(client) and allowed(data, client) and bool(client.get('write'))
+
+
+def set_write(number, write):
+    """Client number's rights: write (tags, rename) or read only; its entry."""
+    def update(data):
+        key, client = by_number(data, number)
+        client.update(write=bool(write), changed=time.time())
+        return dict(client)
+    return change(update)
 
 
 def seen(key, name='', device='', address=''):

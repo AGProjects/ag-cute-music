@@ -22,6 +22,13 @@ artists, albums or songs into their own music folder.
     GET /clients                the computers and phones that fetched from it, since it started (this computer
                                 only: 127.0.0.1 and header X-AGCuteMusic-Local: the secret in its status file;
                                 ag-cute-music --clients)
+    POST /tags                  {path, title?, artist?, albumartist?, album?, genre?, year?, track?, disc?}: written in
+                                the song's file ('' removes a tag); {ok, track} (its tags as read again), else
+                                {ok: false, error}
+    POST /rename                {path, name}: the song renamed in its folder (its extension kept when name has none;
+                                its .lrc/.txt with it); {ok, path, track}, else {ok: false, error}
+  The POSTs need write rights (access.py: --write N; this computer always): a client without gets 403
+  {error: 'read-only', message}. /info's access tells a client whether it has them (write).
   Only files under the music folder, of those kinds. Who may use it: access.py (approval off, as by default: anyone
   on the LAN but the clients refused with --deny or --revoke; on: only those approved); a client refused gets 403
   with {error: 'access', state, number, message}. Clients tell who they are: header X-AGCuteMusic-Client-Id (or
@@ -78,7 +85,8 @@ CLIENT_HEADER = 'X-AGCuteMusic-Client'      # user@computer (the phone: its name
 CLIENT_ID_HEADER = 'X-AGCuteMusic-Client-Id'        # the installation's id (also ?client=<id>)
 DEVICE_HEADER = 'X-AGCuteMusic-Device'      # what it is: "Linux, x86_64", "Pixel 7, Android 14"
 CHUNK = 256 * 1024
-ENDPOINTS = ['info', 'library', 'file', 'file/', 'extras', 'cover', 'lyrics', 'levels', 'fileinfo']     # /info tells them (the mobile app)
+ENDPOINTS = ['info', 'library', 'file', 'file/', 'extras', 'cover', 'lyrics', 'levels', 'fileinfo', 'tags', 'rename']     # /info tells them (the mobile app)
+MAX_BODY = 64 * 1024        # a POST's JSON at most
 TYPES = {'.mp3': 'audio/mpeg', '.flac': 'audio/flac', '.ogg': 'audio/ogg', '.oga': 'audio/ogg', '.opus': 'audio/ogg',
          '.m4a': 'audio/mp4', '.mp4': 'audio/mp4', '.aac': 'audio/aac', '.alac': 'audio/mp4', '.wav': 'audio/wav',
          '.aif': 'audio/aiff', '.aiff': 'audio/aiff', '.wma': 'audio/x-ms-wma', '.jpg': 'image/jpeg',
@@ -150,11 +158,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 names = [name for name in (query.get('libraries') or [''])[0].split(',') if name]
                 self._json(library.scan(names))
             return
-        identifier = self.headers.get(CLIENT_ID_HEADER, '') or (query.get('client') or [''])[0]
-        self._key = f'id:{identifier[:64]}' if identifier else f'address:{address}'
-        refused = library.seen(self._key, address, self.headers.get('User-Agent', ''),
-                               urllib.parse.unquote(self.headers.get(CLIENT_HEADER, ''))[:100],
-                               urllib.parse.unquote(self.headers.get(DEVICE_HEADER, ''))[:100], url.path, relative)
+        refused = self._identify(query, url.path, relative)
         if refused is not None and url.path != '/info':
             self._refuse(refused)
             return
@@ -211,6 +215,90 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError):
             pass
 
+    def _identify(self, query, endpoint, relative=''):
+        """Who asks (self._key: its id, else its address), recorded; None when it may use the library, else its
+        access entry (refused)."""
+        address = self.client_address[0]
+        identifier = self.headers.get(CLIENT_ID_HEADER, '') or (query.get('client') or [''])[0]
+        self._key = f'id:{identifier[:64]}' if identifier else f'address:{address}'
+        return self.server.library.seen(self._key, address, self.headers.get('User-Agent', ''),
+                                        urllib.parse.unquote(self.headers.get(CLIENT_HEADER, ''))[:100],
+                                        urllib.parse.unquote(self.headers.get(DEVICE_HEADER, ''))[:100], endpoint, relative)
+
+    def _who(self):
+        entry = access.load()['clients'].get(getattr(self, '_key', ''))
+        name = (entry or {}).get('name') or self.client_address[0]
+        return f'{name} (client {entry["number"]})' if entry and entry.get('number') else name
+
+    def _may_write(self):
+        """This computer (trusted), or a client given write rights (access.py)."""
+        library = self.server.library
+        if self.client_address[0] in LOOPBACK and library.trust_loopback:
+            return True
+        data = access.load()
+        return access.can_write(data, data['clients'].get(getattr(self, '_key', '')))
+
+    def _answer(self, status, data):
+        body = json.dumps(data).encode('utf-8')
+        self.send_response(status)
+        self.send_header('Content-Type', 'application/json')
+        self.send_header('Content-Length', str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_POST(self):
+        """/tags, /rename: a song's file changed, by a client given write rights (read only: 403)."""
+        url = urllib.parse.urlsplit(self.path)
+        query = urllib.parse.parse_qs(url.query)
+        library = self.server.library
+        try:
+            length = int(self.headers.get('Content-Length') or 0)
+        except ValueError:
+            length = -1
+        if length < 0 or length > MAX_BODY:
+            self.send_error(413 if length > MAX_BODY else 400)
+            return
+        try:
+            asked = json.loads(self.rfile.read(length) or b'{}')
+            if not isinstance(asked, dict):
+                raise ValueError('not an object')
+        except ValueError:
+            self._answer(400, dict(ok=False, error='not JSON'))
+            return
+        relative = str(asked.get('path') or '')
+        refused = self._identify(query, url.path, relative)
+        if refused is not None:
+            self._refuse(refused)
+            return
+        if url.path not in ('/tags', '/rename'):
+            self.send_error(404)
+            return
+        if not self._may_write():
+            log.warning(f'[sharing] {self._who()} {url.path} {relative}: refused (read only)')
+            number = (access.load()['clients'].get(self._key) or {}).get('number')
+            self._answer(403, dict(error='read-only', ok=False,
+                                   message=f'Read only: {library_name()} has not given this device write rights'
+                                           + (f' (there: ag-cute-music --write {number})' if number else '')))
+            return
+        path = self._local(relative)
+        if path is None or os.path.splitext(path)[1].lower() not in AUDIO_EXTENSIONS:
+            self._answer(404, dict(ok=False, error=f'no song {relative}'))
+            return
+        try:
+            if url.path == '/tags':
+                answer = library.retag(path, {field: asked[field] for field in asked if field != 'path'})
+            else:
+                answer = library.rename(path, str(asked.get('name') or ''))
+        except (BrokenPipeError, ConnectionResetError):
+            return
+        if answer.get('ok'):
+            log.info(f'[sharing] {self._who()} {url.path[1:]} {relative}'
+                     + (f' -> {answer["path"]}' if url.path == '/rename' else
+                        ': ' + ', '.join(f'{k} {v!r}' for k, v in asked.items() if k != 'path')))
+        else:
+            log.warning(f'[sharing] {self._who()} {url.path[1:]} {relative}: {answer.get("error")}')
+        self._answer(200 if answer.get('ok') else 400, answer)
+
     def _lan(self, refused):
         """The library's addresses on the LAN, for a client allowed (refused: none)."""
         if refused is not None:
@@ -227,9 +315,9 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             return self._refusal(refused)
         entry = access.load()['clients'].get(getattr(self, '_key', ''))
         if entry is None:       # this computer (trusted), or not recorded
-            return dict(state='allowed', number=None, message='')
+            return dict(state='allowed', number=None, message='', write=self._may_write())
         state = 'approved' if entry['state'] == 'approved' else 'allowed'
-        return dict(state=state, number=entry.get('number'), message='')
+        return dict(state=state, number=entry.get('number'), message='', write=bool(entry.get('write')))
 
     def _refusal(self, client):
         state, number = client.get('state'), client.get('number')
@@ -360,6 +448,7 @@ class LibraryServer(object):
         self.trust_loopback = True      # False while tunnelled: the visitors from the Internet come from 127.0.0.1
         self.secret = uuid.uuid4().hex      # /clients, /scan: only who can read the status file (cli.py)
         self.on_scan = None         # the headless service's: its libraries read again (names; none: all) -> message
+        self.on_changed = None      # a client changed files ([old path, new path]): called in the GUI thread (the window)
 
     def set_public(self, urls, tunnelled):
         if list(urls) != self.public or self.trust_loopback == tunnelled:
@@ -529,6 +618,89 @@ class LibraryServer(object):
             if self._by_path is None:
                 self._by_path = {os.path.realpath(track.path): track for _, tracks in self.libraries.values() for track in tracks}
             return self._by_path.get(path) or Track(path=path)
+
+    def _folder_of(self, path):
+        """(library name, folder) path is in, else (None, None)."""
+        with self._lock:
+            for name, (folder, _) in self.libraries.items():
+                if path.startswith(os.path.realpath(folder).rstrip(os.sep) + os.sep) or \
+                        path.startswith(folder.rstrip(os.sep) + os.sep):
+                    return name, folder
+        return None, None
+
+    def _replaced(self, old, track):
+        """The library's track of path old replaced by track (read again: tags changed, renamed); it as told."""
+        with self._lock:
+            for name, (folder, tracks) in self.libraries.items():
+                for index, known in enumerate(tracks):
+                    if known.path == old or os.path.realpath(known.path) == old:
+                        if not track.get('duration'):
+                            track['duration'] = known.get('duration') or 0.0
+                        tracks[index] = track
+                        self._shared, self._by_path = None, None
+                        several = len(self.libraries) > 1
+                        prefix = folder.rstrip(os.sep) + os.sep
+                        told = dict(track, path=(f'{name}/' if several else '') + track.path[len(prefix):], library=name)
+                        break
+                else:
+                    continue
+                break
+            else:
+                told = None
+        self._write_status()
+        if self.on_changed is not None:
+            util.call_in_gui_thread(self.on_changed, [old, track.path])
+        return told
+
+    def retag(self, path, changes):
+        """POST /tags: changes written in path's tags (library.write_tags), the track read again. {ok, track}."""
+        from cutemusic.library import TAG_FIELDS, read_track, write_tags
+        changes = {field: value for field, value in changes.items() if field in TAG_FIELDS}
+        if not changes:
+            return dict(ok=False, error=f'nothing to change (the tags: {", ".join(TAG_FIELDS)})')
+        for field in ('year', 'track', 'disc'):
+            value = str(changes.get(field, '') or '').strip()
+            if value and not value.isdigit():
+                return dict(ok=False, error=f'{field}: a number')
+            if field == 'year' and value and len(value) != 4:
+                return dict(ok=False, error='year: four digits')
+        error = write_tags(path, changes)
+        if error:
+            return dict(ok=False, error=error)
+        _, folder = self._folder_of(path)
+        track = read_track(path, folder or os.path.dirname(path), durations=False)
+        return dict(ok=True, track=self._replaced(path, track))
+
+    def rename(self, path, name):
+        """POST /rename: path renamed name in its folder (its extension kept when name has none; its .lrc/.txt
+        renamed with it); never over another file, never out of its folder. {ok, path, track}."""
+        from cutemusic.library import read_track
+        name = name.strip()
+        if not name or name in ('.', '..') or '/' in name or '\\' in name or name.startswith('.') or '\0' in name:
+            return dict(ok=False, error='not a file name')
+        extension = os.path.splitext(path)[1]
+        if os.path.splitext(name)[1].lower() != extension.lower():
+            name += extension
+        target = os.path.join(os.path.dirname(path), name)
+        if target == path:
+            return dict(ok=False, error='the same name')
+        if os.path.exists(target):
+            return dict(ok=False, error=f'{name} is there already')
+        try:
+            os.rename(path, target)
+        except OSError as e:
+            return dict(ok=False, error=e.strerror or str(e))
+        base, new_base = os.path.splitext(path)[0], os.path.splitext(target)[0]
+        for sidecar in SIDECARS:
+            if os.path.isfile(base + sidecar) and not os.path.exists(new_base + sidecar):
+                try:
+                    os.rename(base + sidecar, new_base + sidecar)
+                except OSError as e:
+                    log.warning(f'[sharing] {base + sidecar}: {e}')
+        library, folder = self._folder_of(target)
+        track = read_track(target, folder or os.path.dirname(target), durations=False)
+        told = self._replaced(path, track)
+        return dict(ok=True, path=told['path'] if told else name, track=told)
 
     def shared_tracks(self, chosen=None):
         """The tracks as told (chosen: of these libraries only; None, all)."""
