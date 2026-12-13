@@ -377,9 +377,11 @@ class ProgressWindow(QDialog):
 
     MARKS = {'added': '\u2713', 'there': '\u2013', 'error': '\u2717'}
 
-    def __init__(self, name, where, cancel, parent=None):
+    def __init__(self, name, where, cancel, parent=None, title=None, heading=None, unit='bytes'):
+        """unit: what is counted, 'bytes' (files copied) or 'seconds' (audio transcribed: transcribe.py)."""
         super().__init__(parent)
-        self.setWindowTitle(f'Adding files to {name}')
+        self.unit = unit
+        self.setWindowTitle(title or f'Adding files to {name}')
         self.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, False)
         self.cancel_requested = cancel
         self.total = self.done = 0
@@ -387,12 +389,12 @@ class ProgressWindow(QDialog):
         self.started = None
         self.finished_ = False
         layout = QVBoxLayout(self)
-        self.heading = QLabel(f'<b>Adding to {name}</b>: {where}')
+        self.heading = QLabel(heading or f'<b>Adding to {name}</b>: {where}')
         self.heading.setWordWrap(True)
         layout.addWidget(self.heading)
         self.overall = QProgressBar()
         layout.addWidget(self.overall)
-        self.numbers = QLabel('Looking at what to add...')
+        self.numbers = QLabel('Looking at what to add...' if unit == 'bytes' else 'Starting...')
         layout.addWidget(self.numbers)
         self.current = QLabel('')
         self.current.setTextFormat(Qt.TextFormat.PlainText)
@@ -424,14 +426,14 @@ class ProgressWindow(QDialog):
 
     def file_started(self, index, relative, size):
         self.index = index
-        self.current.setText(f'{relative} ({_size(size)})')
-        self.file_bar.setRange(0, max(size, 1))
+        self.current.setText(f'{relative} ({self._amount(size)})')
+        self.file_bar.setRange(0, max(int(size), 1))
         self.file_bar.setValue(0)
         self._numbers()
 
     def progress(self, file_bytes, all_bytes):
         self.done = all_bytes
-        self.file_bar.setValue(file_bytes)
+        self.file_bar.setValue(int(file_bytes))
         self.overall.setValue(int(1000 * all_bytes / self.total))
         self._numbers()
 
@@ -445,13 +447,17 @@ class ProgressWindow(QDialog):
         self.list.addItem(item)
         self.list.scrollToBottom()
 
+    def _amount(self, value):
+        return _size(value) if self.unit == 'bytes' else _time(value)
+
     def _numbers(self):
         import time
-        text = f'File {min(self.index + 1, self.count)} of {self.count} \u00b7 {_size(self.done)} of {_size(self.total)}'
+        text = f'File {min(self.index + 1, self.count)} of {self.count} \u00b7 {self._amount(self.done)} of {self._amount(self.total)}'
         elapsed = time.monotonic() - self.started if self.started else 0
         if elapsed > 1 and self.done:
             speed = self.done / elapsed
-            text += f' \u00b7 {_size(speed)}/s \u00b7 {_time((self.total - self.done) / speed)} left'
+            text += (f' \u00b7 {_size(speed)}/s' if self.unit == 'bytes' else f' \u00b7 {speed:.1f}\u00d7 real time') + \
+                f' \u00b7 {_time((self.total - self.done) / speed)} left'
         self.numbers.setText(text)
 
     def all_done(self, summary, cancelled):

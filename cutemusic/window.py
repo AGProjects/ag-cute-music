@@ -388,6 +388,13 @@ class MainWindow(QMainWindow):
         close.clicked.connect(lambda: self.set_library_shown(False))
         self.tabs.setCornerWidget(close, Qt.Corner.TopRightCorner)
         self.visuals = VisualPane()
+        # Lyrics, a song's markers' index: a time clicked (played from there), Edit, + Marker here
+        self.visuals.lyrics.marker_seek.connect(lambda seconds: self._seek(seconds))
+        self.visuals.lyrics.marker_edit.connect(lambda index: self._rename_marker(index))
+        self.visuals.lyrics.marker_add.connect(lambda: self._pause_and_comment(self._position_seconds))
+        self.visuals.lyrics.clean.connect(lambda: self._clean_transcript(self.queue.current))
+        self.visuals.lyrics.transcribe.connect(lambda: self.transcribe_tracks([self.queue.current])
+                                               if self.queue.current is not None else None)
         # playing a song with a negative (or a negative): a button at the bottom left of the view, not on the
         # Mixer, to go on with the other one from the same point
         # Original | Negative, both shown: the one playing lit, the other a click away (not one button naming the
@@ -496,6 +503,12 @@ class MainWindow(QMainWindow):
         self.browser.rename.connect(self.rename_track)
         self.browser.rename_folder.connect(self.rename_folder)
         self.browser.add_files.connect(self.add_files)
+        self.browser.transcribe.connect(self.transcribe_tracks)
+        from cutemusic.transcribequeue import TranscribeQueue
+        self.transcriptions = TranscribeQueue(self)     # (File -> Transcriptions...: its window)
+        self.transcriptions.done.connect(self._transcribed)
+        self._transcribe_window = None
+        QTimer.singleShot(5000, self._offer_transcriptions)     # (some not finished at the last quit: resumed)
         self.browser.may_add = lambda: ((self.remote is None and self.web_token is None and bool(self.root)) or
                                         (self.remote is not None and not self.remote.get('web') and
                                          self.browser.remote_write))
@@ -605,6 +618,10 @@ class MainWindow(QMainWindow):
         marker_key.activated.connect(lambda: self._add_marker() if self.recorder.recording else
                                      self._add_marker_at(self._position_seconds, ask=False))     # (else: on what plays)
         # [ and ]: the previous and the next marker of what plays (its chapters, on the play bar)
+        # +: a silent marker where it plays (no dialog: as the + under the play bar), as M is
+        for key in ('+', '='):      # (the same key on a Mac's keyboard: = alone, + with Shift)
+            QShortcut(QKeySequence(key), self).activated.connect(
+                lambda: self._add_marker_at(self._position_seconds, ask=False) if self.queue.current is not None else None)
         # Ctrl+Shift+W: the widget under the pointer and its parents, logged (what draws something unexpected there)
         QShortcut(QKeySequence('Ctrl+Shift+W'), self).activated.connect(self._log_widget_under_pointer)
         QShortcut(QKeySequence('['), self).activated.connect(lambda: self._jump_marker(-1))
@@ -1091,22 +1108,56 @@ class MainWindow(QMainWindow):
         self.elapsed = QLabel('0:00')
         from cutemusic.markers import MarkerSlider
         self.seek_slider = MarkerSlider()           # (a recording's markers on it: ticks, a click jumps, a right-click renames)
-        self.seek_slider.setMinimumHeight(32)       # (room for the markers' lane under the line)
+        self.seek_slider.setMinimumHeight(36)       # (room for the markers' lane under the line)
         self.seek_slider.marker_clicked.connect(self._marker_clicked)
         self.seek_slider.marker_rename.connect(self._rename_marker)
         self.seek_slider.marker_delete.connect(self._delete_marker)
         self.seek_slider.marker_note.connect(self._note_marker)
         self.seek_slider.marker_add.connect(self._add_marker_at)
-        self.seek_slider.marker_place.connect(self._add_marker_at)
+        self.seek_slider.marker_place.connect(self._lane_clicked)
         self.seek_slider.setRange(0, 0)
         self.seek_slider.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.seek_slider.sliderPressed.connect(lambda: setattr(self, '_seeking', True))
         self.seek_slider.sliderReleased.connect(self._seek_released)
         self.seek_slider.actionTriggered.connect(self._seek_action)
         self.total = QLabel('0:00')
-        row.addWidget(self.elapsed)
+        # the time played, and under it, at the markers line's left end: + (a marker where it plays now)
+        elapsed_column = QWidget()
+        column = QVBoxLayout(elapsed_column)
+        column.setContentsMargins(0, 7, 0, 0)
+        column.setSpacing(0)
+        column.addWidget(self.elapsed, 0, Qt.AlignmentFlag.AlignRight)
+        self.add_marker_button = QToolButton()      # +: a marker where it plays now, at once (as M)
+        self.add_marker_button.setText('+')
+        self.add_marker_button.setToolTip('A marker where it plays now, at once (+ or M)')
+        self.comment_button = QToolButton()         # the speech bubble (at the right): paused, a marker with its note
+        self.comment_button.setText('\U0001F4AC')
+        self.comment_button.setToolTip('Pause and comment: a marker where it plays now, its title and note asked')
+        for button in (self.add_marker_button, self.comment_button):
+            button.setAutoRaise(True)
+            button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            button.setCursor(Qt.CursorShape.PointingHandCursor)
+            button.setStyleSheet('QToolButton { color: #ffb347; font-weight: bold; border: none; padding: 0 2px; }')
+        self.add_marker_button.clicked.connect(lambda: self._add_marker_at(self._position_seconds, ask=False))
+        self.comment_button.clicked.connect(lambda: self._pause_and_comment(self._position_seconds))
+        markers_row = QHBoxLayout()
+        markers_row.setContentsMargins(0, 0, 0, 0)
+        markers_row.setSpacing(2)
+        markers_row.addStretch(1)
+        markers_row.addWidget(self.add_marker_button, 0, Qt.AlignmentFlag.AlignVCenter)
+        column.addLayout(markers_row)
+        column.addStretch(1)
+        row.addWidget(elapsed_column)
         row.addWidget(self.seek_slider, 1)
-        row.addWidget(self.total)
+        # the length, and under it, at the markers line's right end: the speech bubble (pause and comment)
+        total_column = QWidget()
+        column = QVBoxLayout(total_column)
+        column.setContentsMargins(0, 7, 0, 0)
+        column.setSpacing(0)
+        column.addWidget(self.total, 0, Qt.AlignmentFlag.AlignLeft)
+        column.addWidget(self.comment_button, 0, Qt.AlignmentFlag.AlignLeft)
+        column.addStretch(1)
+        row.addWidget(total_column)
         middle.addLayout(row)
         layout.addLayout(middle, 1)
         # the volume on the row of the track's position, level with it; the output device's name above it, on the
@@ -1166,6 +1217,7 @@ class MainWindow(QMainWindow):
         menu.addAction('Import playlists...', self._import_playlists)
         menu.addSeparator()
         self.empty_trash_action = menu.addAction('Empty Trash...', self.empty_trash)
+        menu.addAction('Transcriptions...', self.show_transcriptions)
         menu.aboutToShow.connect(self._update_trash_action)
         menu.addSeparator()
         self.share_action = menu.addAction('Share my library on the LAN')
@@ -1246,6 +1298,11 @@ class MainWindow(QMainWindow):
         self.library_action = menu.addAction('Music browser', lambda: self.set_library_shown(self.library_action.isChecked()))
         self.library_action.setCheckable(True)
         self.library_action.setShortcut(QKeySequence('Ctrl+B'))
+        # the markers' line under the play line, its + and speech bubble (ui.conf player/marker_bar: off at first)
+        self.marker_bar_action = menu.addAction('Marker bar', lambda: self.set_marker_bar(self.marker_bar_action.isChecked()))
+        self.marker_bar_action.setCheckable(True)
+        self.marker_bar_action.setChecked(util.settings().value('player/marker_bar', False, type=bool))
+        self.set_marker_bar(self.marker_bar_action.isChecked(), save=False)
         self.negatives_action = menu.addAction('Negatives (no singer, for karaoke)',
                                                lambda: self.tabs.setCurrentWidget(self.negatives_browser))
         self.negatives_action.setShortcut(QKeySequence('Ctrl+K'))
@@ -1490,7 +1547,7 @@ class MainWindow(QMainWindow):
         """A color marker on (or off) for tracks, written in their files (colors.py); the queue follows, the library
         is read again (only the files changed)."""
         from cutemusic.colors import NAMES, write_colors
-        from PyQt6.QtWidgets import QApplication, QMessageBox
+        from PyQt6.QtWidgets import QApplication
         tracks = [track for track in tracks if not track.get('remote') and not track.get('pending')]
         changed, errors = [], []
         QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
@@ -1525,7 +1582,7 @@ class MainWindow(QMainWindow):
                 self._show_now_playing(*shown)
             self.scanner.scan(self.root)
         if errors:
-            QMessageBox.warning(self, 'Colors', f'{len(errors)} of {len(tracks)} files not written:\n\n' +
+            self._warn('Colors', f'{len(errors)} of {len(tracks)} files not written:\n\n' +
                                 '\n'.join(errors[:10]) + ('\n...' if len(errors) > 10 else ''))
 
     def _tags_edited(self, tracks, changes):
@@ -1544,7 +1601,7 @@ class MainWindow(QMainWindow):
     def rename_track(self, track):
         """A song renamed in its folder (Rename...): this computer's here (library.rename_song), another computer's
         by it (write rights there: sharing.post /rename); the queue follows, the library shown again."""
-        from PyQt6.QtWidgets import QInputDialog, QMessageBox
+        from PyQt6.QtWidgets import QInputDialog
         old_name = os.path.basename(track.get('rel') or track.path)
         base = os.path.splitext(old_name)[0]
         name, ok = QInputDialog.getText(self, 'Rename', f'New name of "{old_name}" (its folder and extension kept):',
@@ -1557,7 +1614,7 @@ class MainWindow(QMainWindow):
             from cutemusic.sharing import cache_root, post
             answer = post(track['remote'], '/rename', dict(path=track['rel'], name=name))
             if not answer.get('ok'):
-                QMessageBox.warning(self, 'Rename', f'{old_name}: {answer.get("error") or "refused"}')
+                self._warn('Rename', f'{old_name}: {answer.get("error") or "refused"}')
                 return
             rel = answer['path']
             identifier = (self.remote or {}).get('id') or track.get('library') or ''
@@ -1570,7 +1627,7 @@ class MainWindow(QMainWindow):
             from cutemusic.library import rename_song
             target, error = rename_song(old_path, name)
             if error:
-                QMessageBox.warning(self, 'Rename', f'{old_name}: {error}')
+                self._warn('Rename', f'{old_name}: {error}')
                 return
             changes = dict(path=target)
             log.info(f'[library] renamed {old_path} -> {target}')
@@ -1656,6 +1713,99 @@ class MainWindow(QMainWindow):
             self._copy_files(chosen(items), name, where)
 
         threading.Thread(target=work, name='look at files', daemon=True).start()
+
+    def transcribe_tracks(self, tracks):
+        """Transcribe (Lyrics): the songs into the transcriptions' queue (transcribequeue.py: Whisper on this computer,
+        one after the other, each one's speech as synced lyrics, an .lrc next to it), its window shown."""
+        tracks = [track for track in tracks if track is not None and not track.get('pending')]
+        if tracks:
+            self.transcriptions.add(tracks)
+        self.show_transcriptions()
+
+    def show_transcriptions(self):
+        """File -> Transcriptions...: the queue's window (each one's progress, Pause / Resume, Remove)."""
+        from cutemusic.transcribequeue import TranscribeWindow
+        if self._transcribe_window is None:
+            self._transcribe_window = TranscribeWindow(self.transcriptions, self)
+        self._transcribe_window.show()
+        self._transcribe_window.raise_()
+
+    def _transcribed(self, track):
+        """One saved: its lyrics (its transcript) shown, when it plays."""
+        self.browser.status.setText(f'Transcribed: {track.display_title}')
+        if self.queue.current is not None and self.queue.current.path == track.path:
+            self.visuals.show_track(self.queue.current)
+            self.dock.show_track(self.queue.current)
+
+    def _clean_transcript(self, track):
+        """Lyrics -> Clean up transcript: the memo's .lrc rewritten (transcribe.clean_lrc: its phrases begun with a
+        capital, lines heard in silence and lines said again right after themselves left out), once confirmed: this
+        computer's file; another computer's sent to it, the one before into its Trash (sharing.upload replace), the
+        copy here too."""
+        from cutemusic.transcribe import clean_lrc
+        if track is None:
+            return
+        base = os.path.splitext(track.path)[0]
+        lrc = next((base + extension for extension in ('.lrc', '.LRC') if os.path.isfile(base + extension)), None)
+        if lrc is None:
+            self._warn('Clean up transcript', f'{track.display_title}: no transcript (.lrc) here')
+            return
+        with open(lrc, encoding='utf-8', errors='replace') as f:
+            text = f.read()
+        cleaned, done = clean_lrc(text)
+        log.info(f'[transcribe] clean up {track.get("rel") or lrc}: ' + ('; '.join(done) or 'nothing to do'))
+        if not done:
+            self.browser.status.setText(f'{track.display_title}: its transcript is clean already')
+            return
+        box = QMessageBox(QMessageBox.Icon.Question, 'Clean up transcript',
+                          f'Clean up the transcript of "{track.display_title}"?', parent=self)
+        box.setInformativeText('\n'.join('\u2022 ' + line for line in done) +
+                               ('\n\nThe one before goes into the Trash on ' + ((self.remote or {}).get('name') or 'the server')
+                                if track.get('remote') else ''))
+        clean = box.addButton('Clean up', QMessageBox.ButtonRole.AcceptRole)
+        box.addButton(QMessageBox.StandardButton.Cancel)
+        box.exec()
+        if box.clickedButton() is not clean:
+            return
+        if track.get('remote'):
+            from cutemusic.sharing import upload
+            temporary = lrc + '.cleaned'
+            with open(temporary, 'w', encoding='utf-8') as f:
+                f.write(cleaned)
+            answer = upload(track['remote'], os.path.splitext(track['rel'])[0] + '.lrc', temporary, replace=True)
+            if not answer.get('ok'):
+                os.remove(temporary)
+                self._warn('Clean up transcript', f'{track.display_title}: not written there: {answer.get("error")}')
+                return
+            os.replace(temporary, lrc)      # (the copy here: the same)
+        else:
+            with open(lrc, 'w', encoding='utf-8') as f:
+                f.write(cleaned)
+        log.info(f'[transcribe] {track.get("rel") or lrc}: cleaned up')
+        self.browser.status.setText(f'{track.display_title}: transcript cleaned up')
+        self.visuals.show_track(track)
+        self.dock.show_track(track)
+
+    def _offer_transcriptions(self):
+        """Transcriptions not finished at the last quit: offered again, each from its last line."""
+        from cutemusic.markers import format_time
+        entries = [entry for entry in self.transcriptions.entries if entry['state'] != 'running']
+        if not entries or self.transcriptions.running():
+            return
+        lines = [f'{entry["track"].get("title") or entry["key"]}' +
+                 (f' (at {format_time(entry["until"])})' if entry.get('until') else ' (not begun)') for entry in entries]
+        log.info(f'[transcribe] not finished: {"; ".join(lines)}')
+        box = QMessageBox(QMessageBox.Icon.Question, 'Transcriptions',
+                          f'{len(entries)} transcription' + ('s were' if len(entries) != 1 else ' was') +
+                          ' not finished. Go on with them, each from where it stopped?', parent=self)
+        box.setInformativeText('Later: they stay in File -> Transcriptions..., paused.')
+        box.setDetailedText('\n'.join(lines))
+        resume = box.addButton('Resume', QMessageBox.ButtonRole.AcceptRole)
+        box.addButton('Later', QMessageBox.ButtonRole.RejectRole)
+        box.exec()
+        if box.clickedButton() is resume:
+            self.transcriptions.resume_all()
+            self.show_transcriptions()
 
     def _copy_files(self, jobs, name, where):
         """The files ticked (jobs: [(file, rel)]) copied into the library shown (adding.py: never over another
@@ -1768,7 +1918,7 @@ class MainWindow(QMainWindow):
             from cutemusic.sharing import cache_root, post
             answer = post(track['remote'], '/renamefolder', dict(path=track['rel'], name=name))
             if not answer.get('ok'):
-                QMessageBox.warning(self, 'Rename Folder', f'{folder}: {answer.get("error") or "refused"}')
+                self._warn('Rename Folder', f'{folder}: {answer.get("error") or "refused"}')
                 return
             identifier = (self.remote or {}).get('id') or track.get('library') or ''
             renamed = {}
@@ -1788,7 +1938,7 @@ class MainWindow(QMainWindow):
             old = os.path.dirname(track.path)
             target, error = rename_folder(old, name, self.root)
             if error:
-                QMessageBox.warning(self, 'Rename Folder', f'{folder}: {error}')
+                self._warn('Rename Folder', f'{folder}: {error}')
                 return
             prefix = old.rstrip(os.sep) + os.sep
             for queued in self.queue.tracks:
@@ -1837,7 +1987,7 @@ class MainWindow(QMainWindow):
         moved, errors = move_to_trash(sorted(paths), self.root)
         self.browser.status.setText(f'{moved} song' + ('s' if moved != 1 else '') + ' moved to the Trash')
         if errors:
-            QMessageBox.warning(self, 'Move to Trash', f'{len(errors)} not moved:\n\n' + '\n'.join(errors[:10]) +
+            self._warn('Move to Trash', f'{len(errors)} not moved:\n\n' + '\n'.join(errors[:10]) +
                                 ('\n...' if len(errors) > 10 else ''))
         self.scanner.scan(self.root)
 
@@ -1876,7 +2026,7 @@ class MainWindow(QMainWindow):
         self.browser.tags_changed()
         self.browser.status.setText(f'{len(gone)} song' + ('s' if len(gone) != 1 else '') + f' moved to the Trash on {name}')
         if errors:
-            QMessageBox.warning(self, 'Move to Trash', f'{len(errors)} not moved:\n\n' + '\n'.join(errors[:10]) +
+            self._warn('Move to Trash', f'{len(errors)} not moved:\n\n' + '\n'.join(errors[:10]) +
                                 ('\n...' if len(errors) > 10 else ''))
 
     def _update_trash_action(self):
@@ -1901,7 +2051,7 @@ class MainWindow(QMainWindow):
             return
         error = empty_trash(self.root)
         if error:
-            QMessageBox.warning(self, 'Empty Trash', f'Not all deleted: {error}')
+            self._warn('Empty Trash', f'Not all deleted: {error}')
         else:
             self.browser.status.setText(f'Trash emptied: {files} files deleted')
 
@@ -2106,7 +2256,7 @@ class MainWindow(QMainWindow):
                 folder = os.path.dirname(folder)
         log.info(f'[negatives] {moved} moved to the Trash' + (f', {len(errors)} not: {errors}' if errors else ''))
         if errors:
-            QMessageBox.warning(self, 'Move to Trash', f'{len(errors)} not moved:\n\n' + '\n'.join(errors[:10]))
+            self._warn('Move to Trash', f'{len(errors)} not moved:\n\n' + '\n'.join(errors[:10]))
         self._scan_negatives(cached=False)
         self._update_version_button()
 
@@ -2426,7 +2576,7 @@ class MainWindow(QMainWindow):
         elif not self.web.start():
             from cutemusic.web import port
             self.web_action.setChecked(False)
-            QMessageBox.warning(self, 'Negatives for the LAN', f'Cannot listen on port {port()} (in use?): File -> Web libraries... (port)')
+            self._warn('Negatives for the LAN', f'Cannot listen on port {port()} (in use?): File -> Web libraries... (port)')
 
     def _fill_web_menu(self, menu, tracks, browser=None):
         """Right-click -> Copy to web library: the songs copied into a token's library (played on its web page;
@@ -3625,7 +3775,7 @@ class MainWindow(QMainWindow):
         if error == '':
             return          # cancelled at the password
         if error:
-            QMessageBox.warning(self, 'AG Podcast Mixer driver', f'Not {what}: {error}')
+            self._warn('AG Podcast Mixer driver', f'Not {what}: {error}')
             return
         # coreaudiod restarted: the link again (on the Feed when the driver is there) once it is up,
         # then what happened said
@@ -3778,7 +3928,7 @@ class MainWindow(QMainWindow):
             except Exception as e:
                 log.warning(f'[taps] {bundle_id}: {e}')
                 mixer.reset_source()
-                QMessageBox.warning(self, 'Music source', f'Cannot capture {mixer.source_selector.title(bundle_id)}: {e}')
+                self._warn('Music source', f'Cannot capture {mixer.source_selector.title(bundle_id)}: {e}')
             else:
                 if self._in_call:
                     mixer.set_app_output(not self._capture.mute)    # (the lamp, shown in a call, as it is)
@@ -4165,24 +4315,64 @@ class MainWindow(QMainWindow):
             from cutemusic.sharing import post, supports
             name = (self.remote or {}).get('name') or track['remote']
             if supports(track['remote'], 'markers') is False:
-                QMessageBox.warning(self, 'Markers', f'{name} runs an older AG CuteMusic, without markers: update it '
+                self._warn('Markers', f'{name} runs an older AG CuteMusic, without markers: update it '
                                                      f'(there: the new package; from here: scripts/deploy-on-nas.sh).')
                 return False
             answer = post(track['remote'], '/markers', dict(path=track['rel'], markers=[list(marker) for marker in markers]))
             if not answer.get('ok'):
-                QMessageBox.warning(self, 'Markers', f'{track.display_title}: {answer.get("error") or "refused"}')
+                self._warn('Markers', f'{track.display_title}: {answer.get("error") or "refused"}')
                 return False
             if os.path.isfile(track.path):
                 write_markers(track.path, markers)      # (the copy played here: the same)
         elif not write_markers(track.path, markers):
-            QMessageBox.warning(self, 'Markers', f'Cannot write the markers into {track.path}')
+            self._warn('Markers', f'Cannot write the markers into {track.path}')
             return False
         if self.queue.current is track:
             self.seek_slider.set_markers(markers)
+            self.visuals.lyrics.set_markers(self.seek_slider.markers)
             self.visuals.show_track(track)      # (its lyrics: its markers' timeline, when it has no lyrics)
             self.dock.show_track(track)
         log.info(f'[player] {track.get("rel") or track.path}: {what} ({len(markers)} markers)')
         return True
+
+    def set_marker_bar(self, shown, save=True):
+        """View -> Marker bar: the markers' line under the play line, with + and the speech bubble (else the markers
+        small ticks on the play line; M, + and = add them all the same)."""
+        self.seek_slider.set_lane_shown(shown)
+        self.seek_slider.setMinimumHeight(36 if shown else 0)
+        for button in (self.add_marker_button, self.comment_button):
+            button.setVisible(shown)
+        if save:
+            util.settings().setValue('player/marker_bar', bool(shown))
+            log.info(f'[ui] marker bar {"shown" if shown else "hidden"}')
+
+    def _warn(self, title, text):
+        """A failure told in a dialog, and logged ([ui] title: text) so the log has it too."""
+        log.warning(f'[ui] {title}: {" ".join(str(text).split())}')
+        return QMessageBox.warning(self, title, text)
+
+    def _lane_clicked(self, seconds):
+        """A click in the markers' lane under the play bar's line: Add marker (there at once, "Marker N"), or Pause
+        and comment (the music paused, the marker's title and note asked, then it plays on)."""
+        from PyQt6.QtGui import QCursor
+        from PyQt6.QtWidgets import QMenu
+        from cutemusic.markers import format_time
+        if self.queue.current is None:
+            return
+        menu = QMenu(self)
+        menu.addAction(f'Add marker at {format_time(seconds)}', lambda: self._add_marker_at(seconds, ask=False))
+        menu.addAction('Pause and comment...', lambda: self._pause_and_comment(seconds))
+        menu.exec(QCursor.pos())
+
+    def _pause_and_comment(self, seconds):
+        playing = self.player.state == 'playing'
+        if playing:
+            self.toggle()
+        try:
+            self._add_marker_at(seconds)
+        finally:
+            if playing and self.player.state == 'paused':
+                self.toggle()
 
     def _add_marker_at(self, seconds, ask=True):
         """A marker on the song playing at seconds (a click in the lane, the line's menu: its name and note asked
@@ -4853,6 +5043,7 @@ class MainWindow(QMainWindow):
         self._position_seconds = 0.0
         from cutemusic import recorder as _recorder
         self.seek_slider.set_markers(_recorder.read_markers(track.path) if track is not None else [])     # its chapters
+        self.visuals.lyrics.set_markers(self.seek_slider.markers)       # (Lyrics: their index, a song without lyrics)
         self.seek_slider.setRange(0, int(self._duration))
         self.seek_slider.setValue(0)
         self.elapsed.setText('0:00')

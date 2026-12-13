@@ -193,26 +193,160 @@ class SongInfo(QLabel):
 
 
 class LyricsView(QTextBrowser):
-    """The lyrics; synced ones (.lrc) follow the song, the line sung highlighted and kept in the middle."""
+    """The lyrics; synced ones (.lrc) follow the song, the line sung highlighted and kept in the middle. A song
+    without lyrics but with markers (a memo's): their index instead, each one's time (a click: played from there),
+    title, note and Edit (marker_edit: its title and note asked), the one playing highlighted; Transcribe above them
+    (transcribe) until it has a transcript, then the transcript under them."""
+
+    marker_seek = pyqtSignal(float)
+    marker_edit = pyqtSignal(int)
+    marker_add = pyqtSignal()
+    transcribe = pyqtSignal()       # Transcribe: the song playing's speech as synced lyrics (window.transcribe_tracks)
+    clean = pyqtSignal()            # Clean up transcript: its .lrc rewritten (window._clean_transcript)
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.synced = None
         self.current = -1
+        self.markers = []           # [(seconds, name, note)]: the song's (window.py: set_markers)
+        self.indexed = False        # its markers shown (no lyrics)
+        self.track = None
         self.setOpenLinks(False)
+        self.anchorClicked.connect(self._clicked)
         self.setFrameShape(QTextBrowser.Shape.NoFrame)
         self.setStyleSheet(f'QTextBrowser {{ background: {BACKGROUND.name()}; color: {TEXT.name()}; padding: 18px; }}')
+        self.zoom_buttons = []          # A- A+ at the bottom right (also Ctrl + the wheel, Ctrl - / Ctrl +)
+        for text, factor, tip in (('A\u2212', 1 / self.STEP, 'Smaller'), ('A+', self.STEP, 'Bigger')):
+            button = QToolButton(self)
+            button.setText(text)
+            button.setToolTip(f'{tip} (Ctrl + the mouse wheel)')
+            button.setAutoRaise(True)
+            button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            button.setCursor(Qt.CursorShape.PointingHandCursor)
+            button.setStyleSheet(f'QToolButton {{ color: {DIM.name()}; border: none; padding: 2px 6px; font-weight: bold; }}'
+                                 f'QToolButton:hover {{ color: {TEXT.name()}; }}')
+            button.clicked.connect(lambda checked=False, factor=factor: self.rescale(factor))
+            self.zoom_buttons.append(button)
+
+    # the text's size: ui.conf visuals/lyrics_view_scale, times the window's font (A- A+, Ctrl + the wheel)
+    STEP = 1.12
+    SCALES = (0.6, 4.0)
+
+    @staticmethod
+    def scale():
+        return util.settings().value('visuals/lyrics_view_scale', 1.25, type=float)
+
+    def _points(self, factor=1.0):
+        return f'{self.font().pointSizeF() * self.scale() * factor:.1f}pt'
+
+    def rescale(self, factor):
+        scale = max(self.SCALES[0], min(self.SCALES[1], self.scale() * factor))
+        util.settings().setValue('visuals/lyrics_view_scale', scale)
+        seconds = self.seconds
+        self.show_track(self.track)         # (drawn again at the new size, the line said in the middle)
+        self.current = -2
+        self.set_position(seconds)
+
+    def wheelEvent(self, event):
+        if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
+            self.rescale(self.STEP if event.angleDelta().y() > 0 else 1 / self.STEP)
+            event.accept()
+            return
+        super().wheelEvent(event)
+
+    def keyPressEvent(self, event):
+        if event.modifiers() & Qt.KeyboardModifier.ControlModifier and event.key() in (
+                Qt.Key.Key_Plus, Qt.Key.Key_Equal, Qt.Key.Key_Minus):
+            self.rescale(1 / self.STEP if event.key() == Qt.Key.Key_Minus else self.STEP)
+            return
+        super().keyPressEvent(event)
+
+    def set_markers(self, markers):
+        """The markers of the song playing (its play bar's): their index shown when it has no lyrics."""
+        self.markers = list(markers or [])
+        self.show_track(self.track)
+
+    def _clicked(self, url):
+        kind, _, value = url.toString().partition(':')
+        if kind == 'seek' and value.isdigit() and int(value) < len(self.markers):
+            self.marker_seek.emit(float(self.markers[int(value)][0]))
+        elif kind == 'edit' and value.isdigit():
+            self.marker_edit.emit(int(value))
+        elif kind == 'add':
+            self.marker_add.emit()
+        elif kind == 'transcribe':
+            self.transcribe.emit()
+        elif kind == 'clean':
+            self.clean.emit()
+        elif kind == 'time':        # a transcript's line: played from there
+            try:
+                self.marker_seek.emit(float(value))
+            except ValueError:
+                pass
+
+    def _render_markers(self):
+        from cutemusic.markers import format_time
+        link = f'color:{TEXT.name()}; text-decoration:none'
+        rows = [] if self.synced else [     # (a transcript already: none to make)
+            f'<p style="margin:4px 0 8px 0"><a href="transcribe:" style="color:#ffb347; text-decoration:none">'
+            f'\u270d Transcribe</a> <span style="color:{DIM.name()}">(its speech, as a transcript here)</span></p>'
+            f'<hr style="border:0; height:1px; background-color:{DIM.name()}; margin:0 0 6px 0">']
+        for index, (seconds, name, note) in enumerate(self.markers):
+            on = index == self.current
+            rows.append(
+                f'<p style="margin:10px 0 2px 0"><a name="m{index}"></a>'
+                f'<a href="seek:{index}" style="color:#ffb347; text-decoration:none">\u25b2 {format_time(seconds)}</a>'
+                f'&nbsp;&nbsp;<span style="{f"font-weight:bold; font-size:{self._points(1.3)}; " if on else ""}'
+                f'color:{TEXT.name() if on else DIM.name()}">{html.escape(name)}</span>'
+                f'&nbsp;&nbsp;<a href="edit:{index}" style="{link}; color:{DIM.name()}">\u270e Edit</a></p>')
+            if note:
+                rows.append(f'<p style="margin:0 0 4px 24px; color:{TEXT.name() if on else DIM.name()}">'
+                            + html.escape(note).replace('\n', '<br>') + '</p>')
+        if self.synced:             # the transcript (synced lyrics) under the markers, the line said bright
+            rows.append(f'<p style="margin:22px 0 8px 0; color:{DIM.name()}; font-size:small">TRANSCRIPT</p>')
+            for index, (seconds, words) in enumerate(self.synced):
+                on = index == getattr(self, 'lyric', -1)
+                rows.append(f'<p style="margin:3px 0; color:{TEXT.name() if on else DIM.name()}'
+                            f'{"; font-weight:bold" if on else ""}"><a name="t{index}"></a>'
+                            f'<a href="time:{seconds}" style="color:{DIM.name()}; text-decoration:none">'
+                            f'{format_time(seconds)}</a>&nbsp;&nbsp;{html.escape(words) or "&nbsp;"}</p>')
+        self.setHtml(f'<div style="font-size:{self._points()}">' + ''.join(rows) + '</div>')
+        self._margins(12)
 
     def show_track(self, track):
-        self.synced, self.current = None, -1
-        text = read_lyrics(track) if track is not None else None
+        self.synced, self.current, self.track, self.indexed = None, -1, track, False
+        text = read_lyrics(track, markers=False) if track is not None else None
+        synced = parse_lrc(text) if text else None
+        if track is not None and self.markers and not text:     # a memo: its markers' index
+            self.indexed = True
+            self.synced = synced
+            self.lyric = -1
+            self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+            self._render_markers()
+            self.set_position(self.seconds)
+            return
         if track is None:
             self._plain('')
         elif not text:
             self._plain(f'No lyrics for {track.display_title}\n\n'
-                        '(in its tags, or an .lrc or .txt file of the same name next to it)')
+                        '(in its tags, or an .lrc or .txt file of the same name next to it;\n'
+                        'or markers: a click under the play bar\'s line, their notes shown here)')
+            self.setHtml(self.toHtml().replace('</body>', (
+                f'<p align="center" style="margin-top:18px; font-size:{self._points()}"><a href="transcribe:" '
+                f'style="color:#ffb347; text-decoration:none">\u270d Transcribe</a> <span style="color:{DIM.name()}">'
+                f'(its speech written down here: Whisper, on this computer)</span></p></body>')))
         else:
+            from cutemusic.transcribe import sentence_case
             self.synced = parse_lrc(text)
+            if self.synced:         # (each phrase begun with a capital: a transcript written before that was done)
+                self.synced = [(seconds, sentence_case(words)) for seconds, words in self.synced]
+            if self.synced and self.markers:        # a transcript: the markers among its lines, at their times
+                lines = [(seconds, words, 'line') for seconds, words in self.synced]
+                for seconds, name, note in self.markers:
+                    lines.append((seconds - 0.002, f'\u25b2 {name}', 'marker'))
+                    for offset, row in enumerate(row for row in note.splitlines() if row.strip()):
+                        lines.append((seconds - 0.001 + offset * 0.0001, row.strip(), 'note'))
+                self.synced = sorted(lines, key=lambda line: line[0])
             if self.synced:
                 self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)     # it follows the song
                 self._render()
@@ -221,7 +355,7 @@ class LyricsView(QTextBrowser):
 
     def _plain(self, text):
         self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
-        self.setHtml('<div style="text-align:center; font-size:large; line-height:150%">'
+        self.setHtml(f'<div style="text-align:center; font-size:{self._points()}; line-height:150%">'
                      + html.escape(text).replace('\n', '<br>') + '</div>')
         self._margins(4)
 
@@ -232,12 +366,33 @@ class LyricsView(QTextBrowser):
         layout.setBottomMargin(size)
         frame.setFrameFormat(layout)
 
+    def _memo(self):
+        """Whether the song shown is a memo (its genre, or a folder named as memos are): its synced lyrics a
+        transcript, Clean up offered."""
+        import re
+        track = self.track or {}
+        names = r'(my |voice )?(memos?|recordings?)'
+        return any(re.fullmatch(names, genre.strip(), re.IGNORECASE) for genre in track.get('genres') or []) or \
+            bool(re.search(rf'(^|/){names}/', (track.get('rel') or track.get('path') or '').replace('\\', '/'), re.IGNORECASE))
+
     def _render(self):
         rows = []
-        for index, (seconds, words) in enumerate(self.synced):
-            style = f'color:{TEXT.name()}; font-weight:bold; font-size:x-large' if index == self.current else f'color:{DIM.name()}'
-            rows.append(f'<p style="{style}; margin:6px"><a name="l{index}"></a>{html.escape(words) or "&nbsp;"}</p>')
-        self.setHtml('<div style="text-align:center; font-size:large">' + ''.join(rows) + '</div>')
+        if self._memo():            # a transcript: cleaned up on demand (transcribe.clean_lrc)
+            rows.append(f'<p style="margin:0 0 10px 0; font-size:{self._points(0.75)}"><a href="clean:" '
+                        f'style="color:#ffb347; text-decoration:none">\U0001F9F9 Clean up transcript</a></p>')
+        for index, line in enumerate(self.synced):
+            seconds, words, kind = line if len(line) > 2 else (*line, 'line')
+            on = index == self.current
+            color = '#ffb347' if kind != 'line' else TEXT.name() if on else DIM.name()
+            style = f'color:{color}' + (f'; font-weight:bold; font-size:{self._points(1.35)}' if on else '') + \
+                ('; font-style:italic' if kind == 'note' else '')
+            # the line said set apart: room above and under it (the size's), the others close together
+            gap = round(self.font().pointSizeF() * self.scale() * 1.6) if on else 6
+            # each line a link: a click plays from there (a transcript's, a marker's)
+            rows.append(f'<p style="{style}; margin:{gap}px 6px {gap}px 6px"><a name="l{index}"></a>'
+                        f'<a href="time:{seconds:.3f}" style="{style}; text-decoration:none">'
+                        f'{html.escape(words) or "&nbsp;"}</a></p>')
+        self.setHtml(f'<div style="text-align:center; font-size:{self._points()}">' + ''.join(rows) + '</div>')
         self._margins(self.viewport().height() / 2)        # the first and last lines can be in the middle too
 
     def showEvent(self, event):
@@ -246,6 +401,11 @@ class LyricsView(QTextBrowser):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
+        x = self.width() - 8
+        for button in reversed(self.zoom_buttons):      # bottom right: A- A+
+            button.adjustSize()
+            x -= button.width()
+            button.move(x, self.height() - button.height() - 6)
         self._refresh()
 
     def _refresh(self):
@@ -258,11 +418,33 @@ class LyricsView(QTextBrowser):
 
     def set_position(self, seconds):
         self.seconds = seconds
+        if self.indexed:            # the markers' index: the one played highlighted, kept in view (the transcript's
+            current = -1            # line said, when it has one)
+            for index, marker in enumerate(self.markers):
+                if marker[0] <= seconds + 0.15:
+                    current = index
+            lyric = -1
+            for index, (start, words) in enumerate(self.synced or []):
+                if start <= seconds + 0.15:
+                    lyric = index
+                else:
+                    break
+            if current != self.current or lyric != getattr(self, 'lyric', -1):
+                self.current, self.lyric = current, lyric
+                bar = self.verticalScrollBar()
+                kept = bar.value()
+                self._render_markers()
+                bar.setValue(kept)
+                if lyric >= 0:
+                    self.scrollToAnchor(f't{lyric}')
+                elif current >= 0:
+                    self.scrollToAnchor(f'm{current}')
+            return
         if not self.synced or not self.isVisible() and self.current != -2:
             return
         current = -1
-        for index, (start, words) in enumerate(self.synced):
-            if start <= seconds + 0.15:
+        for index, line in enumerate(self.synced):
+            if line[0] <= seconds + 0.15:
                 current = index
             else:
                 break
@@ -845,7 +1027,10 @@ class LyricsStrip(QWidget):
         self.current = -1
         text = read_lyrics(track) if track is not None else None
         if text:
+            from cutemusic.transcribe import sentence_case
             self.timed = parse_lrc(text)
+            if self.timed:          # (each phrase begun with a capital)
+                self.timed = [(seconds, sentence_case(words)) for seconds, words in self.timed]
             if not self.timed:
                 self.plain = [line.strip() for line in text.splitlines() if line.strip()]
         self.duration = (track.get('duration') or 0.0) if track is not None else 0.0

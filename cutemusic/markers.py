@@ -96,12 +96,18 @@ class MarkerSlider(QSlider):
         """The markers' lane: under the line, the groove's width (a click there: a marker at that time)."""
         groove, handle = self._groove()
         middle = groove.center().y()
-        top = middle + 4.0
-        return QRectF(groove.left() + handle.width() / 2 - 6, top, groove.width() - handle.width() + 12,
-                      max(6.0, self.height() - top - 1.0))
+        top = min(middle + 9.0, self.height() - 7.0)     # (room above it: the line's own clicks)
+        return QRectF(groove.left() + handle.width() / 2 - 6, top, groove.width() - handle.width() + 12, 5.0)
 
-    def _in_lane(self, position):
-        return self.maximum() > self.minimum() and self._lane().contains(position)
+    lane_shown = True       # the markers' line under the play line (View -> Marker bar); else small ticks on it
+
+    def _in_lane(self, position):       # (a few pixels around the thin lane still count)
+        return self.lane_shown and self.maximum() > self.minimum() and \
+            self._lane().adjusted(0, -4, 0, 3).contains(position)
+
+    def set_lane_shown(self, shown):
+        self.lane_shown = bool(shown)
+        self.update()
 
     def paintEvent(self, event):
         super().paintEvent(event)
@@ -111,18 +117,32 @@ class MarkerSlider(QSlider):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setPen(Qt.PenStyle.NoPen)
-        lane = self._lane()             # dim and empty: where a click puts a marker
+        if not self.lane_shown:         # no markers' line: each marker a small tick on the play line
+            painter.setBrush(QColor('#ffb347'))
+            middle = groove.center().y()
+            size = max(5.0, min(8.0, self.height() * 0.25))
+            for seconds, name, note in self.markers:
+                if self.minimum() <= seconds <= self.maximum():
+                    x = self._x(seconds)
+                    tick = QPainterPath()
+                    tick.moveTo(QPointF(x - size / 2, middle - size * 1.2))
+                    tick.lineTo(QPointF(x + size / 2, middle - size * 1.2))
+                    tick.lineTo(QPointF(x, middle - size * 0.2))
+                    tick.closeSubpath()
+                    painter.drawPath(tick)
+            painter.end()
+            return
+        lane = self._lane()             # a dim thin line: where a click puts a marker
         lane_color = self.palette().color(self.palette().ColorRole.WindowText)
-        lane_color.setAlpha(22)
-        painter.setBrush(lane_color)
-        painter.drawRoundedRect(lane, 3, 3)
+        lane_color.setAlpha(60)
+        painter.fillRect(QRectF(lane.left(), lane.bottom() - 1.0, lane.width(), 1.0), lane_color)
         if not self.markers:
             painter.end()
             return
         painter.setBrush(QColor('#ffb347'))
         middle = groove.center().y()
-        size = max(6.0, min(10.0, lane.height()))
-        below = lane.bottom()           # the triangle's base: the lane's bottom, pointing up at the line
+        size = 8.0
+        below = lane.bottom()           # the triangles stand on the markers' line, pointing up at the play line
         for seconds, name, note in self.markers:
             if not self.minimum() <= seconds <= self.maximum():
                 continue

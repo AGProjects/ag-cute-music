@@ -32,7 +32,9 @@ artists, albums or songs into their own music folder.
     POST /markers               {path, markers: [[seconds, name, note?]]}: written as the song's chapters (chapters.py), in place
                                 of the ones it had ([]: none); {ok, markers}, else {ok: false, error}
     PUT /upload?path=           the request's body written as the file at path (a song, its .lrc/.txt, an image; its folders
-                                made), never over another (409); a song added to the library: {ok, path, track?}
+                                made), never over another (409); a song added to the library: {ok, path, track?}.
+                                &replace=1, for an .lrc or .txt only (a transcript cleaned up): the one there moved to
+                                the library's Trash first (trash.py's folder), then this one written
     POST /trash                 {path}: the song moved to its music folder's Trash (trash.py: put back by hand, File ->
                                 Empty Trash there deletes it), out of the library; {ok}, else {ok: false, error}
   The POSTs need write rights (access.py: --write N; this computer always): a client without gets 403
@@ -284,10 +286,17 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         if length < 0 or length > MAX_UPLOAD:
             self._answer(413 if length > MAX_UPLOAD else 411, dict(ok=False, error='no length' if length < 0 else 'too big'))
             return
+        log.info(f'[sharing] {self._who()} PUT /upload {relative}: {length} bytes')
         try:
-            status, answer = library.upload(relative, self.rfile, length)
+            status, answer = library.upload(relative, self.rfile, length,
+                                            replace=(query.get('replace') or [''])[0] in ('1', 'yes', 'true'))
         except (BrokenPipeError, ConnectionResetError):
+            log.warning(f'[sharing] {self._who()} PUT /upload {relative}: the connection went')
             return
+        except Exception as e:
+            import traceback
+            log.error(f'[sharing] {self._who()} PUT /upload {relative}: {e}\n{traceback.format_exc()}')
+            status, answer = 500, dict(ok=False, error=f'{type(e).__name__}: {e}')
         if answer.get('ok'):
             log.info(f'[sharing] {self._who()} uploaded {answer["path"]} ({length} bytes)')
         else:
@@ -304,6 +313,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         except ValueError:
             length = -1
         if length < 0 or length > MAX_BODY:
+            log.warning(f'[sharing] {self.client_address[0]} POST {url.path}: {length} bytes, refused')
             self.send_error(413 if length > MAX_BODY else 400)
             return
         try:
@@ -311,14 +321,19 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             if not isinstance(asked, dict):
                 raise ValueError('not an object')
         except ValueError:
+            log.warning(f'[sharing] {self.client_address[0]} POST {url.path}: not JSON')
             self._answer(400, dict(ok=False, error='not JSON'))
             return
         relative = str(asked.get('path') or '')
         refused = self._identify(query, url.path, relative)
+        log.info(f'[sharing] {self._who()} POST {url.path}: '
+                 + ', '.join(f'{key} {str(value)[:120]!r}' for key, value in asked.items()))
         if refused is not None:
+            log.warning(f'[sharing] {self._who()} POST {url.path}: refused ({refused.get("state") if isinstance(refused, dict) else refused})')
             self._refuse(refused)
             return
         if url.path not in ('/tags', '/rename', '/renamefolder', '/trash', '/markers'):
+            log.warning(f'[sharing] {self._who()} POST {url.path}: no such request')
             self.send_error(404)
             return
         if not self._may_write():
@@ -330,6 +345,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             return
         path = self._local(relative)
         if path is None or os.path.splitext(path)[1].lower() not in AUDIO_EXTENSIONS:
+            log.warning(f'[sharing] {self._who()} POST {url.path}: no song {relative}')
             self._answer(404, dict(ok=False, error=f'no song {relative}'))
             return
         try:
@@ -345,6 +361,10 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 answer = library.rename(path, str(asked.get('name') or ''))
         except (BrokenPipeError, ConnectionResetError):
             return
+        except Exception as e:      # (answered all the same: else the client hears its connection closed, no more)
+            import traceback
+            log.error(f'[sharing] {self._who()} POST {url.path} {relative}: {e}\n{traceback.format_exc()}')
+            answer = dict(ok=False, error=f'{type(e).__name__}: {e}')
         if answer.get('ok'):
             log.info(f'[sharing] {self._who()} {url.path[1:]} {relative}'
                      + (f' -> {answer["path"]}' if url.path in ('/rename', '/renamefolder') else
@@ -755,7 +775,7 @@ class LibraryServer(object):
             return dict(ok=False, error='not written (its tags)')
         return dict(ok=True, markers=[list(marker) for marker in markers])
 
-    def upload(self, relative, stream, length):
+    def upload(self, relative, stream, length, replace=False):
         """PUT /upload: length bytes of stream written as the file relative names (as told: <library>/... with
         several), its folders made, never over another file; a song added to the library. (status, {ok, path,
         track?}) or (status, {ok: false, error})."""
@@ -771,7 +791,8 @@ class LibraryServer(object):
         target = os.path.normpath(os.path.join(root, rest))
         if not target.startswith(os.path.normpath(root).rstrip(os.sep) + os.sep):
             return 400, dict(ok=False, error=f'not in the library: {relative}')
-        if os.path.lexists(target):
+        replace = replace and os.path.splitext(target)[1].lower() in ('.lrc', '.txt') and os.path.isfile(target)
+        if os.path.lexists(target) and not replace:
             return 409, dict(ok=False, error=f'{relative} is there already')
         folder = os.path.dirname(target)
         try:
@@ -791,6 +812,14 @@ class LibraryServer(object):
             if left:
                 os.remove(partial)
                 return 400, dict(ok=False, error=f'{length - left} of {length} bytes received')
+            if replace:                         # the one there: into the Trash (put back by hand), then this one
+                from cutemusic.trash import FOLDER
+                trashed = os.path.join(root, FOLDER, rest)
+                if os.path.lexists(trashed):
+                    trashed = f'{os.path.splitext(trashed)[0]}.{time.strftime("%Y%m%d-%H%M%S")}{os.path.splitext(trashed)[1]}'
+                os.makedirs(os.path.dirname(trashed), exist_ok=True)
+                os.replace(target, trashed)
+                log.info(f'[sharing] {rest}: the one before in the Trash ({trashed})')
             try:
                 os.link(partial, target)        # (never over another, even one arrived meanwhile)
                 os.remove(partial)
@@ -1133,20 +1162,28 @@ def post(address, endpoint, body, timeout=TIMEOUT):
                'Content-Type': 'application/json'}
     request = urllib.request.Request(address.rstrip('/') + endpoint, data=json.dumps(body).encode('utf-8'),
                                      headers=headers, method='POST')
+    asked = ', '.join(f'{key} {str(value)[:120]!r}' for key, value in body.items())
+    log.info(f'[sharing] POST {address}{endpoint}: {asked}')
+    started = time.monotonic()
     try:
         with _opener.open(request, timeout=timeout) as response:
-            return json.loads(response.read())
+            answer = json.loads(response.read())
+            log.info(f'[sharing] POST {address}{endpoint}: HTTP {response.status} in {time.monotonic() - started:.2f} s, '
+                     + ', '.join(f'{key} {str(value)[:120]!r}' for key, value in answer.items()))
+            return answer
     except urllib.error.HTTPError as e:
         try:
             answer = json.loads(e.read())
         except (OSError, ValueError):
             answer = {}
-        return dict(ok=False, error=answer.get('message') or answer.get('error') or f'HTTP {e.code}')
-    except (OSError, ValueError) as e:
-        return dict(ok=False, error=str(getattr(e, 'reason', None) or e))
+        error = answer.get('message') or answer.get('error') or f'HTTP {e.code}'
+    except (OSError, ValueError, http.client.HTTPException) as e:
+        error = str(getattr(e, 'reason', None) or e)
+    log.warning(f'[sharing] POST {address}{endpoint} {body.get("path", "")}: failed in {time.monotonic() - started:.2f} s: {error}')
+    return dict(ok=False, error=error)
 
 
-def upload(address, relative, path, progress=None, timeout=TIMEOUT):
+def upload(address, relative, path, progress=None, timeout=TIMEOUT, replace=False):
     """The file at path sent to the library at address as relative (PUT /upload: write rights there, never over
     another file), progress(bytes sent) as it goes: its answer, {ok, path, track?}, else {ok: false, error}."""
     parsed = urllib.parse.urlsplit(address)
@@ -1155,12 +1192,15 @@ def upload(address, relative, path, progress=None, timeout=TIMEOUT):
         parsed.hostname, parsed.port or (443 if secure else 80), timeout=max(timeout, 30),
         **(dict(context=_ssl_context()) if secure else {}))
     size = os.path.getsize(path)
+    log.info(f'[sharing] PUT {address}/upload {relative}: {size} bytes from {path}')
+    started = time.monotonic()
     headers = {'User-Agent': f'AGCuteMusic/{__version__}', CLIENT_ID_HEADER: library_id(),
                CLIENT_HEADER: urllib.parse.quote(_whoami()), DEVICE_HEADER: urllib.parse.quote(_device()),
                'Content-Length': str(size), 'Content-Type': 'application/octet-stream'}
     try:
         connection.putrequest('PUT', (parsed.path.rstrip('/') + '/upload?' +
-                                      urllib.parse.urlencode(dict(path=relative))), skip_accept_encoding=True)
+                                      urllib.parse.urlencode(dict(path=relative, **(dict(replace='1') if replace else {})))),
+                              skip_accept_encoding=True)
         for key, value in headers.items():
             connection.putheader(key, value)
         connection.endheaders()
@@ -1177,10 +1217,14 @@ def upload(address, relative, path, progress=None, timeout=TIMEOUT):
         except ValueError:
             answer = {}
         if response.status != 200 or not answer.get('ok'):
-            return dict(ok=False, status=response.status,
-                        error=answer.get('message') or answer.get('error') or f'HTTP {response.status}')
+            error = answer.get('message') or answer.get('error') or f'HTTP {response.status}'
+            log.warning(f'[sharing] PUT {address}/upload {relative}: HTTP {response.status}: {error}')
+            return dict(ok=False, status=response.status, error=error)
+        log.info(f'[sharing] PUT {address}/upload {relative}: HTTP {response.status}, {size} bytes in '
+                 f'{time.monotonic() - started:.1f} s' + (', a song of the library' if answer.get('track') else ''))
         return answer
     except (OSError, http.client.HTTPException) as e:
+        log.warning(f'[sharing] PUT {address}/upload {relative}: {e}')
         return dict(ok=False, error=str(getattr(e, 'reason', None) or e))
     finally:
         connection.close()
@@ -1192,11 +1236,15 @@ _endpoints = {}     # address: the endpoints its /info told (an older server: no
 def supports(address, endpoint):
     """Whether the library at address has endpoint (its /info's endpoints; asked once an address); None: no answer."""
     if endpoint not in _endpoints.get(address, ()):      # (not told yet, or told before it was updated)
+        log.info(f'[sharing] GET {address}/info: its endpoints (has it /{endpoint}?)')
         try:
             with _get(address, '/info', _timeout=4) as response:
                 _endpoints[address] = list(json.loads(response.read()).get('endpoints') or [])
-        except (OSError, ValueError):
+        except (OSError, ValueError) as e:
+            log.warning(f'[sharing] {address}/info (its endpoints): {e}')
             return None
+    if endpoint not in _endpoints[address]:
+        log.info(f'[sharing] {address} has no /{endpoint} (an older version): {", ".join(_endpoints[address])}')
     return endpoint in _endpoints[address]
 
 

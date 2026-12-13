@@ -584,7 +584,7 @@ def _real_lyrics(text):
     return True
 
 
-def read_lyrics(track):
+def read_lyrics(track, markers=True):
     """The lyrics text (synced ones with their [mm:ss.xx] stamps): <file>.lrc or <file>.txt next to it, else in
     the file's tags, else its markers and their notes as a timeline (markers_lrc: a memo's), else looked up online;
     None when there are none."""
@@ -598,11 +598,13 @@ def read_lyrics(track):
     text = _embedded_lyrics(track.path)
     if text is not None and not _real_lyrics(text):
         text = None
-    if text is None:
+    if markers:
         from cutemusic.chapters import read_tag_markers
-        markers = read_tag_markers(track.path) if os.path.isfile(track.path) else []
-        if markers:
-            return markers_lrc(markers)
+        found = read_tag_markers(track.path) if os.path.isfile(track.path) else []
+        if found and text is None:
+            return markers_lrc(found)
+        if found and parse_lrc(text):       # synced lyrics (a transcript: transcribe.py): the notes among them
+            return text.rstrip('\n') + '\n' + markers_lrc([(seconds, f'\u25b2 {name}', note) for seconds, name, note in found])
     if text is None:
         from cutemusic.online import cached_lyrics         # looked up online (cutemusic/online.py)
         text = cached_lyrics(track)

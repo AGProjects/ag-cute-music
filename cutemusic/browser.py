@@ -670,6 +670,7 @@ class Browser(QWidget):
     trash = pyqtSignal(list, str)               # (tracks, what they are): Move to Trash (Delete), confirmed by the window
     rename = pyqtSignal(object)                 # (a track): Rename... (this computer's, or a library's that lets this one change it)
     rename_folder = pyqtSignal(object)          # (a track): Rename Folder... (its folder: as Rename...)
+    transcribe = pyqtSignal(list)               # (tracks): Transcribe... (their speech as synced lyrics: transcribe.py)
     add_files = pyqtSignal(list, object)        # (files and folders, the folder in the library: '' its top, None by
                                                 # their tags): dropped in, Add Files.../Add Folder... (copied in)
 
