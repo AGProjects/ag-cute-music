@@ -29,7 +29,7 @@ artists, albums or songs into their own music folder.
                                 its .lrc/.txt with it); {ok, path, track}, else {ok: false, error}
     POST /renamefolder          {path, name}: the folder of the song at path renamed (not a library's own folder); its
                                 songs read again: {ok, path: the folder's, tracks: [{old, track}]}, else {ok: false, error}
-    POST /markers               {path, markers: [[seconds, name]]}: written as the song's chapters (chapters.py), in place
+    POST /markers               {path, markers: [[seconds, name, note?]]}: written as the song's chapters (chapters.py), in place
                                 of the ones it had ([]: none); {ok, markers}, else {ok: false, error}
     PUT /upload?path=           the request's body written as the file at path (a song, its .lrc/.txt, an image; its folders
                                 made), never over another (409); a song added to the library: {ok, path, track?}
@@ -742,18 +742,18 @@ class LibraryServer(object):
 
     def set_markers(self, path, markers):
         """POST /markers: the song's markers (chapters.write_markers), in place of its own. {ok, markers}."""
-        from cutemusic.chapters import writable, write_markers
+        from cutemusic.chapters import normalized, writable, write_markers
         try:
-            markers = sorted((float(seconds), str(name)[:200]) for seconds, name in markers or [])
-        except (TypeError, ValueError):
-            return dict(ok=False, error='markers: [[seconds, name]]')
-        if len(markers) > 500 or any(seconds < 0 for seconds, _ in markers):
+            markers = [(seconds, name[:200], note[:20000]) for seconds, name, note in normalized(markers)]
+        except (TypeError, ValueError, IndexError):
+            return dict(ok=False, error='markers: [[seconds, name, note?]]')
+        if len(markers) > 500 or any(marker[0] < 0 for marker in markers):
             return dict(ok=False, error='markers: at most 500, from 0 s')
         if not writable(path):
             return dict(ok=False, error=f'no markers in a {os.path.splitext(path)[1]} file')
         if not write_markers(path, markers):
             return dict(ok=False, error='not written (its tags)')
-        return dict(ok=True, markers=[[seconds, name] for seconds, name in markers])
+        return dict(ok=True, markers=[list(marker) for marker in markers])
 
     def upload(self, relative, stream, length):
         """PUT /upload: length bytes of stream written as the file relative names (as told: <library>/... with
@@ -1184,6 +1184,20 @@ def upload(address, relative, path, progress=None, timeout=TIMEOUT):
         return dict(ok=False, error=str(getattr(e, 'reason', None) or e))
     finally:
         connection.close()
+
+
+_endpoints = {}     # address: the endpoints its /info told (an older server: not all of them)
+
+
+def supports(address, endpoint):
+    """Whether the library at address has endpoint (its /info's endpoints; asked once an address); None: no answer."""
+    if endpoint not in _endpoints.get(address, ()):      # (not told yet, or told before it was updated)
+        try:
+            with _get(address, '/info', _timeout=4) as response:
+                _endpoints[address] = list(json.loads(response.read()).get('endpoints') or [])
+        except (OSError, ValueError):
+            return None
+    return endpoint in _endpoints[address]
 
 
 class AccessRefused(OSError):

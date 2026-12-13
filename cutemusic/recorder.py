@@ -272,7 +272,8 @@ def read_markers(path):
     markers = read_tag_markers(path)
     if not markers and lowered.endswith(MP4 + MATROSKA):      # (only where chapters may be that mutagen does not read:
         markers = _toc_markers(path)                         # the discoverer opens the file, not for every song)
-    return sorted(markers)
+    from cutemusic.chapters import normalized
+    return normalized(markers)
 
 
 def _toc_markers(path):

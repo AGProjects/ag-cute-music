@@ -1091,10 +1091,13 @@ class MainWindow(QMainWindow):
         self.elapsed = QLabel('0:00')
         from cutemusic.markers import MarkerSlider
         self.seek_slider = MarkerSlider()           # (a recording's markers on it: ticks, a click jumps, a right-click renames)
+        self.seek_slider.setMinimumHeight(32)       # (room for the markers' lane under the line)
         self.seek_slider.marker_clicked.connect(self._marker_clicked)
         self.seek_slider.marker_rename.connect(self._rename_marker)
         self.seek_slider.marker_delete.connect(self._delete_marker)
+        self.seek_slider.marker_note.connect(self._note_marker)
         self.seek_slider.marker_add.connect(self._add_marker_at)
+        self.seek_slider.marker_place.connect(self._add_marker_at)
         self.seek_slider.setRange(0, 0)
         self.seek_slider.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.seek_slider.sliderPressed.connect(lambda: setattr(self, '_seeking', True))
@@ -4105,7 +4108,7 @@ class MainWindow(QMainWindow):
 
     def _marker_clicked(self, index):
         """A marker's tick clicked on the play bar: playing from there."""
-        seconds, name = self.seek_slider.markers[index]
+        seconds, name = self.seek_slider.markers[index][:2]
         log.info(f'[player] to {name} ({seconds:.1f} s)')
         self._seek(seconds)
 
@@ -4117,9 +4120,9 @@ class MainWindow(QMainWindow):
             return
         now = self._position_seconds
         if step > 0:
-            target = next((seconds for seconds, name in markers if seconds > now + 0.5), None)
+            target = next((marker[0] for marker in markers if marker[0] > now + 0.5), None)
         else:
-            target = next((seconds for seconds, name in reversed(markers) if seconds < now - 1.0), 0.0)
+            target = next((marker[0] for marker in reversed(markers) if marker[0] < now - 1.0), 0.0)
         if target is not None:
             self._seek(target)
 
@@ -4153,13 +4156,19 @@ class MainWindow(QMainWindow):
         it (write rights there: sharing.post /markers), the copy fetched here too. Shown on the play bar; True when
         written."""
         from cutemusic.chapters import writable, write_markers
-        markers = sorted(markers)
+        from cutemusic.chapters import normalized
+        markers = normalized(markers)
         if not writable(track.path):
             QMessageBox.information(self, 'Markers', f'No markers in a {os.path.splitext(track.path)[1]} file.')
             return False
         if track.get('remote'):
-            from cutemusic.sharing import post
-            answer = post(track['remote'], '/markers', dict(path=track['rel'], markers=[[s, n] for s, n in markers]))
+            from cutemusic.sharing import post, supports
+            name = (self.remote or {}).get('name') or track['remote']
+            if supports(track['remote'], 'markers') is False:
+                QMessageBox.warning(self, 'Markers', f'{name} runs an older AG CuteMusic, without markers: update it '
+                                                     f'(there: the new package; from here: scripts/deploy-on-nas.sh).')
+                return False
+            answer = post(track['remote'], '/markers', dict(path=track['rel'], markers=[list(marker) for marker in markers]))
             if not answer.get('ok'):
                 QMessageBox.warning(self, 'Markers', f'{track.display_title}: {answer.get("error") or "refused"}')
                 return False
@@ -4170,50 +4179,69 @@ class MainWindow(QMainWindow):
             return False
         if self.queue.current is track:
             self.seek_slider.set_markers(markers)
+            self.visuals.show_track(track)      # (its lyrics: its markers' timeline, when it has no lyrics)
+            self.dock.show_track(track)
         log.info(f'[player] {track.get("rel") or track.path}: {what} ({len(markers)} markers)')
         return True
 
     def _add_marker_at(self, seconds, ask=True):
-        """A marker on the song playing at seconds (the groove's menu: its name asked; M: "Marker N", renamed
-        later), written into it."""
-        from PyQt6.QtWidgets import QInputDialog
-        from cutemusic.markers import format_time
+        """A marker on the song playing at seconds (a click in the lane, the line's menu: its name and note asked
+        first, markers.MarkerDialog; M: "Marker N" at once, edited later), then written into it."""
+        from cutemusic.markers import MarkerDialog
         track = self.queue.current
         if track is None or seconds is None:
             return
         markers = list(self.seek_slider.markers)
-        name = f'Marker {len(markers) + 1}'
+        name, note = f'Marker {len(markers) + 1}', ''
         if ask:
-            name, ok = QInputDialog.getText(self, 'Add marker', f'Marker at {format_time(seconds)}:', text=name)
-            name = name.strip()
-            if not ok or not name:
+            dialog = MarkerDialog(seconds, name, title=track.display_title, parent=self)
+            if dialog.exec() != MarkerDialog.DialogCode.Accepted:
                 return
-        self._save_markers(track, markers + [(float(seconds), name)], f'marker {name!r} added at {seconds:.1f} s')
+            name, note = dialog.values()
+            if not name:
+                return
+        self._save_markers(track, markers + [(float(seconds), name, note)], f'marker {name!r} added at {seconds:.1f} s')
+
+    def _note_marker(self, index):
+        """Add note... / Edit note... on a marker's tick: its note (longer text, several lines), written with it;
+        shown under the VU meter and in Lyrics when it plays there, as lyrics are."""
+        from PyQt6.QtWidgets import QInputDialog
+        from cutemusic.markers import format_time
+        track = self.queue.current
+        markers = list(self.seek_slider.markers)
+        if track is None or not 0 <= index < len(markers):
+            return
+        seconds, name, note = markers[index]
+        text, ok = QInputDialog.getMultiLineText(self, 'Note', f'{name}, at {format_time(seconds)}:', note)
+        if not ok or text.strip() == note.strip():
+            return
+        markers[index] = (seconds, name, text.strip())
+        self._save_markers(track, markers, f'note of marker {name!r} ' + ('written' if text.strip() else 'removed'))
 
     def _delete_marker(self, index):
         track = self.queue.current
         markers = list(self.seek_slider.markers)
         if track is None or not 0 <= index < len(markers):
             return
-        seconds, name = markers.pop(index)
+        seconds, name = markers.pop(index)[:2]
         self._save_markers(track, markers, f'marker {name!r} at {seconds:.1f} s deleted')
 
     def _rename_marker(self, index):
-        """Rename... on a marker's tick: its new name, written into the file's chapters."""
-        from PyQt6.QtWidgets import QInputDialog
+        """Edit name and note... on a marker's tick: both asked (markers.MarkerDialog), written into the file."""
+        from cutemusic.markers import MarkerDialog
         track = self.queue.current
         markers = list(self.seek_slider.markers)
         if track is None or not 0 <= index < len(markers):
             return
-        seconds, name = markers[index]
-        new, ok = QInputDialog.getText(self, 'Rename marker', f'Marker at {int(seconds) // 60}:{int(seconds) % 60:02d}:', text=name)
-        new = new.strip()
-        if not ok or not new or new == name:
+        seconds, name, note = markers[index]
+        dialog = MarkerDialog(seconds, name, note, title=track.display_title, new=False, parent=self)
+        if dialog.exec() != MarkerDialog.DialogCode.Accepted:
             return
-        markers[index] = (seconds, new)
-        self._save_markers(track, markers, f'marker {index + 1} renamed {new!r}')
-
-    _tapes_back = None      # TAPES pressed: what the library showed before, for the next press
+        new, text = dialog.values()
+        if not new or (new, text) == (name, note):
+            return
+        markers[index] = (seconds, new, text)
+        self._save_markers(track, markers, f'marker {index + 1} now {new!r}' + (' with a note' if text else ''))
 
     def _show_recordings(self):
         """RECORDER's TAPE: the library shown with the recordings' genre ticked and the recording selected: the one

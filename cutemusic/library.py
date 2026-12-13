@@ -586,7 +586,8 @@ def _real_lyrics(text):
 
 def read_lyrics(track):
     """The lyrics text (synced ones with their [mm:ss.xx] stamps): <file>.lrc or <file>.txt next to it, else in
-    the file's tags, else looked up online; None when there are none."""
+    the file's tags, else its markers and their notes as a timeline (markers_lrc: a memo's), else looked up online;
+    None when there are none."""
     base = os.path.splitext(track.path)[0]
     for extension in ('.lrc', '.LRC', '.txt'):
         try:
@@ -598,9 +599,27 @@ def read_lyrics(track):
     if text is not None and not _real_lyrics(text):
         text = None
     if text is None:
+        from cutemusic.chapters import read_tag_markers
+        markers = read_tag_markers(track.path) if os.path.isfile(track.path) else []
+        if markers:
+            return markers_lrc(markers)
+    if text is None:
         from cutemusic.online import cached_lyrics         # looked up online (cutemusic/online.py)
         text = cached_lyrics(track)
     return text
+
+
+def markers_lrc(markers):
+    """Markers ([(seconds, name, note)]) as synced lyrics: a line a marker at its time, "name — the note's first
+    line", the note's other lines after it (a hundredth of a second apart: in their order)."""
+    lines = []
+    for seconds, name, note in markers:
+        rows = [row.strip() for row in (note or '').splitlines() if row.strip()]
+        texts = [f'{name} \u2014 {rows[0]}' if rows else name] + rows[1:]
+        for offset, text in enumerate(texts):
+            at = seconds + offset * 0.01
+            lines.append(f'[{int(at // 60):02d}:{at % 60:05.2f}]{text}')
+    return '\n'.join(lines)
 
 
 # Writing tags (tagedit.py's dialog, and the clients given write rights: sharing.py POST /tags)
