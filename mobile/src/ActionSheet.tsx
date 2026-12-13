@@ -10,7 +10,9 @@ import {
   ScrollView,
   StyleSheet,
   Text,
+  View,
 } from 'react-native';
+import Slider from '@react-native-community/slider';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { usePalette } from './theme';
@@ -23,6 +25,15 @@ export type Action = {
   section?: string; // a heading above it (Android: shown as one; iOS: before its text)
   checked?: boolean; // the one in use: ticked
   icon?: IconName; // before its text (Android): what it is (an output's kind: Bluetooth, USB...)
+  // a slider row instead of a choice (0..1): shown at value() at once, then at what load() gives (unless moved
+  // meanwhile); the sheet stays open. iOS's own sheet has none: they go in a sheet of their own (sliderTitle)
+  slider?: {
+    value: () => number | null;
+    load?: () => Promise<number | null>;
+    onChange: (position: number) => void;
+    onDone?: (position: number) => void;
+  };
+  sliderTitle?: string; // iOS: the choice opening the sheet of the sliders (the first slider's is used)
 };
 type Sheet = { title: string; message?: string; actions: Action[] };
 
@@ -38,6 +49,25 @@ export function showActions(
     return;
   }
   if (Platform.OS === 'ios') {
+    // (sliders: one choice opening a sheet of them, ours: iOS's own cannot show them)
+    const sliders = actions.filter(a => a.slider);
+    if (sliders.length) {
+      const at = actions.indexOf(sliders[0]);
+      const label = sliders[0].sliderTitle || 'Volume';
+      actions = actions.filter(a => !a.slider);
+      actions.splice(at, 0, {
+        text: `${label}…`,
+        section: sliders[0].section,
+        onPress: () =>
+          show?.({
+            title: label,
+            actions: sliders.map(a => ({ ...a, section: undefined })),
+          }),
+      });
+      if (at + 1 < actions.length && actions[at + 1].section === undefined) {
+        actions[at + 1] = { ...actions[at + 1], section: sliders[0].section };
+      }
+    }
     const destructive = actions
       .map((a, i) => (a.destructive ? i : -1))
       .filter(i => i >= 0);
@@ -153,6 +183,9 @@ export function ActionSheetHost() {
                         {action.section}
                       </Text>
                     )}
+                    {action.slider ? (
+                      <SliderRow action={action} />
+                    ) : (
                     <Pressable
                       onPress={() => choose(action)}
                       onLayout={
@@ -192,6 +225,7 @@ export function ActionSheetHost() {
                         {action.checked ? `✓ ${action.text}` : action.text}
                       </Text>
                     </Pressable>
+                    )}
                   </React.Fragment>
                 ))}
                 <Pressable
@@ -215,7 +249,61 @@ export function ActionSheetHost() {
   );
 }
 
+// A slider in the sheet: its label left, the slider right; at value() at once, then at load()'s unless moved
+function SliderRow({ action }: { action: Action }) {
+  const p = usePalette();
+  const slider = action.slider!;
+  const [value, setValue] = useState<number | null>(() => slider.value());
+  const touched = useRef(false);
+  useEffect(() => {
+    let gone = false;
+    slider
+      .load?.()
+      .then(v => {
+        if (!gone && !touched.current && v !== null) {
+          setValue(v);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      gone = true;
+    };
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  return (
+    <View
+      style={[styles.row, styles.sliderRow, { borderTopColor: p.line }]}
+    >
+      <Text numberOfLines={1} style={[styles.sliderLabel, { color: p.text }]}>
+        {action.text}
+      </Text>
+      <Slider
+        style={styles.slider}
+        disabled={value === null}
+        minimumValue={0}
+        maximumValue={1}
+        value={value ?? 0}
+        minimumTrackTintColor={p.accent}
+        maximumTrackTintColor={p.line}
+        thumbTintColor={value === null ? p.dim : p.accent}
+        onValueChange={v => {
+          touched.current = true;
+          slider.onChange(v);
+        }}
+        onSlidingComplete={v => {
+          touched.current = true;
+          setValue(v);
+          slider.onChange(v);
+          slider.onDone?.(v);
+        }}
+      />
+    </View>
+  );
+}
+
 const styles = StyleSheet.create({
+  sliderRow: { flexDirection: 'row', alignItems: 'center', paddingVertical: 6 },
+  sliderLabel: { fontSize: 15, width: 110 },
+  slider: { flex: 1, height: 40 },
   backdrop: {
     flex: 1,
     justifyContent: 'flex-end',

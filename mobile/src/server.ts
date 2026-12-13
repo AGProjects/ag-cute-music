@@ -61,7 +61,7 @@ import {
   trackOf,
 } from './protocol';
 import { onSwitch, readSwitch, settings } from './settings';
-import { gain, roomPosition } from './curve';
+import { gain, roomLevel, roomPosition } from './curve';
 import {
   PREFIX as SONOS,
   adoptRoom,
@@ -69,6 +69,9 @@ import {
   everywhere,
   freshRooms,
   groupAll,
+  knownRoomVolume,
+  readRoomVolume,
+  setRoomVolume,
   roomGroups,
   sonosRooms,
   groupRoom,
@@ -1174,6 +1177,35 @@ async function devicesSheet(
       },
     });
   });
+  // each room's own volume, in the group played on (the play bar's: the group's)
+  if (playingRoom && rooms[playingRoom] && rooms[playingRoom].group.length > 1) {
+    rooms[playingRoom].group.forEach((name, i) => {
+      const known = () => {
+        const v = knownRoomVolume(name);
+        return v === null ? null : roomPosition(v);
+      };
+      actions.push({
+        section: i === 0 ? 'Volume per room' : undefined,
+        sliderTitle: 'Volume per room',
+        text: name,
+        onPress: () => {},
+        slider: {
+          value: known,
+          load: () =>
+            readRoomVolume(name).then(
+              v => roomPosition(v),
+              (e: any) => {
+                console.log(`[sonos] ${name}: volume: ${e?.message || e}`);
+                return known();
+              },
+            ),
+          onChange: position => setRoomVolume(name, roomLevel(position)),
+          onDone: position =>
+            ui('sonos room volume', `${name} ${roomLevel(position)}`),
+        },
+      });
+    });
+  }
   // the other rooms, to play with the one playing (a Sonos group: in sync); on a room the phone found only
   if (playingRoom && rooms[playingRoom]) {
     const others = Object.keys(rooms)

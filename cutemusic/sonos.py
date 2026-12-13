@@ -46,6 +46,7 @@ from cutemusic.util import log
 
 
 __all__ = ['PREFIX', 'room_of', 'output_name', 'rooms', 'refresh', 'groups', 'group', 'group_all', 'Renderer',
+           'known_volume', 'room_volume', 'set_room_volume',
            'SonosError']
 
 
@@ -302,6 +303,70 @@ def group_all(coordinator, on=True):
 def everywhere(found):
     """All the rooms are one group."""
     return len(found) > 1 and len({room['coordinator_uuid'] for room in found.values()}) == 1
+
+
+# A room's own volume (in a group too: one room louder than the others)
+
+_volumes = {}               # room: its volume as last read or set here
+_volumes_wanted = {}        # room: the volume to set, not sent yet
+_volumes_lock = threading.Lock()
+_volumes_thread = None
+
+
+def known_volume(room):
+    """A room's own volume as last read or set here (None: never)."""
+    with _volumes_lock:
+        return _volumes.get(room)
+
+
+def room_volume(room):
+    """A room's own volume (0..100), read from the room. Blocking: not from the GUI thread."""
+    found = rooms(fresh=True)
+    if room not in found:
+        raise SonosError(f'room {room} not found')
+    value = _soap(found[room]['address'], 'RenderingControl', 'GetVolume', InstanceID=0, Channel='Master').get('CurrentVolume')
+    try:
+        value = max(0, min(100, int(value)))
+    except (TypeError, ValueError):
+        raise SonosError(f'{room}: a volume not understood ({value!r})') from None
+    with _volumes_lock:
+        if room not in _volumes_wanted:     # (one asked for here, on its way: not taken back)
+            _volumes[room] = value
+    return value
+
+
+def set_room_volume(room, value):
+    """A room's own volume set (0..100), not its group's: sent in a thread, coalesced (a slider dragged is one call
+    per room, the last value, not a backlog). From any thread."""
+    global _volumes_thread
+    value = max(0, min(100, int(round(value))))
+    with _volumes_lock:
+        _volumes[room] = _volumes_wanted[room] = value
+        if _volumes_thread is None:
+            _volumes_thread = threading.Thread(target=_send_volumes, name='sonos volumes', daemon=True)
+            _volumes_thread.start()
+
+
+def _send_volumes():
+    global _volumes_thread
+    while True:
+        with _volumes_lock:
+            if not _volumes_wanted:
+                _volumes_thread = None
+                return
+            room, value = next(iter(_volumes_wanted.items()))
+        found = rooms()
+        try:
+            if room not in found:
+                raise SonosError('not found')
+            _soap(found[room]['address'], 'RenderingControl', 'SetVolume', InstanceID=0, Channel='Master',
+                  DesiredVolume=value)
+            log.info(f'[sonos] {room}: its own volume {value}')
+        except SonosError as e:
+            log.info(f'[sonos] {room}: volume {value}: {e}')
+        with _volumes_lock:
+            if _volumes_wanted.get(room) == value:      # (not changed again meanwhile: done)
+                del _volumes_wanted[room]
 
 
 # The files, served to the rooms

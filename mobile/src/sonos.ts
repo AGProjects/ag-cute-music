@@ -389,6 +389,71 @@ export const everywhere = (found: Record<string, Room>) =>
   Object.keys(found).length > 1 &&
   new Set(Object.values(found).map(r => r.uuid)).size === 1;
 
+// A room's own volume (in a group too: one room louder than the others), not its group's (cutemusic/sonos.py)
+
+const ownVolumes = new Map<string, number>(); // room: its volume as last read or set here
+const ownWanted = new Map<string, number>(); // room: the volume to set, not sent yet
+let ownSending = false;
+
+export const knownRoomVolume = (name: string) => ownVolumes.get(name) ?? null;
+
+// A room's own volume (0..100), read from the room
+export async function readRoomVolume(name: string): Promise<number> {
+  const r = rooms[name] || (await freshRooms())[name];
+  if (!r) {
+    throw new SonosError(`room ${name} not found`);
+  }
+  const text = (
+    await soap(r.address, 'RenderingControl', 'GetVolume', [
+      ['InstanceID', 0],
+      ['Channel', 'Master'],
+    ])
+  ).CurrentVolume;
+  const value = parseInt(text, 10);
+  if (isNaN(value)) {
+    throw new SonosError(`${name}: a volume not understood (${text})`);
+  }
+  if (!ownWanted.has(name)) {
+    ownVolumes.set(name, Math.max(0, Math.min(100, value))); // (one asked for here, on its way: not taken back)
+  }
+  return Math.max(0, Math.min(100, value));
+}
+
+// A room's own volume set (0..100): coalesced, the last one asked for per room sent (a slider dragged is one call
+// at a time, not a backlog)
+export function setRoomVolume(name: string, value: number) {
+  value = Math.max(0, Math.min(100, Math.round(value)));
+  ownVolumes.set(name, value);
+  ownWanted.set(name, value);
+  if (ownSending) {
+    return;
+  }
+  ownSending = true;
+  (async () => {
+    while (ownWanted.size) {
+      const [room, level] = ownWanted.entries().next().value as [string, number];
+      try {
+        const r = rooms[room];
+        if (!r) {
+          throw new SonosError('not found');
+        }
+        await soap(r.address, 'RenderingControl', 'SetVolume', [
+          ['InstanceID', 0],
+          ['Channel', 'Master'],
+          ['DesiredVolume', level],
+        ]);
+        console.log(`[sonos] ${room}: its own volume ${level}`);
+      } catch (e: any) {
+        console.log(`[sonos] ${room}: volume ${level}: ${e?.message || e}`);
+      }
+      if (ownWanted.get(room) === level) {
+        ownWanted.delete(room); // (not changed again meanwhile: done)
+      }
+    }
+    ownSending = false;
+  })();
+}
+
 // The session: the room played on now, and what it was given
 
 export type Entry = {

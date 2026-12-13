@@ -2581,6 +2581,8 @@ class MainWindow(QMainWindow):
             if playing not in members:          # (the group played on already: through whichever of its rooms)
                 action.triggered.connect(lambda checked, name=name: self._set_output(name))
             group.addAction(action)
+        if playing in found and len(found[playing]['group']) > 1:
+            self._add_room_volumes(submenu, found[playing]['group'])
         if playing in found and len(found) > 1:
             # the other rooms, to play with it (a Sonos group: in sync, its queue; the group's volume then)
             submenu.addSeparator()
@@ -2592,6 +2594,64 @@ class MainWindow(QMainWindow):
                 action.setCheckable(True)
                 action.setChecked(room in found[playing]['group'])
                 action.triggered.connect(lambda checked, room=room, playing=playing: self._group_room(room, playing, checked))
+
+    def _add_room_volumes(self, menu, members):
+        """A slider per room of the group played on: each room's own volume (the play bar's: the group's). Shown at
+        once at the last known volumes, then set to the rooms' own when read (in a thread: the menu not delayed);
+        same scale as the play bar's (player.room_level)."""
+        import threading
+        from PyQt6.QtWidgets import QWidgetAction
+        from cutemusic import sonos
+        from cutemusic.player import room_level, room_position
+        menu.addSeparator()
+        menu.addAction('Volume per room:').setEnabled(False)
+        sliders = {}
+        for room in members:
+            row = QWidget(menu)
+            layout = QHBoxLayout(row)
+            layout.setContentsMargins(24, 2, 12, 2)
+            label = QLabel(room, row)
+            label.setMinimumWidth(90)
+            slider = QSlider(Qt.Orientation.Horizontal, row)
+            slider.setRange(0, 1000)
+            slider.setMinimumWidth(160)
+            known = sonos.known_volume(room)
+            slider.setValue(round(room_position(known) * 1000) if known is not None else 0)
+            slider.setEnabled(known is not None)
+            slider.setProperty('touched', False)
+
+            def changed(position, room=room, slider=slider):
+                slider.setProperty('touched', True)
+                sonos.set_room_volume(room, room_level(position / 1000))
+            slider.valueChanged.connect(changed)
+            layout.addWidget(label)
+            layout.addWidget(slider, 1)
+            action = QWidgetAction(menu)
+            action.setDefaultWidget(row)
+            menu.addAction(action)
+            sliders[room] = slider
+
+        def shown(room, value):
+            slider = sliders[room]
+            try:
+                if slider.property('touched') or slider.isSliderDown():
+                    return          # (moved meanwhile: the user's, not taken back)
+                slider.blockSignals(True)
+                slider.setValue(round(room_position(value) * 1000))
+                slider.blockSignals(False)
+                slider.setEnabled(True)
+            except RuntimeError:    # (the menu closed and cleared meanwhile)
+                pass
+
+        def run():
+            for room in sliders:
+                try:
+                    value = sonos.room_volume(room)
+                except sonos.SonosError as e:
+                    log.info(f'[sonos] {room}: volume: {e}')
+                    continue
+                util.call_in_gui_thread(shown, room, value)
+        threading.Thread(target=run, name='sonos room volumes', daemon=True).start()
 
     def _all_rooms(self, playing, on):
         """Every Sonos room playing together (on), the room played on now as their head (none: the first group's,
