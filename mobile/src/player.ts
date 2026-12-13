@@ -11,7 +11,7 @@ import TrackPlayer, {
   useIsPlaying,
 } from 'react-native-track-player';
 import { useEffect, useState } from 'react';
-import { AppState } from 'react-native';
+import { AppState, NativeModules } from 'react-native';
 
 import { isLocal, localCover } from './local';
 
@@ -33,7 +33,10 @@ import { sonosPosition, sonosRoom, sonosSeek, sonosToggle } from './sonos';
 import {
   command as toFollowed,
   followed,
+  followedName,
+  musicAppOnly,
   offer,
+  reachable,
   rememberLibrary,
   sendTracks,
 } from './follow';
@@ -50,7 +53,16 @@ async function sendItems(
   items: QueuedTrack[],
   args: Record<string, any> = {},
 ) {
-  // (the refs made each with its own library; the phone's own songs offered from here)
+  // (the refs made each with its own library; the phone's own songs offered from here, not the Music app's)
+  const sent = reachable(items, item => item.url as string, args.index);
+  if (!sent.list.length) {
+    musicAppOnly();
+    return { ok: false, error: 'Music app songs only' };
+  }
+  items = sent.list;
+  if (args.index !== undefined) {
+    args = { ...args, index: sent.index };
+  }
   const refs: any[] = [];
   let source: string | undefined;
   const all = itemsOf(items);
@@ -250,8 +262,54 @@ export async function enqueue(
   );
 }
 
+// What plays and where, for the log: the song, its library, its URL, the output (this device's, a Sonos room, the
+// player followed)
+export async function playingNow(withUrl = true): Promise<string> {
+  try {
+    const index = await TrackPlayer.getActiveTrackIndex();
+    const track =
+      index === undefined
+        ? undefined
+        : ((await TrackPlayer.getTrack(index)) as QueuedTrack | undefined);
+    const room = sonosRoom();
+    let output = room ? `Sonos ${room}` : '';
+    if (!room) {
+      output =
+        (await NativeModules.AudioOutput?.current?.().catch(() => null)) ||
+        'the default output';
+    }
+    const where = following()
+      ? `the player followed (${followedName()})`
+      : output;
+    return track
+      ? `${track.title}${track.artist ? ` - ${track.artist}` : ''} (${
+          index! + 1
+        }/${(await TrackPlayer.getQueue()).length}) from ${
+          libraryOf(track)?.name || track.library || 'this device'
+        } on ${where}${withUrl ? `: ${track.url}` : ''}`
+      : `nothing queued, on ${where}`;
+  } catch (e: any) {
+    return `(not known: ${e?.message || e})`;
+  }
+}
+
+// Play: from the start again when the song played to its end (the queue's last one: a memo, say), not at its end
+export async function resume() {
+  try {
+    const { state } = await TrackPlayer.getPlaybackState();
+    const { position, duration } = await TrackPlayer.getProgress();
+    if (state === State.Ended || (duration > 0 && position >= duration - 0.3)) {
+      ui('play', 'from the start again (it had ended)');
+      await TrackPlayer.seekTo(0);
+    }
+  } catch {
+    // (not set up)
+  }
+  await TrackPlayer.play();
+}
+
 export async function togglePlay(playing: boolean) {
-  ui(playing ? 'pause' : 'play');
+  ui(playing ? 'pause' : 'play', await playingNow());
   if (following()) {
     await toFollowed('toggle');
     return;
@@ -271,7 +329,7 @@ export async function togglePlay(playing: boolean) {
     );
     return;
   }
-  await (playing ? TrackPlayer.pause() : TrackPlayer.play());
+  await (playing ? TrackPlayer.pause() : resume());
 }
 
 // Previous: the start of the song after its first seconds, as players do

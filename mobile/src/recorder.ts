@@ -1,10 +1,10 @@
-// The Recorder (the browser's Recorder tab, RecorderView.tsx): a microphone measured and recorded, Android's
-// NoiseMeter module (NoiseMeter.kt). Live: the level every 25 ms (RMS, peak, the spectrum in log spaced bands), read as
+// The Recorder (the browser's Recorder tab, RecorderView.tsx): a microphone measured and recorded, the NoiseMeter
+// module (Android: NoiseMeter.kt; iOS: modules/ag-noise-meter). Live: the level every 25 ms (RMS, peak, the spectrum in log spaced bands), read as
 // a sound level meter does (Fast 125 ms, A or Z weighted, Leq, its minimum and maximum, when the maximum was). A
 // recording: its audio (WAV), its levels (the 25 ms frames, for the VU meter played back; a Leq a second, for the
 // graph), the reading's figures, its photos, under a name, in Recordings/<id>/ of the app's documents.
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AppState,
   DeviceEventEmitter,
@@ -15,6 +15,7 @@ import {
 } from 'react-native';
 import {
   DocumentDirectoryPath,
+  LibraryDirectoryPath,
   copyFile,
   exists,
   mkdir,
@@ -25,6 +26,7 @@ import {
   writeFile,
 } from '@dr.pogodin/react-native-fs';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import TrackPlayer from 'react-native-track-player';
 
 import { ui } from './log';
 import type { Frame } from './levels';
@@ -44,7 +46,14 @@ const events: Events | null =
     ? (new NativeEventEmitter(Native) as unknown as Events)
     : null;
 
-export const DIR = `${DocumentDirectoryPath}/Recordings`;
+// (iOS: under Library, out of the app's folder in Files: there only the audio, Documents/Recordings/<name>, which
+// the library reads as the app folder's songs)
+const IOS = Platform.OS === 'ios';
+export const DIR = `${
+  IOS && LibraryDirectoryPath ? LibraryDirectoryPath : DocumentDirectoryPath
+}/Recordings`;
+// a recording's audio on iOS: its library path (Recordings/<name>) in the app's folder
+const audioPath = (r: Recording) => `${DocumentDirectoryPath}/${r.file}`;
 export const FRAME = 0.025; // s a level frame
 const FAST = 0.125; // s: the Fast time weighting
 const SETTLE = 1; // s after a start or a reset before the minimum and maximum are taken
@@ -397,7 +406,12 @@ export function useLive(
       setMeasuring(null);
     };
   }, [on, inputId, wanted]);
-  return { error, measuring, level, levelAt, correction, listeners };
+  // (the same object while nothing in it changes: a new one each render would restart the meters' animation,
+  // useMeter, with no time passed: rising, never falling)
+  return useMemo(
+    () => ({ error, measuring, level, levelAt, correction, listeners }),
+    [error, measuring, level, levelAt, correction, listeners],
+  );
 }
 
 // For the VU meter (meter.ts useMeter): the latest frame, mono on both sides
@@ -497,10 +511,15 @@ export async function discardRecording() {
   }
 }
 
-// A recording deleted: its audio off the phone (MediaStore: the row this app made) and its folder (levels, photos)
+// A recording deleted: its audio off the phone (Android: MediaStore, the row this app made; iOS: its file in the
+// app's folder) and its folder (levels, photos)
 export async function deleteRecording(r: Recording) {
   const media = NativeModules.MediaLibrary;
-  if (r.mediaId && media?.delete) {
+  if (IOS) {
+    if (r.file && (await exists(audioPath(r)))) {
+      await unlink(audioPath(r));
+    }
+  } else if (r.mediaId && media?.delete) {
     try {
       await media.delete(Number(r.mediaId));
     } catch (e: any) {
@@ -515,6 +534,45 @@ export async function deleteRecording(r: Recording) {
   ui('recording deleted', `${r.name} (${r.file})`);
   byPath = null;
   changed.forEach(listener => listener());
+}
+
+// A recording renamed: its title in the library (both); on iOS its file too (Files shows it), unless it is queued
+// now (the player holds its path: the file left as it is, the title alone changed)
+export async function renameRecording(
+  r: Recording,
+  name: string,
+): Promise<Recording> {
+  const wanted = name.trim();
+  if (!wanted || wanted === r.name) {
+    return r;
+  }
+  let file = r.file;
+  if (IOS && r.file) {
+    const queued = (
+      (await TrackPlayer.getQueue().catch(() => [])) as any[]
+    ).some(t => t.rel === r.file);
+    const extension = r.file.slice(r.file.lastIndexOf('.'));
+    const folder = r.file.slice(0, r.file.lastIndexOf('/') + 1);
+    let candidate = `${folder}${fileName(wanted)}${extension}`;
+    for (
+      let n = 2;
+      candidate !== r.file &&
+      (await exists(`${DocumentDirectoryPath}/${candidate}`));
+      n++
+    ) {
+      candidate = `${folder}${fileName(wanted)} ${n}${extension}`;
+    }
+    if (queued) {
+      ui('recording renamed', `${r.file}: queued, its file kept`);
+    } else if (candidate !== r.file && (await exists(audioPath(r)))) {
+      await moveFile(audioPath(r), `${DocumentDirectoryPath}/${candidate}`);
+      file = candidate;
+    }
+  }
+  const renamed = { ...r, name: wanted, file };
+  await writeRecording(renamed);
+  ui('recording renamed', `“${r.name}” → “${wanted}” (${file})`);
+  return renamed;
 }
 
 export async function writeRecording(r: Recording) {
@@ -604,10 +662,14 @@ export function decodeFrames(data: string): Float32Array {
 export const freeSpace = (): Promise<number> =>
   Native ? Native.freeSpace() : Promise.resolve(0);
 
-// A recording played back where it is in the library (Android's MediaPlayer, not the music's player)
+// A recording played back where it is in the library (Android's MediaPlayer, iOS's AVAudioPlayer: not the music's
+// player)
 export const playback = {
   play: (r: Recording, from = 0): Promise<number> =>
-    Native.play(`content://media/external/audio/media/${r.mediaId}`, from),
+    Native.play(
+      IOS ? audioPath(r) : `content://media/external/audio/media/${r.mediaId}`,
+      from,
+    ),
   pause: () => Native.pause(),
   stop: () => Native.stopPlayback(),
   position: (): Promise<number> => Native.position(),

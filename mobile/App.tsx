@@ -40,11 +40,16 @@ import { Libraries } from './src/Libraries';
 import { MiniBar } from './src/MiniBar';
 import { Reveal } from './src/NowPlayingMenu';
 import {
+  RECORDINGS_LABEL,
+  RECORDINGS_SOURCE,
   defaultLocal,
+  disabledSources,
   forgetRows,
   loadLocal,
   localAvailable,
+  setSourceEnabled,
   shareTrack,
+  sourceAddress,
   sourceOf,
 } from './src/local';
 import {
@@ -77,6 +82,7 @@ import {
   setupPlayer,
   useKeepPlayback,
   useLocalArtwork,
+  libraryAt,
   libraryOf,
 } from './src/player';
 import {
@@ -842,6 +848,25 @@ function Main() {
                   true,
                 );
               }
+            }}
+            onShowInLibrary={async file => {
+              // the recordings' source (turned on if it was off), the browser on the newest one
+              setRecorderOpen(false);
+              const address = sourceAddress(RECORDINGS_SOURCE);
+              if ((await disabledSources()).includes(RECORDINGS_SOURCE)) {
+                ui('library', `${RECORDINGS_LABEL}: turned on`);
+                await setSourceEnabled(RECORDINGS_SOURCE, true);
+              }
+              forgetRows();
+              await connect({ id: address, name: RECORDINGS_LABEL, address });
+              const track = file
+                ? libraryAt(address)?.tracks.find(t => t.rel === file)
+                : undefined;
+              if (track) {
+                setReveal({ what: 'song', track, seq: Date.now() });
+              }
+              setTab('library');
+              setView('browser');
             }}
           />
         ) : settingsOpen ? (

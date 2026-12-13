@@ -354,13 +354,67 @@ export const setSource = (getter: () => Promise<string | null>) => {
   sourceOf = getter;
 };
 
+// Whether another player can fetch a song from this phone: not the iOS Music app's (ipod-library: no file to
+// serve, AGPlayerServer.m respondFile)
+export const servable = (url?: string | null) =>
+  !url || !/^ipod-library:/.test(url);
+
+// The songs another player can have (servable), an index among them moved along: to the next one kept when its own
+// is left out (moved: the position no longer counts)
+export function reachable<T>(
+  list: T[],
+  urlOf: (item: T) => string | null | undefined,
+  index?: number,
+): { list: T[]; index?: number; dropped: number; moved: boolean } {
+  const kept: T[] = [];
+  let at: number | undefined;
+  list.forEach((item, i) => {
+    if (servable(urlOf(item))) {
+      if (index !== undefined && at === undefined && i >= index) {
+        at = kept.length;
+      }
+      kept.push(item);
+    }
+  });
+  const dropped = list.length - kept.length;
+  if (dropped) {
+    console.log(
+      `[follow] ${dropped} songs of the Music app left out: another player cannot fetch them`,
+    );
+  }
+  return {
+    list: kept,
+    index: index === undefined ? undefined : at ?? 0,
+    dropped,
+    moved: index !== undefined && !servable(urlOf(list[index])),
+  };
+}
+
 export async function sendTracks(
   op: string,
   library: Library | undefined,
   tracks: Track[],
   args: Record<string, any> = {},
 ) {
-  return command(op, { ...args, ...(await offer(library, tracks)) });
+  const sent = reachable(tracks, t => t.url, args.index);
+  if (!sent.list.length) {
+    musicAppOnly();
+    return { ok: false, error: 'Music app songs only' };
+  }
+  if (args.index !== undefined) {
+    args = { ...args, index: sent.index };
+  }
+  return command(op, { ...args, ...(await offer(library, sent.list)) });
+}
+
+// Nothing another player can fetch (iOS: the Music app's songs have no file)
+export function musicAppOnly() {
+  ui('music app only');
+  showActions(
+    'Not on the other player',
+    [{ text: 'OK', onPress: () => {} }],
+    "Songs of the Music app play on this device only: copy them into AG CuteMusic's folder in Files to play them elsewhere",
+  );
 }
 
 // refs, and the source when some are this phone's own (the followed player fetches them from here)
@@ -500,10 +554,22 @@ const wanted = (dev: string) =>
   dev === followedDev ||
   (followOn && !!Object.values(players).find(p => p.dev === dev && p.control));
 
+// why a player is not watched, as last logged (a line when it changes, not each update)
+const notWatched: Record<string, string> = {};
+
 function update() {
   for (const player of Object.values(players)) {
     if (wanted(player.dev)) {
+      delete notWatched[player.dev];
       watch(player);
+    } else {
+      const why = !followOn
+        ? 'Follow the LAN players is off here (Settings…)'
+        : 'it does not allow control from the LAN (its setting)';
+      if (notWatched[player.dev] !== why) {
+        notWatched[player.dev] = why;
+        console.log(`[follow] not watching ${player.name}: ${why}`);
+      }
     }
   }
   for (const dev of Object.keys(streams)) {
@@ -574,7 +640,12 @@ function watch(player: Player) {
     }
     try {
       s.offset = await clockOffset(player.address);
-    } catch {
+    } catch (e: any) {
+      console.warn(
+        `[follow] ${player.name}: ${player.address}/player/time: ${
+          e?.message || e
+        }`,
+      );
       if (!stopped) {
         lost();
         again();
@@ -588,6 +659,12 @@ function watch(player: Player) {
     xhr = request;
     let read = 0;
     let buffer = '';
+    let events = 0;
+    console.log(
+      `[follow] ${player.name}: clock offset ${s.offset.toFixed(
+        3,
+      )} s, opening its events`,
+    );
     request.onprogress = () => {
       const text = request.responseText || '';
       buffer += text.slice(read);
@@ -607,6 +684,9 @@ function watch(player: Player) {
           }
         }
         if (kind && data.length) {
+          if (events++ === 0) {
+            console.log(`[follow] ${player.name}: events coming (${kind})`);
+          }
           try {
             got(player, kind, JSON.parse(data.join('\n')));
           } catch {
@@ -623,6 +703,11 @@ function watch(player: Player) {
       request.ontimeout =
         () => {
           if (xhr === request) {
+            console.log(
+              `[follow] ${player.name}: its events ended (HTTP ${
+                request.status
+              }, ${events} received), again in ${RETRY / 1000} s`,
+            );
             lost();
             again();
           }
@@ -637,6 +722,11 @@ function watch(player: Player) {
   };
   watchdog = setInterval(() => {
     if (xhr && Date.now() - last > SILENT) {
+      console.log(
+        `[follow] ${player.name}: nothing for ${Math.round(
+          (Date.now() - last) / 1000,
+        )} s, reconnecting`,
+      );
       lost();
       again();
     }
@@ -698,6 +788,15 @@ function got(player: Player, kind: string, message: any) {
   }
   const before = s.state;
   s.state = { ...message, _received: Date.now() / 1000 };
+  if (!before || before.state !== message.state) {
+    console.log(
+      `[follow] ${player.name} is ${message.state}${
+        message.owner && message.owner !== player.dev
+          ? ` (following ${message.owner})`
+          : ''
+      }${player.dev === followedDev ? ', followed' : ''}`,
+    );
+  }
   if (player.dev === followedDev) {
     notify();
   }
@@ -719,10 +818,16 @@ async function startedPlaying(player: Player, firstSeen: boolean) {
   }
   if (firstSeen) {
     if (followedDev) {
+      console.log(
+        `[follow] ${player.name} was playing when found: not followed (following another)`,
+      );
       return;
     }
     try {
       if ((await TrackPlayer.getPlaybackState()).state === State.Playing) {
+        console.log(
+          `[follow] ${player.name} was playing when found: not followed (this device plays)`,
+        );
         return;
       }
     } catch {
@@ -737,10 +842,23 @@ async function startedPlaying(player: Player, firstSeen: boolean) {
 
 let zeroconf: Zeroconf | null = null;
 
+// its IPv4 address, else its .local name (iOS may resolve a service to IPv6 link-local addresses only)
 function addressOf(service: Service): string | null {
-  const host = (service.ipv4 || [])[0];
+  const host =
+    (service.ipv4 || [])[0] ||
+    (service.host ? String(service.host).replace(/\.$/, '') : '');
   return host && service.port ? `http://${host}:${service.port}` : null;
 }
+
+// a service as Bonjour gave it, for the log: what is found around us
+const described = (service: Service) => {
+  const txt: Record<string, any> = service.txt || {};
+  return `"${service.name}" host ${service.host || '-'} ipv4 [${(
+    service.ipv4 || []
+  ).join(', ')}] ipv6 [${(service.ipv6 || []).join(', ')}] port ${
+    service.port || '-'
+  } txt ${JSON.stringify(txt)}`;
+};
 
 export function startFollowing(lan: boolean) {
   if (!lan) {
@@ -766,6 +884,9 @@ function startScan() {
   }
   readSwitch(FOLLOW, false).then(on => {
     followOn = on;
+    console.log(
+      `[follow] follow the LAN players ${on ? 'on' : 'off'} (Settings…)`,
+    );
     update();
   });
   onSwitch(FOLLOW, on => {
@@ -780,10 +901,28 @@ function startScan() {
     console.warn(`[follow] no Bonjour: ${e?.message || e}`);
     return;
   }
+  zeroconf.on('start', () =>
+    console.log(`[follow] looking for players (_${PLAYER_TYPE}._tcp)`),
+  );
+  zeroconf.on('found', (name: string) =>
+    console.log(`[follow] Bonjour found "${name}", resolving`),
+  );
   zeroconf.on('resolved', (service: Service) => {
     const where = addressOf(service);
     const txt = service.txt || {};
-    if (!where || !txt.dev || txt.dev === phoneId()) {
+    const own = !!txt.dev && txt.dev === phoneId();
+    console.log(
+      `[follow] Bonjour resolved ${described(service)}${
+        own
+          ? ': this device itself'
+          : !txt.dev
+          ? ': no dev in its TXT, left out'
+          : !where
+          ? ': no address, left out'
+          : ''
+      }`,
+    );
+    if (!where || !txt.dev || own) {
       return; // (this phone's own player: server.ts)
     }
     const player: Player = {
@@ -820,6 +959,9 @@ function startScan() {
   });
   zeroconf.on('remove', (name: string) => {
     const gone = players[name];
+    console.log(
+      `[follow] Bonjour lost "${name}"${gone ? ` (${gone.address})` : ''}`,
+    );
     if (gone) {
       const rest = { ...players };
       delete rest[name];

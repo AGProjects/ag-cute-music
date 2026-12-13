@@ -2,8 +2,17 @@
 
 import { NativeModules } from 'react-native';
 import TrackPlayer, { Event, State } from 'react-native-track-player';
+import { exists } from '@dr.pogodin/react-native-fs';
 
-import { QueuedTrack, libraryOf, next, previous, seek } from './player';
+import {
+  QueuedTrack,
+  libraryOf,
+  next,
+  playingNow,
+  previous,
+  resume,
+  seek,
+} from './player';
 import { sonosPause, sonosResume, sonosRoom } from './sonos';
 import { deviceName } from './protocol';
 import { fileInfo, formatFileInfo } from './protocol';
@@ -11,7 +20,7 @@ import { fileInfo, formatFileInfo } from './protocol';
 export default async function PlaybackService() {
   // (a Sonos room plays: the lock screen's buttons are its remote, sonos.ts)
   TrackPlayer.addEventListener(Event.RemotePlay, () =>
-    sonosRoom() ? sonosResume() : TrackPlayer.play(),
+    sonosRoom() ? sonosResume() : resume(),
   );
   TrackPlayer.addEventListener(Event.RemotePause, () =>
     sonosRoom() ? sonosPause() : TrackPlayer.pause(),
@@ -22,14 +31,27 @@ export default async function PlaybackService() {
   TrackPlayer.addEventListener(Event.RemoteSeek, event => seek(event.position));
   // (interruptions, ducking: handled by the player itself, autoHandleInterruptions)
   // what the player does, in the log (release-logs.sh: ReactNativeJS)
-  TrackPlayer.addEventListener(Event.PlaybackError, event =>
-    console.warn(`[player] error ${event.code}: ${event.message}`),
-  );
-  TrackPlayer.addEventListener(Event.PlaybackState, event => {
+  // (the song that failed, its URL, and for a file whether it is still there: a renamed or deleted one, an app
+  // updated: its folder moved)
+  TrackPlayer.addEventListener(Event.PlaybackError, async event => {
+    console.warn(`[player] error ${JSON.stringify(event)}`);
+    const now = await playingNow();
+    const url = ((await TrackPlayer.getActiveTrack()) as any)?.url;
+    let file = '';
+    if (typeof url === 'string' && url.startsWith('file://')) {
+      const path = decodeURIComponent(url.slice('file://'.length));
+      file = (await exists(path).catch(() => false))
+        ? ', the file is there'
+        : ', the file is NOT there';
+    }
+    console.warn(`[player] failed: ${now}${file}`);
+  });
+  // (with the song and where it plays: which one is loading, buffering, playing...)
+  TrackPlayer.addEventListener(Event.PlaybackState, async event => {
     console.log(
       `[player] state ${event.state}${
         'error' in event && event.error ? ` ${event.error.message}` : ''
-      }`,
+      }: ${await playingNow(false)}`,
     );
     // where the music really goes (the player's audio track: AudioOutput.kt), once it plays
     if (event.state === State.Playing) {

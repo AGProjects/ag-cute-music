@@ -93,7 +93,8 @@ export function useMeter(
     let drawn = 0;
     let quiet = 0;
     const m = s.current;
-    m.last = Date.now() / 1000;
+    // (m.last kept from the last tick: a restart, a new read() say, must not make the next tick's time 0, the
+    // levels then never falling; a long pause is capped below, elapsed at most 0.1 s)
     const tick = () => {
       const now = Date.now() / 1000;
       const elapsed = Math.min(0.1, now - m.last);

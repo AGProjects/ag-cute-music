@@ -19,6 +19,7 @@ import { IconButton } from './ui';
 import { useVolume } from './volume';
 import { useOutputName } from './output';
 import { useFollowed } from './follow';
+import { roomOf } from './sonos';
 
 export function Transport({
   left,
@@ -170,10 +171,12 @@ function VolumeRow() {
   // the output played on, named under it (following: the followed player's)
   const follow = useFollowed();
   const local = useOutputName();
+  // (a Sonos room: a device of its own, named alone, not as one of that player's)
+  const followedOutput = follow?.state.output?.output_id || 'System default';
   const outputName = follow
-    ? `${follow.player.name}: ${
-        follow.state.output?.output_id || 'System default'
-      }`
+    ? roomOf(followedOutput)
+      ? followedOutput
+      : `${follow.player.name}: ${followedOutput}`
     : local;
   return (
     <>

@@ -12,7 +12,7 @@
 //                         seek, volume, mute, songs played or queued (refs), the queue's edits
 // The phone chooses its output itself (Android's switcher, AirPlay): output commands are refused.
 
-import { NativeEventEmitter, NativeModules } from 'react-native';
+import { AppState, NativeEventEmitter, NativeModules } from 'react-native';
 import NetInfo from '@react-native-community/netinfo';
 import Zeroconf from 'react-native-zeroconf';
 import TrackPlayer, { Event, State } from 'react-native-track-player';
@@ -28,7 +28,9 @@ import {
   unfollow,
   libraryById,
   players_ as foundPlayers,
+  musicAppOnly,
   offeredUrl,
+  reachable,
   setSource,
   setTakeOver,
   followedPosition,
@@ -113,6 +115,7 @@ let keepalive: ReturnType<typeof setInterval> | null = null;
 let poll: ReturnType<typeof setInterval> | null = null;
 let lastPoll = '';
 let switchHooked = false;
+let lost = false; // the listener gone (iOS: the app suspended), listened again once the app is back
 
 // The volume set by a follower: the amplifier shows it (Amp.tsx)
 const volumeListeners = new Set<(volume: number, muted: boolean) => void>();
@@ -274,12 +277,20 @@ async function ownAddress(): Promise<string | null> {
 }
 
 export async function handoff(target: Player, output: string) {
-  const queue = (await TrackPlayer.getQueue()) as QueuedTrack[];
-  const index = await TrackPlayer.getActiveTrackIndex();
-  if (!queue.length || index === undefined) {
+  const all = (await TrackPlayer.getQueue()) as QueuedTrack[];
+  const active = await TrackPlayer.getActiveTrackIndex();
+  if (!all.length || active === undefined) {
     return;
   }
-  const { position } = await TrackPlayer.getProgress();
+  // (the Music app's songs left out: no file for the target to fetch; from the next one when it plays one)
+  const kept = reachable(all, item => item.url as string, active);
+  if (!kept.list.length) {
+    musicAppOnly();
+    return;
+  }
+  const queue = kept.list;
+  const index = kept.index ?? 0;
+  const position = kept.moved ? 0 : (await TrackPlayer.getProgress()).position;
   const playing =
     (await TrackPlayer.getPlaybackState()).state === State.Playing;
   const source = await ownAddress();
@@ -748,23 +759,57 @@ async function request(r: {
       reply(r.id, status, answer);
     } else if (path.startsWith('/queue/') && path.endsWith('/extras')) {
       reply(r.id, 200, []);
-    } else if (path.startsWith('/queue/') && path.endsWith('/file')) {
+    } else if (
+      path.startsWith('/queue/') &&
+      (path.endsWith('/file') || path.endsWith('/levels'))
+    ) {
+      // a song of this queue, for the player it was handed over to: its file, or its precomputed levels (as a
+      // library's /levels: the player asks the song's source for them, cutemusic/sync.py)
+      const levels = path.endsWith('/levels');
       const library = decodeURIComponent(
-        path.slice('/queue/'.length, -'/file'.length),
+        path.slice(
+          '/queue/'.length,
+          levels ? -'/levels'.length : -'/file'.length,
+        ),
       );
       const queue = (await TrackPlayer.getQueue()) as QueuedTrack[];
       const item = queue.find(q => {
         const ref = refOf(libraryAt(q.library), q.source);
         return ref.library_id === library && ref.rel === args.path;
       });
+      if (levels) {
+        const data = item ? await rawLevels(item) : null;
+        if (data) {
+          native.respond(r.id, 200, 'application/json', JSON.stringify(data));
+        } else {
+          console.log(
+            `[server] ${r.remote} asks the levels of ${args.path}: ${
+              item ? 'none here' : `not in the queue (${queue.length} songs)`
+            }`,
+          );
+          reply(r.id, 404, { error: 'no levels' });
+        }
+        return;
+      }
       // (a song of the queue, else one of this phone's sent to the player it follows: offered)
       const url = item
         ? String(item.url || '')
         : offeredUrl(library, args.path) || '';
       if (url && !/^https?:/.test(url)) {
-        console.log(`[server] ${r.remote} fetches ${args.path}`);
+        console.log(`[server] ${r.remote} fetches ${args.path}: ${url}`);
         native.respondFile(r.id, url, mimeOf(args.path));
       } else {
+        console.warn(
+          `[server] ${r.remote} fetches ${args.path} of library ${library}: ${
+            url
+              ? `not a file here (${url})`
+              : `not in the queue (${queue.length} songs: ${queue
+                  .slice(0, 3)
+                  .map(q => refOf(libraryAt(q.library), q.source))
+                  .map(ref => `${ref.library_id}:${ref.rel}`)
+                  .join(', ')}…) nor offered`
+          }`,
+        );
         reply(r.id, 404, { error: 'not here' });
       }
     } else if (path === '/player/time') {
@@ -902,6 +947,20 @@ export async function startServer(lan: boolean) {
     emitter.addListener('PlayerServerRequest', (r: any) => {
       request(r);
     }),
+    emitter.addListener('PlayerServerLost', (e: any) => {
+      console.log(`[server] player service lost its listener (${e?.error})`);
+      lost = true;
+      streams.clear(); // (the followers' streams went with it: they come back)
+      watching();
+      if (AppState.currentState === 'active') {
+        relisten('lost');
+      }
+    }),
+    AppState.addEventListener('change', state => {
+      if (state === 'active' && lost) {
+        relisten('back');
+      }
+    }),
     emitter.addListener('PlayerServerClosed', (closed: any) => {
       if (streams.delete(closed.id)) {
         console.log('[server] a follower left');
@@ -947,11 +1006,34 @@ export async function startServer(lan: boolean) {
   }
 }
 
+// The listener made again (iOS takes a suspended app's away, AGPlayerServer.m PlayerServerLost): the same port if it
+// can, announced again either way
+async function relisten(why: string) {
+  if (!running || !lost) {
+    return;
+  }
+  lost = false;
+  try {
+    const again = await native.start(PORT);
+    console.log(
+      `[server] player service listening again on port ${again} (${why})${
+        again !== port ? `, was ${port}` : ''
+      }`,
+    );
+    port = again;
+    announce();
+  } catch (e: any) {
+    lost = true;
+    console.warn(`[server] cannot listen again: ${e?.message || e}`);
+  }
+}
+
 export function stopServer() {
   if (!running) {
     return;
   }
   running = false;
+  lost = false;
   subscriptions.splice(0).forEach(s => s.remove());
   if (keepalive) {
     clearInterval(keepalive);
@@ -1003,7 +1085,7 @@ export async function showDevices() {
     state: lastStates.has(player.dev) ? lastStates.get(player.dev) : undefined,
   }));
   const first = await devicesSheet(known, sonosRooms());
-  showActions('Devices', first.actions, first.message);
+  showActions('Devices', first.actions, first.message, { collapsible: true });
   const read = await Promise.all(
     list.map(async player => {
       try {
@@ -1025,7 +1107,9 @@ export async function showDevices() {
   );
   const rooms = await freshRooms();
   const fresh = await devicesSheet(read, rooms);
-  updateActions('Devices', fresh.actions, fresh.message);
+  updateActions('Devices', fresh.actions, fresh.message, {
+    collapsible: true,
+  });
 }
 
 // state: a player's as read; null: not reachable; undefined: not read yet
@@ -1066,10 +1150,13 @@ async function devicesSheet(
       player.name +
       (playing ? ' · playing' : '') +
       (player.control ? '' : ' · no control');
+    if (state === null) {
+      continue; // not reachable (a phone asleep, an app closed): not listed
+    }
     if (!state) {
       actions.push({
         section: header,
-        text: state === undefined ? 'Reading its outputs…' : 'Not reachable',
+        text: 'Reading its outputs…',
         onPress: () => {},
       });
       continue;
@@ -1178,7 +1265,11 @@ async function devicesSheet(
     });
   });
   // each room's own volume, in the group played on (the play bar's: the group's)
-  if (playingRoom && rooms[playingRoom] && rooms[playingRoom].group.length > 1) {
+  if (
+    playingRoom &&
+    rooms[playingRoom] &&
+    rooms[playingRoom].group.length > 1
+  ) {
     rooms[playingRoom].group.forEach((name, i) => {
       const known = () => {
         const v = knownRoomVolume(name);
@@ -1233,7 +1324,7 @@ async function devicesSheet(
   return {
     actions,
     message:
-      list.length || roomNames.length
+      read.some(r => r.state !== null) || roomNames.length
         ? undefined
         : 'No other player on the LAN',
   };

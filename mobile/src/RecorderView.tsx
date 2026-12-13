@@ -57,6 +57,7 @@ import {
   Weighting,
   addPhoto,
   deleteRecording,
+  renameRecording,
   discardRecording,
   encodeFrames,
   formatOf,
@@ -584,7 +585,14 @@ type Stopped = {
   profile: Profile;
 };
 
-export function RecorderView({ onClose }: { onClose: () => void }) {
+export function RecorderView({
+  onClose,
+  onShowInLibrary,
+}: {
+  onClose: () => void;
+  // the recordings in the library (the newest one shown there: its file), its source turned on if it was off
+  onShowInLibrary?: (file: string | null) => void;
+}) {
   const p = usePalette();
   const { width } = useWindowDimensions();
   const inputs = useInputs();
@@ -607,6 +615,7 @@ export function RecorderView({ onClose }: { onClose: () => void }) {
   const [channels, setChannels] = useState(1);
   const [naming, setNaming] = useState<Stopped | null>(null);
   const [calibrating, setCalibrating] = useState(false);
+  const [renaming, setRenaming] = useState<Recording | null>(null);
   const [free, setFree] = useState(0);
   const [playing, setPlaying] = useState<string | null>(null);
   const [, redraw] = useState(0);
@@ -957,6 +966,7 @@ export function RecorderView({ onClose }: { onClose: () => void }) {
         onPress: () => setReference(r.id === referenceId ? null : r.id),
       });
     }
+    list.push({ text: 'Rename…', onPress: () => setRenaming(r) });
     list.push({ text: 'Add a photo', onPress: () => offerPhoto(r) });
     list.push({
       text: 'Delete recording…',
@@ -1365,13 +1375,33 @@ export function RecorderView({ onClose }: { onClose: () => void }) {
         )}
       </View>
       {listed.length > 0 && (
-        <Text style={[styles.section, { color: p.visualDim }]}>
-          {profile === 'quietest'
-            ? 'TAKES · quietest first · a tap compares'
-            : profile === 'loudest'
-            ? 'RECORDINGS · a tap compares'
-            : 'RECORDINGS · a tap plays'}
-        </Text>
+        <View style={styles.sectionRow}>
+          <Text style={[styles.section, styles.flex, { color: p.visualDim }]}>
+            {profile === 'quietest'
+              ? 'TAKES · quietest first · a tap compares'
+              : profile === 'loudest'
+              ? 'RECORDINGS · a tap compares'
+              : 'RECORDINGS · a tap plays'}
+          </Text>
+          {onShowInLibrary && (
+            // where they are kept: the library opened on them (lost otherwise: a source of its own on iOS)
+            <Pressable
+              hitSlop={8}
+              onPress={() => {
+                const newest = [...listed].sort(
+                  (a, b) => b.started - a.started,
+                )[0];
+                ui('recorder show in library', newest?.file || '-');
+                onShowInLibrary(newest?.file || null);
+              }}
+              style={styles.inLibrary}
+            >
+              <Text style={[styles.inLibraryText, { color: p.accent }]}>
+                In the library ›
+              </Text>
+            </Pressable>
+          )}
+        </View>
       )}
     </View>
   );
@@ -1567,6 +1597,26 @@ export function RecorderView({ onClose }: { onClose: () => void }) {
           }}
         />
       )}
+      {renaming && (
+        <Prompt
+          title="Rename recording"
+          fields={[{ label: 'Name', initial: renaming.name }]}
+          ok="Rename"
+          onDone={async values => {
+            const r = renaming;
+            setRenaming(null);
+            if (!values) {
+              return;
+            }
+            try {
+              await renameRecording(r, values[0]);
+              forgetRows(); // (its title in the library, its file on iOS)
+            } catch (e: any) {
+              ui('recording not renamed', e?.message || String(e));
+            }
+          }}
+        />
+      )}
       {calibrating && (
         <Prompt
           title="Calibration"
@@ -1629,7 +1679,14 @@ const styles = StyleSheet.create({
   },
   // the numbers that change as they are measured: their digits as wide as each other, in a box as wide as the
   // longest ("−100"), right aligned against their unit: nothing around them moves as they change
-  ready: { fontSize: 20, fontWeight: '400', paddingVertical: 8 },
+  // ("Ready": a word, centred: not in the numbers' right-aligned box)
+  ready: {
+    fontSize: 20,
+    fontWeight: '400',
+    paddingVertical: 8,
+    minWidth: 0,
+    textAlign: 'center',
+  },
   big: {
     fontSize: 64,
     fontWeight: '200',
@@ -1708,6 +1765,9 @@ const styles = StyleSheet.create({
   stopMark: { width: 12, height: 12, backgroundColor: '#ffffff' },
   smallButton: { paddingHorizontal: 14, paddingVertical: 10, borderRadius: 18 },
   section: { fontSize: 11, paddingHorizontal: 12, paddingBottom: 6 },
+  sectionRow: { flexDirection: 'row', alignItems: 'center' },
+  inLibrary: { paddingHorizontal: 12, paddingBottom: 6 },
+  inLibraryText: { fontSize: 13, fontWeight: '600' },
   item: {
     flexDirection: 'row',
     alignItems: 'center',

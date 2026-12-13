@@ -111,6 +111,10 @@ export const SOURCES: [Source, string, string][] = IOS
       ['recordings', 'Recordings', 'the recorder, voice notes, calls'],
       ['other', 'Other audio', 'apps, podcasts, audiobooks, other files'],
     ];
+// Where the Recorder's recordings are in the library: Android, This phone (with the music); iOS, the app's folder
+// (Documents/Recordings/: AGNoiseMeter.m publish)
+export const RECORDINGS_SOURCE: Source = IOS ? 'files' : 'music';
+export const RECORDINGS_LABEL = IOS ? 'AG CuteMusic folder' : 'This phone';
 export const sourceAddress = (source: Source) =>
   source === 'music' ? LOCAL : `${LOCAL}:${source}`;
 export const sourceOf = (address: string): Source | null => {

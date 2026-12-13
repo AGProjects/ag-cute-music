@@ -9,6 +9,7 @@ import {
   Image,
   ImageSourcePropType,
   Modal,
+  Platform,
   Pressable,
   StyleSheet,
   Text,
@@ -105,6 +106,23 @@ export function MenuButton({
     );
   };
   const close = () => setAnchor(null);
+  // iOS: an item's action once the menu is gone (onDismiss), not while it fades out: what it opens (iOS's action
+  // sheet, a modal) would be presented on a view going away, never shown, and the screen would take no touch
+  const pending = useRef<(() => void) | null>(null);
+  const run = () => {
+    const action = pending.current;
+    pending.current = null;
+    action?.();
+  };
+  const choose = (action: () => void) => {
+    close();
+    if (Platform.OS === 'ios') {
+      pending.current = action;
+      setTimeout(run, 600); // (onDismiss not called: not left undone)
+    } else {
+      action();
+    }
+  };
   return (
     <>
       <Pressable
@@ -121,6 +139,7 @@ export function MenuButton({
         transparent
         animationType="fade"
         onRequestClose={close}
+        onDismiss={run}
         statusBarTranslucent
         supportedOrientations={['portrait', 'landscape']}
       >
@@ -139,10 +158,7 @@ export function MenuButton({
                     <Text style={[styles.section, { color: p.dim }]}>{item.section.toUpperCase()}</Text>
                   )}
                   <Pressable
-                    onPress={() => {
-                      close();
-                      item.onPress();
-                    }}
+                    onPress={() => choose(item.onPress)}
                     style={({ pressed }) => [
                       styles.item,
                       item.checked !== undefined && styles.checkable,

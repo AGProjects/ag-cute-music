@@ -753,7 +753,7 @@ class Renderer(QObject):
                         self._loaded = False
                         self._set_anchor(False)
                         self._say('')
-                        self.lost.emit(f'Sonos {self.room}: not reachable')
+                        self.lost.emit(f'Sonos {self.room}: not reachable at {self._address or "?"}:1400')
                 elif command and command[0] in ('play', 'resume'):
                     self._loaded = False
                     self._say('')

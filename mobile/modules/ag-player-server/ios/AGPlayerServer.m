@@ -1,8 +1,9 @@
 // The player's server on the LAN (src/server.ts), as android/.../PlayerServer.kt: a small HTTP/1.1 server
 // (Network.framework). Each request goes to JavaScript (PlayerServerRequest: id, method, path, body, remote) and is
 // answered from there (respond), or kept open as an event stream (openStream, then send); a stream closed by the
-// other side: PlayerServerClosed. A file (a song of the queue handed over to another player): respondFile streams it
-// from here (a file: the app's folder, a folder picked, the saved songs), with its Range.
+// other side: PlayerServerClosed; the listener itself gone (iOS: the app suspended): PlayerServerLost. A file (a
+// song of the queue handed over to another player): respondFile streams it from here (a file: the app's folder, a
+// folder picked, the saved songs), with its Range.
 
 #import <Network/Network.h>
 #import <React/RCTBridgeModule.h>
@@ -39,7 +40,7 @@ RCT_EXPORT_MODULE(PlayerServer)
 }
 
 - (NSArray<NSString *> *)supportedEvents {
-  return @[ @"PlayerServerRequest", @"PlayerServerClosed" ];
+  return @[ @"PlayerServerRequest", @"PlayerServerClosed", @"PlayerServerLost" ];
 }
 
 - (void)startObserving {
@@ -100,6 +101,15 @@ RCT_EXPORT_METHOD(start:(double)port resolve:(RCTPromiseResolveBlock)resolve rej
       } else {
         reject(@"server", @"cannot listen", nil);
       }
+    } else if ((state == nw_listener_state_failed || state == nw_listener_state_cancelled) && answered &&
+               self->_listener == listener) {
+      // gone while it served: iOS takes a suspended app's listening socket away (the app in the background,
+      // nothing playing); JavaScript listens again when the app is back (server.ts relisten: start)
+      if (state == nw_listener_state_failed) {
+        nw_listener_cancel(listener);
+      }
+      self->_listener = nil;
+      [self emit:@"PlayerServerLost" body:@{@"error" : error ? @(nw_error_get_error_code(error)) : @0}];
     }
   });
   nw_listener_set_new_connection_handler(listener, ^(nw_connection_t connection) {
@@ -226,14 +236,14 @@ RCT_EXPORT_METHOD(respondFile:(double)identifier uri:(NSString *)uri type:(NSStr
     }
     [self->_pending removeObjectForKey:key];
     NSString *path = [uri hasPrefix:@"file://"] ? [NSURL URLWithString:uri].path : uri;
-    NSFileHandle *file = [path hasPrefix:@"/"] ? [NSFileHandle fileHandleForReadingAtPath:path] : nil;
-    unsigned long long size = file ? [[[NSFileManager defaultManager] attributesOfItemAtPath:path error:nil] fileSize] : 0;
-    if (!file || !size) {
-      NSString *head = @"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-      nw_connection_send(connection, dataOf([head dataUsingEncoding:NSISOLatin1StringEncoding]),
-                         NW_CONNECTION_FINAL_MESSAGE_CONTEXT, true, ^(nw_error_t error) {
-                           nw_connection_cancel(connection);
-                         });
+    // (mapped, not read: the network stack takes it as it can, its own flow control; no pump of ours to stall)
+    NSError *error;
+    NSData *mapped = [path hasPrefix:@"/"] ? [NSData dataWithContentsOfFile:path options:NSDataReadingMappedIfSafe
+                                                                       error:&error] : nil;
+    unsigned long long size = mapped.length;
+    if (!size) {
+      NSLog(@"[PlayerServer] %@: %@", path, mapped ? @"empty" : error.localizedDescription ?: @"not a file");
+      [self finish:connection head:@"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"];
       return;
     }
     unsigned long long start = 0, end = size - 1;
@@ -245,49 +255,53 @@ RCT_EXPORT_METHOD(respondFile:(double)identifier uri:(NSString *)uri type:(NSStr
       NSString *last = parts.count > 1 ? parts[1] : @"";
       if (first.length) {
         start = (unsigned long long)first.longLongValue;
-        end = last.length ? (unsigned long long)last.longLongValue : size - 1;
+        end = last.length ? MIN((unsigned long long)last.longLongValue, size - 1) : size - 1;
       } else if (last.length) {
         unsigned long long tail = (unsigned long long)last.longLongValue;
         start = tail < size ? size - tail : 0;
       }
-      end = MIN(end, size - 1);
       partial = YES;
+      if (start >= size || start > end) {
+        NSLog(@"[PlayerServer] %@: range %@ past its %llu bytes", path.lastPathComponent, range, size);
+        [self finish:connection
+                head:[NSString stringWithFormat:@"HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */%llu\r\n"
+                                                 @"Content-Length: 0\r\nConnection: close\r\n\r\n", size]];
+        return;
+      }
     }
-    if (start > end) {
-      start = end = 0;
-    }
+    unsigned long long length = end - start + 1;
     NSMutableString *head = [NSMutableString stringWithString:partial ? @"HTTP/1.1 206 Partial Content\r\n" : @"HTTP/1.1 200 OK\r\n"];
-    [head appendFormat:@"Content-Type: %@\r\nAccept-Ranges: bytes\r\nConnection: close\r\nContent-Length: %llu\r\n", type,
-                       end - start + 1];
+    [head appendFormat:@"Content-Type: %@\r\nAccept-Ranges: bytes\r\nConnection: close\r\nContent-Length: %llu\r\n", type, length];
     if (partial) {
       [head appendFormat:@"Content-Range: bytes %llu-%llu/%llu\r\n", start, end, size];
     }
     [head appendString:@"\r\n"];
-    [file seekToFileOffset:start];
-    nw_connection_send(connection, dataOf([head dataUsingEncoding:NSISOLatin1StringEncoding]),
-                       NW_CONNECTION_DEFAULT_MESSAGE_CONTEXT, false, ^(nw_error_t error) {
-                         if (error) {
-                           [file closeFile];
-                           nw_connection_cancel(connection);
-                         } else {
-                           [self pump:file left:end - start + 1 to:connection];
-                         }
-                       });
+    NSLog(@"[PlayerServer] sending %@: bytes %llu-%llu of %llu", path.lastPathComponent, start, end, size);
+    // the head and the body as one message, the final one: a message waits for the one before it to be complete,
+    // so a head sent on its own (not complete) held the body back (the last bytes, or all of them, never sent).
+    // The body: the mapped bytes themselves, kept mapped until the stack is done with them
+    dispatch_data_t body = dispatch_data_create((const char *)mapped.bytes + start, (size_t)length, self->_queue, ^{
+      [mapped length];
+    });
+    dispatch_data_t all = dispatch_data_create_concat(dataOf([head dataUsingEncoding:NSISOLatin1StringEncoding]), body);
+    CFAbsoluteTime began = CFAbsoluteTimeGetCurrent();
+    nw_connection_send(connection, all, NW_CONNECTION_FINAL_MESSAGE_CONTEXT, true, ^(nw_error_t error) {
+      if (error) {
+        NSLog(@"[PlayerServer] %@: sending failed: error %d", path.lastPathComponent, nw_error_get_error_code(error));
+      } else {
+        NSLog(@"[PlayerServer] %@: %llu bytes sent in %.1f s", path.lastPathComponent, length,
+              CFAbsoluteTimeGetCurrent() - began);
+      }
+      nw_connection_cancel(connection);
+    });
   });
 }
 
-// The file sent a chunk at a time, the next once the last went out
-- (void)pump:(NSFileHandle *)file left:(unsigned long long)left to:(nw_connection_t)connection {
-  NSData *chunk = left ? [file readDataOfLength:(NSUInteger)MIN(left, (unsigned long long)262144)] : [NSData data];
-  BOOL last = chunk.length == 0 || chunk.length >= left;
-  nw_connection_send(connection, dataOf(chunk), last ? NW_CONNECTION_FINAL_MESSAGE_CONTEXT : NW_CONNECTION_DEFAULT_MESSAGE_CONTEXT,
-                     last, ^(nw_error_t error) {
-                       if (error || last) {
-                         [file closeFile];
-                         nw_connection_cancel(connection);
-                       } else {
-                         [self pump:file left:left - chunk.length to:connection];
-                       }
+// A response with no body, then the connection closed
+- (void)finish:(nw_connection_t)connection head:(NSString *)head {
+  nw_connection_send(connection, dataOf([head dataUsingEncoding:NSISOLatin1StringEncoding]),
+                     NW_CONNECTION_FINAL_MESSAGE_CONTEXT, true, ^(nw_error_t error) {
+                       nw_connection_cancel(connection);
                      });
 }
 

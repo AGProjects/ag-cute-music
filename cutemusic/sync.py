@@ -1357,16 +1357,26 @@ class AutoFollow(QObject):
 
 
 
+_unreachable = set()        # the players' addresses not answering /player/state the last time they were asked
+
+
+def reachable(address):
+    """Whether the player at address answered the last time (never asked: yes)."""
+    return address not in _unreachable
+
+
 def remote_state(address, timeout=2):
-    """A player's /player/state (with its outputs), or None."""
+    """A player's /player/state (with its outputs), or None (then not reachable(), till it answers again)."""
     try:
         with _get(address, '/player/state', timeout=timeout) as response:
             data = response.read()
             if response.headers.get('Content-Encoding') == 'gzip':
                 data = gzip.decompress(data)
+            _unreachable.discard(address)
             return json.loads(data)
     except Exception as e:
         log.info(f'[sync] {address}: {e}')
+        _unreachable.add(address)
         return None
 
 

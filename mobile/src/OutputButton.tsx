@@ -1,5 +1,5 @@
-// The OUTPUT button: on Android ours, opening the system's output switcher; on iOS Apple's route picker itself
-// (AVRoutePickerView: only it may show the routes), tinted as ours.
+// The OUTPUT button: ours, opening the device sheet (this phone's outputs, the LAN players', the Sonos rooms); on
+// iOS with none of those around, Apple's route picker itself (AVRoutePickerView), tinted as ours.
 
 import React from 'react';
 import {
@@ -11,9 +11,9 @@ import {
 
 import { Icon } from './icons';
 import { isIOS, outputAvailable } from './output';
-import { useFollowed } from './follow';
+import { useFollowed, usePlayers } from './follow';
 import { showDevices } from './server';
-import { useSonos } from './sonos';
+import { useSonos, useSonosRooms } from './sonos';
 
 const RoutePicker = isIOS
   ? requireNativeComponent<{
@@ -34,6 +34,9 @@ export function OutputButton({
 }) {
   const follow = useFollowed();
   const sonos = useSonos();
+  const rooms = useSonosRooms();
+  const players = usePlayers();
+  const others = Object.keys(rooms).length > 0 || players.length > 0;
   if (follow || sonos.room) {
     // following a player on the LAN: its outputs (follow.ts), not this phone's
     return (
@@ -55,7 +58,9 @@ export function OutputButton({
   if (!outputAvailable) {
     return null;
   }
-  if (RoutePicker) {
+  // iOS with Sonos rooms or players on the LAN: ours, the device sheet (this device's own outputs: Apple's picker,
+  // from there); none: Apple's picker itself
+  if (RoutePicker && !others) {
     return (
       <View
         style={[

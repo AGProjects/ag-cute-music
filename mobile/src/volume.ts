@@ -1,7 +1,9 @@
 // The volume, wherever the music plays: the Amp's VOLUME knob and MUTE, the play bar's slider (Transport) and the
 // phone's volume keys (while it is a remote) all through here.
 //
-// - This phone playing: its player's own volume (kept: player/volume), muted as 0.
+// - This phone playing: its player's own volume (kept: player/volume), muted as 0; and each of its outputs' own
+//   (player/volumes, by the output's name: the speaker, headphones, a Bluetooth one...), set again when the music
+//   moves to that output, as the desktop does (window.py _restore_output_volume).
 // - Following a player on the LAN (follow.ts): that player's volume and mute, shown from its state; turned, sent to
 //   it (the last value, once it rests a little; its echoes ignored meanwhile).
 // - A Sonos room played on (sonos.ts): the room's volume (0..100 there), following it when changed there (the
@@ -35,6 +37,78 @@ const KEY_STEP = 0.04;
 const turned = new Set<(volume: number) => void>();
 const told = (volume: number) => turned.forEach(listener => listener(volume));
 
+// This phone's outputs' volumes (by name), the output now and whether this phone's player is muted
+const VOLUMES = 'player/volumes';
+let volumes: Record<string, number> | null = null;
+let outputNow: string | null = null;
+let localMuted = false;
+let watching = false;
+
+async function outputVolumes(): Promise<Record<string, number>> {
+  if (!volumes) {
+    volumes = await settings.get<Record<string, number>>(VOLUMES, {});
+  }
+  return volumes;
+}
+
+function keepOutputVolume(v: number) {
+  if (outputNow) {
+    outputVolumes().then(all => {
+      all[outputNow!] = v;
+      settings.set(VOLUMES, all);
+    });
+  }
+}
+
+// The output looked at every few seconds (no event for it on both systems): moved to another one, that one's
+// volume as it was last set there (one never seen: the volume now, kept for it)
+function watchOutputs() {
+  const native = NativeModules.AudioOutput;
+  if (watching || !native?.current) {
+    return;
+  }
+  watching = true;
+  const look = async () => {
+    if (followed() || sonosRoom()) {
+      return; // (their own volumes)
+    }
+    let name: string | null = null;
+    try {
+      name = await native.current();
+    } catch {}
+    if (!name || name === outputNow) {
+      return;
+    }
+    const was = outputNow;
+    outputNow = name;
+    const all = await outputVolumes();
+    const kept = all[name];
+    if (kept === undefined) {
+      all[name] = await settings.get('player/volume', 0.8);
+      settings.set(VOLUMES, all);
+      console.log(
+        `[volume] ${name}: ${Math.round(all[name] * 100)}% (first seen${
+          was ? `, from ${was}` : ''
+        })`,
+      );
+      return;
+    }
+    ui(
+      'volume',
+      `${name}: ${Math.round(kept * 100)}%, as last set there${
+        was ? ` (from ${was})` : ''
+      }`,
+    );
+    settings.set('player/volume', kept);
+    told(kept);
+    if (!localMuted) {
+      TrackPlayer.setVolume(gain(kept)).catch(() => {});
+    }
+  };
+  look();
+  setInterval(look, 2000);
+}
+
 let sendTimer: ReturnType<typeof setTimeout> | null = null;
 let sentAt = 0;
 
@@ -59,6 +133,7 @@ export function setVolumeTo(value: number, mutedNow = false) {
     return;
   }
   settings.set('player/volume', v);
+  keepOutputVolume(v);
   if (!mutedNow) {
     TrackPlayer.setVolume(gain(v)).catch(() => {});
   }
@@ -80,6 +155,7 @@ export function useVolume(): {
   shown = volume;
   const mutedRef = useRef(muted);
   mutedRef.current = muted;
+  useEffect(watchOutputs, []);
   // turned anywhere (another view, a key): shown here too
   useEffect(() => {
     const listener = (v: number) => setVolume(v);
@@ -152,6 +228,7 @@ export function useVolume(): {
     } else if (sonosRoom()) {
       sonosSetMuted(!muted);
     } else {
+      localMuted = !muted;
       TrackPlayer.setVolume(muted ? gain(volume) : 0).catch(() => {});
     }
     setMuted(!muted);

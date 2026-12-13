@@ -55,7 +55,7 @@
 	<key>NSMicrophoneUsageDescription</key>
 	<string>AG CuteMusic's Recorder records and measures the sound level with the microphone.</string>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>AG CuteMusic finds and plays the music libraries shared on your local network.</string>
+	<string>AG CuteMusic finds the music libraries, Sonos speakers and other AG CuteMusic players on your local network, plays on them, and lets them play from or control this device.</string>
 	<key>RCTNewArchEnabled</key>
 	<true/>
 	<key>UIApplicationSceneManifest</key>

@@ -2353,7 +2353,11 @@ class MainWindow(QMainWindow):
         if kind == 'play':
             current = self.queue.current
             if current is not None and current.path == path:
-                if ok:
+                if ok and self.mirror.active:
+                    # fetched for a handoff since superseded: this player follows another one now (its music is
+                    # there), so not played here as well (two players, a Sonos room played by one nobody controls)
+                    log.info(f'[player] {path} fetched, not played: following {self.mirror.entry["name"]} now')
+                elif ok:
                     self._play_current()
                 else:
                     self.now_playing.setText(f'Cannot fetch {_html(track.display_title)} from '
@@ -2693,9 +2697,12 @@ class MainWindow(QMainWindow):
     def _add_player_outputs(self, menu):
         """The other players on the LAN, a submenu each: their outputs (read when it opens), the one played on
         ticked; chosen, that player plays there (its control from the LAN allowed)."""
+        from cutemusic.sync import reachable
         followed = self.mirror.entry['dev'] if self.mirror.active else None
-        players = sorted((entry for entry in self.player_discovery.players.values() if entry['dev'] != followed),
-                         key=lambda entry: entry['name'].lower())     # (the one followed: its outputs above)
+        # (the one followed: its outputs above; one not answering, a phone asleep say: not listed)
+        players = sorted((entry for entry in self.player_discovery.players.values()
+                          if entry['dev'] != followed and reachable(entry['address'])),
+                         key=lambda entry: entry['name'].lower())
         if not players:
             return
         menu.addSeparator()
@@ -2930,13 +2937,18 @@ class MainWindow(QMainWindow):
         return kinds
 
     def _output_tooltip(self):
+        from cutemusic.sonos import PREFIX as SONOS
         name = self.player.output or 'System default'
+        tip = name
         if self.mirror.active:          # the followed player's output
-            name = f'{self.mirror.entry["name"]}: {self.mirror.output or "System default"}'
+            output = self.mirror.output or 'System default'
+            # a Sonos room: a device of its own, named alone (not one of that player's), the player in the tooltip
+            name = output if output.startswith(SONOS) else f'{self.mirror.entry["name"]}: {output}'
+            tip = f'{output}, played by {self.mirror.entry["name"]}' if output.startswith(SONOS) else name
         dim = self.palette().color(self.palette().ColorRole.PlaceholderText).name()
         shown = self.device_name.fontMetrics().elidedText(name, Qt.TextElideMode.ElideRight, self.device_name.width() - 4)
         self.device_name.setText(f'<a href="devices" style="color: {dim}; text-decoration: none">{_html(shown)}</a>')
-        self.device_name.setToolTip(f'Output device: {name} (click: another one)')
+        self.device_name.setToolTip(f'Output device: {tip} (click: another one)')
         if getattr(self, 'dock', None) is not None:
             self.dock.set_output(name, elsewhere=self.mirror.active or self.player.remote_output)
 
