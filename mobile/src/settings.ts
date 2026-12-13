@@ -78,6 +78,11 @@ export const setLyricsLine = (on: boolean) =>
   setSwitch('visuals/lyrics_line', on);
 export const useLyricsLine = () => useSwitch('visuals/lyrics_line', true);
 
+// this device's voice memos (the Recorder's) shown in every library, not only this device's; on by default
+export const setAlwaysMemos = (on: boolean) =>
+  setSwitch('recorder/always_memos', on);
+export const useAlwaysMemos = () => useSwitch('recorder/always_memos', true);
+
 // follow the players on the LAN that allow control (follow.ts: the one that starts playing last); off by default
 export const setFollowLan = (on: boolean) => setSwitch('sync/follow', on);
 export const useFollowLan = () => useSwitch('sync/follow', false);

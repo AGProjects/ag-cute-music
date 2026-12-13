@@ -64,9 +64,9 @@ const thousands = (n: number) =>
 
 const bare = (url: string) => url.replace(/^https?:\/\//, '');
 import { usePalette } from './theme';
-import { Icon } from './icons';
 import { AddressField, Choice, ViewHeader } from './CuteView';
 import { ui } from './log';
+import { showActions } from './ActionSheet';
 import {
   SAVED,
   removeSaved,
@@ -303,7 +303,8 @@ export function Libraries({
     return settings.setDisabledServers(next).then(() => {
       if (!on) {
         onTurnedOff?.(key); // the one shown: left
-      } else if (open && !currentId) {
+      } else if (open) {
+        // turned on: opened, its songs read (whatever was shown before: the one turned on is what is wanted)
         ui('library', `${name}: turned on, opened`);
         onChoose(open);
       }
@@ -318,8 +319,8 @@ export function Libraries({
     refreshCounts();
     if (!on) {
       onTurnedOff?.(sourceAddress(source)); // the one shown: left
-    } else if (!currentId) {
-      chooseSource(source); // turned on with none shown: opened
+    } else {
+      chooseSource(source); // turned on: opened, its songs read
     }
   };
   const [musicAccess, setMusicAccess] = useState('notDetermined'); // (iOS) the Music app's songs
@@ -578,7 +579,11 @@ export function Libraries({
   );
   const lanShown = (lan ? found.length : 0) + lanKnown.length + lanTyped.length;
 
-  const row = (
+  // (the library shown: in its own section, marked there: its radio, SHOWN, the tint and bar)
+  const row = (...args: Parameters<typeof rowElement>) => rowElement(...args);
+  // A library's row: tapped, shown in the browser (its radio on the right); held, its menu (Edit, Remove). The radio
+  // the only control on it (libraries are no longer turned off: App.tsx turns on any left off from before).
+  const rowElement = (
     key: string,
     title: string,
     subtitle: string,
@@ -597,33 +602,35 @@ export function Libraries({
     <Pressable
       key={key}
       onPress={onPress}
-      onLongPress={onLongPress}
+      onLongPress={() => {
+        const items: {
+          text: string;
+          onPress: () => void;
+          destructive?: boolean;
+        }[] = [];
+        if (onEdit) {
+          items.push({ text: 'Edit address…', onPress: onEdit });
+        }
+        const remove = onRemove || onLongPress;
+        if (remove) {
+          items.push({ text: 'Remove…', onPress: remove, destructive: true });
+        }
+        if (items.length) {
+          ui('library menu', title);
+          showActions(title, items);
+        }
+      }}
       style={({ pressed }) => [
         styles.row,
         {
-          backgroundColor: pressed ? p.highlight : p.base,
+          // the one shown in the browser: tinted, an accent bar on its left (a checkbox only says available)
+          backgroundColor: pressed ? p.highlight : current ? p.button : p.base,
           borderBottomColor: p.line,
+          borderLeftColor: current ? p.accent : 'transparent',
         },
+        styles.rowBar,
       ]}
     >
-      {checked !== undefined && (
-        <Pressable
-          onPress={() => (onCheck ? onCheck() : toggleSource(key))}
-          hitSlop={10}
-          style={[
-            styles.checkbox,
-            {
-              borderColor: checked ? p.accent : p.dim,
-              backgroundColor: checked ? p.accent : 'transparent',
-            },
-          ]}
-          accessibilityRole="checkbox"
-          accessibilityState={{ checked }}
-          accessibilityLabel={`${title}: ${checked ? 'on' : 'off'}`}
-        >
-          {checked && <Icon name="check" size={16} color={p.window} />}
-        </Pressable>
-      )}
       <View style={{ flex: 1, paddingLeft: indent }}>
         <View style={styles.titleLine}>
           <Text
@@ -636,6 +643,13 @@ export function Libraries({
           >
             {title}
           </Text>
+          {current && (
+            <Text
+              style={[styles.shown, { color: p.accent, borderColor: p.accent }]}
+            >
+              SHOWN
+            </Text>
+          )}
           {/* a server's addresses, shown and hidden (status) */}
           {!!addresses?.length && checked !== false && (
             <Pressable
@@ -661,32 +675,23 @@ export function Libraries({
         )}
         {extra}
       </View>
+      {/* the one shown: a radio of its own, on the right (the checkbox on the left only says available) */}
+      {checked !== undefined && checked !== false && (
+        <View
+          style={[styles.radio, { borderColor: current ? p.accent : p.dim }]}
+          accessibilityLabel={current ? `${title}: shown` : `${title}: show it`}
+        >
+          {current && (
+            <View style={[styles.radioDot, { backgroundColor: p.accent }]} />
+          )}
+        </View>
+      )}
       {((!!connecting &&
         [subtitle, ...(addresses || [])].some(
           a => !!a && bare(a) === bare(connecting),
         )) ||
         (connecting?.startsWith(LOCAL) && current)) && (
         <ActivityIndicator color={p.dim} />
-      )}
-      {onEdit && (
-        <Pressable
-          onPress={onEdit}
-          hitSlop={10}
-          style={styles.remove}
-          accessibilityLabel={`Edit ${title}`}
-        >
-          <Icon name="edit" size={18} color={p.dim} />
-        </Pressable>
-      )}
-      {onRemove && (
-        <Pressable
-          onPress={onRemove}
-          hitSlop={10}
-          style={styles.remove}
-          accessibilityLabel={`Remove ${title}`}
-        >
-          <Icon name="close" size={18} color={p.dim} />
-        </Pressable>
       )}
     </Pressable>
   );
@@ -1074,252 +1079,315 @@ export function Libraries({
         }
       >
         {!!error && <Text style={[styles.error]}>{error}</Text>}
-        {localAvailable && (
-          <>
-            <Text style={[styles.section, { color: p.dim }]}>
-              {Platform.OS === 'ios' ? 'THIS DEVICE' : 'THIS PHONE'}
-            </Text>
-            {Platform.OS === 'ios' ? (
-              counts === null ? (
-                <ActivityIndicator color={p.dim} style={styles.waiting} />
-              ) : (
-                iosRows()
-              )
-            ) : !allowed ? (
+        {(() => {
+          // (the sections first, so the shown library's row is known: then on top, the sections under it)
+          const sections = (
+            <>
+              {localAvailable && (
+                <>
+                  <Text style={[styles.section, { color: p.dim }]}>
+                    {Platform.OS === 'ios' ? 'THIS DEVICE' : 'THIS PHONE'}
+                  </Text>
+                  {Platform.OS === 'ios' ? (
+                    counts === null ? (
+                      <ActivityIndicator color={p.dim} style={styles.waiting} />
+                    ) : (
+                      iosRows()
+                    )
+                  ) : !allowed ? (
+                    <Pressable
+                      onPress={async () => {
+                        await permitted(true);
+                        refreshCounts();
+                      }}
+                      style={[
+                        styles.row,
+                        { backgroundColor: p.base, borderBottomColor: p.line },
+                      ]}
+                    >
+                      <Text style={{ color: p.text, fontSize: 16 }}>
+                        Allow AG CuteMusic to read the music on this phone
+                      </Text>
+                    </Pressable>
+                  ) : counts === null ? (
+                    <ActivityIndicator color={p.dim} style={styles.waiting} />
+                  ) : (
+                    // its music, and its other audio as sources of their own (those with some)
+                    SOURCES.filter(
+                      ([source]) => source === 'music' || counts[source] > 0,
+                    ).map(([source, label, about]) =>
+                      row(
+                        `local:${source}`,
+                        source === 'music' ? 'This phone' : label,
+                        off.includes(source)
+                          ? 'Turned off'
+                          : `${counts[source]} ${
+                              source === 'music' ? 'songs' : `files · ${about}`
+                            }`,
+                        () =>
+                          off.includes(source)
+                            ? toggleSource(`local:${source}`).then(() =>
+                                chooseSource(source),
+                              )
+                            : chooseSource(source),
+                        currentId === sourceAddress(source),
+                        undefined,
+                        0,
+                        undefined,
+                        undefined,
+                        undefined,
+                        !off.includes(source),
+                      ),
+                    )
+                  )}
+                </>
+              )}
+              {/* the servers Bonjour found, then ours not seen now (reached at their public addresses) and those typed
+            with a LAN address: the section only when there are some */}
+              {lanShown > 0 && (
+                <Text style={[styles.section, { color: p.dim }]}>
+                  LOCAL LAN
+                </Text>
+              )}
+              {lan &&
+                found.map(f => {
+                  const on = !offServers.includes(f.id);
+                  return row(
+                    f.key,
+                    f.name,
+                    on ? '' : 'Turned off',
+                    async () => {
+                      if (!on) {
+                        await toggleServer(f.id, f.name);
+                      }
+                      ui('library', `${f.name} ${f.address}`);
+                      onChoose({ id: f.id, name: f.name, address: f.address });
+                    },
+                    f.id === currentId,
+                    undefined,
+                    0,
+                    on
+                      ? status(f.id, f.address, [
+                          f.address,
+                          ...(known[f.id]?.public || []),
+                        ])
+                      : undefined,
+                    undefined,
+                    undefined,
+                    on,
+                    () =>
+                      toggleServer(f.id, f.name, {
+                        id: f.id,
+                        name: f.name,
+                        address: f.address,
+                      }),
+                    [f.address],
+                    f.id,
+                  );
+                })}
+              {lanKnown.map(([id, k]) => knownRow(id, k))}
+              {lanTyped.map(typedRow)}
+              {publicKnown.length + publicTyped.length > 0 && (
+                <Text style={[styles.section, { color: p.dim }]}>
+                  PUBLIC SERVERS
+                </Text>
+              )}
+              {publicKnown.map(([id, k]) => knownRow(id, k))}
+              {publicTyped.map(typedRow)}
+              {/* songs of LAN libraries saved on the phone: there away from home */}
+              {saved.length > 0 && (
+                <>
+                  <Text style={[styles.section, { color: p.dim }]}>
+                    SAVED ON THIS PHONE
+                  </Text>
+                  {saved.map(c => {
+                    const key = `${SAVED}:${c.id}`;
+                    const on = !offServers.includes(key);
+                    return row(
+                      `saved:${c.id}`,
+                      c.name,
+                      on ? `${c.count} songs` : 'Turned off',
+                      async () => {
+                        if (!on) {
+                          await toggleServer(key, c.name);
+                        }
+                        ui('library', `saved ${c.name}`);
+                        onChoose({
+                          id: `${SAVED}:${c.id}`,
+                          name: c.name,
+                          address: `${SAVED}:${c.id}`,
+                        });
+                      },
+                      currentId === `${SAVED}:${c.id}`,
+                      () =>
+                        Alert.alert(
+                          c.name,
+                          `${c.count} songs saved on this phone`,
+                          [
+                            {
+                              text: 'Remove them all from this phone',
+                              style: 'destructive',
+                              onPress: () =>
+                                removeSaved(
+                                  c.id,
+                                  savedLibrary(`${SAVED}:${c.id}`).tracks,
+                                ),
+                            },
+                            { text: 'Cancel', style: 'cancel' },
+                          ],
+                        ),
+                      0,
+                      undefined,
+                      undefined,
+                      undefined,
+                      on,
+                      () =>
+                        toggleServer(key, c.name, {
+                          id: key,
+                          name: c.name,
+                          address: key,
+                        }),
+                    );
+                  })}
+                </>
+              )}
+              {/* the demo server: only while it answers */}
+              {!!demo && (
+                <>
+                  <Text style={[styles.section, { color: p.dim }]}>
+                    DEMO CUTE SERVER
+                  </Text>
+                  {row(
+                    'demo',
+                    'AG CuteMusic Demo',
+                    offServers.includes(DEMO_SERVER)
+                      ? 'Turned off'
+                      : `${thousands(demo.tracks ?? 0)} free songs${
+                          demo.version
+                            ? `  ·  AG CuteMusic ${demo.version}`
+                            : ''
+                        }`,
+                    async () => {
+                      if (offServers.includes(DEMO_SERVER)) {
+                        await toggleServer(DEMO_SERVER, 'AG CuteMusic Demo'); // (on, and opened)
+                      }
+                      ui('library', 'demo server');
+                      onChoose({
+                        name: 'AG CuteMusic Demo',
+                        address: DEMO_SERVER,
+                      });
+                    },
+                    !!currentAddress && currentAddress === DEMO_SERVER,
+                    undefined,
+                    0,
+                    <Text style={[styles.status, { color: p.dim }]}>
+                      Free music: albums by independent artists and netlabels,
+                      from the Internet Archive (archive.org), shared under
+                      Creative Commons licenses.
+                    </Text>,
+                    undefined,
+                    undefined,
+                    !offServers.includes(DEMO_SERVER),
+                    () =>
+                      toggleServer(DEMO_SERVER, 'AG CuteMusic Demo', {
+                        name: 'AG CuteMusic Demo',
+                        address: DEMO_SERVER,
+                      }),
+                    [DEMO_SERVER],
+                  )}
+                </>
+              )}
+              {/* last: a new server, by its URL */}
+              <View style={styles.connectHeader}>
+                <Text
+                  style={[
+                    styles.section,
+                    styles.connectTitle,
+                    { color: p.dim },
+                  ]}
+                >
+                  {editing
+                    ? 'CHANGE THE SERVER’S URL'
+                    : 'CONNECT TO CUTE SERVER'}
+                </Text>
+                {editing && (
+                  <Pressable
+                    onPress={() => {
+                      setEditing(null);
+                      setText('');
+                    }}
+                    hitSlop={10}
+                  >
+                    <Text style={[styles.section, { color: p.accent }]}>
+                      Cancel
+                    </Text>
+                  </Pressable>
+                )}
+              </View>
+              <AddressField
+                p={p}
+                value={text}
+                onChange={setText}
+                onSubmit={add}
+                placeholder="CuteServer URL"
+                inputRef={field}
+                onFocus={toEnd}
+              />
               <Pressable
-                onPress={async () => {
-                  await permitted(true);
-                  refreshCounts();
+                onPress={() => {
+                  ui('link', SERVER_DOWNLOAD);
+                  Linking.openURL(SERVER_DOWNLOAD);
                 }}
-                style={[
-                  styles.row,
-                  { backgroundColor: p.base, borderBottomColor: p.line },
-                ]}
+                hitSlop={8}
+                style={styles.download}
+                accessibilityRole="link"
               >
-                <Text style={{ color: p.text, fontSize: 16 }}>
-                  Allow AG CuteMusic to read the music on this phone
+                <Text style={{ color: p.accent }}>
+                  Get your own free Cute Music server
                 </Text>
               </Pressable>
-            ) : counts === null ? (
-              <ActivityIndicator color={p.dim} style={styles.waiting} />
-            ) : (
-              // its music, and its other audio as sources of their own (those with some)
-              SOURCES.filter(
-                ([source]) => source === 'music' || counts[source] > 0,
-              ).map(([source, label, about]) =>
-                row(
-                  `local:${source}`,
-                  source === 'music' ? 'This phone' : label,
-                  off.includes(source)
-                    ? 'Turned off'
-                    : `${counts[source]} ${
-                        source === 'music' ? 'songs' : `files · ${about}`
-                      }`,
-                  () =>
-                    off.includes(source)
-                      ? toggleSource(`local:${source}`).then(() =>
-                          chooseSource(source),
-                        )
-                      : chooseSource(source),
-                  currentId === sourceAddress(source),
-                  undefined,
-                  0,
-                  undefined,
-                  undefined,
-                  undefined,
-                  !off.includes(source),
-                ),
-              )
-            )}
-          </>
-        )}
-        {/* the servers Bonjour found, then ours not seen now (reached at their public addresses) and those typed
-            with a LAN address: the section only when there are some */}
-        {lanShown > 0 && (
-          <Text style={[styles.section, { color: p.dim }]}>LOCAL LAN</Text>
-        )}
-        {lan &&
-          found.map(f => {
-            const on = !offServers.includes(f.id);
-            return row(
-              f.key,
-              f.name,
-              on ? '' : 'Turned off',
-              async () => {
-                if (!on) {
-                  await toggleServer(f.id, f.name);
-                }
-                ui('library', `${f.name} ${f.address}`);
-                onChoose({ id: f.id, name: f.name, address: f.address });
-              },
-              f.id === currentId,
-              undefined,
-              0,
-              on
-                ? status(f.id, f.address, [
-                    f.address,
-                    ...(known[f.id]?.public || []),
-                  ])
-                : undefined,
-              undefined,
-              undefined,
-              on,
-              () =>
-                toggleServer(f.id, f.name, {
-                  id: f.id,
-                  name: f.name,
-                  address: f.address,
-                }),
-              [f.address],
-              f.id,
-            );
-          })}
-        {lanKnown.map(([id, k]) => knownRow(id, k))}
-        {lanTyped.map(typedRow)}
-        {publicKnown.length + publicTyped.length > 0 && (
-          <Text style={[styles.section, { color: p.dim }]}>PUBLIC SERVERS</Text>
-        )}
-        {publicKnown.map(([id, k]) => knownRow(id, k))}
-        {publicTyped.map(typedRow)}
-        {/* songs of LAN libraries saved on the phone: there away from home */}
-        {saved.length > 0 && (
-          <>
-            <Text style={[styles.section, { color: p.dim }]}>
-              SAVED ON THIS PHONE
-            </Text>
-            {saved.map(c => {
-              const key = `${SAVED}:${c.id}`;
-              const on = !offServers.includes(key);
-              return row(
-                `saved:${c.id}`,
-                c.name,
-                on ? `${c.count} songs` : 'Turned off',
-                async () => {
-                  if (!on) {
-                    await toggleServer(key, c.name);
-                  }
-                  ui('library', `saved ${c.name}`);
-                  onChoose({
-                    id: `${SAVED}:${c.id}`,
-                    name: c.name,
-                    address: `${SAVED}:${c.id}`,
-                  });
-                },
-                currentId === `${SAVED}:${c.id}`,
-                () =>
-                  Alert.alert(c.name, `${c.count} songs saved on this phone`, [
-                    {
-                      text: 'Remove them all from this phone',
-                      style: 'destructive',
-                      onPress: () =>
-                        removeSaved(
-                          c.id,
-                          savedLibrary(`${SAVED}:${c.id}`).tracks,
-                        ),
-                    },
-                    { text: 'Cancel', style: 'cancel' },
-                  ]),
-                0,
-                undefined,
-                undefined,
-                undefined,
-                on,
-                () =>
-                  toggleServer(key, c.name, {
-                    id: key,
-                    name: c.name,
-                    address: key,
-                  }),
-              );
-            })}
-          </>
-        )}
-        {/* the demo server: only while it answers */}
-        {!!demo && (
-          <>
-            <Text style={[styles.section, { color: p.dim }]}>
-              DEMO CUTE SERVER
-            </Text>
-            {row(
-              'demo',
-              'AG CuteMusic Demo',
-              offServers.includes(DEMO_SERVER)
-                ? 'Turned off'
-                : `${thousands(demo.tracks ?? 0)} free songs${
-                    demo.version ? `  ·  AG CuteMusic ${demo.version}` : ''
-                  }`,
-              async () => {
-                if (offServers.includes(DEMO_SERVER)) {
-                  await toggleServer(DEMO_SERVER, 'AG CuteMusic Demo'); // (on, and opened)
-                }
-                ui('library', 'demo server');
-                onChoose({ name: 'AG CuteMusic Demo', address: DEMO_SERVER });
-              },
-              !!currentAddress && currentAddress === DEMO_SERVER,
-              undefined,
-              0,
-              <Text style={[styles.status, { color: p.dim }]}>
-                Free music: albums by independent artists and netlabels, from
-                the Internet Archive (archive.org), shared under Creative
-                Commons licenses.
-              </Text>,
-              undefined,
-              undefined,
-              !offServers.includes(DEMO_SERVER),
-              () =>
-                toggleServer(DEMO_SERVER, 'AG CuteMusic Demo', {
-                  name: 'AG CuteMusic Demo',
-                  address: DEMO_SERVER,
-                }),
-              [DEMO_SERVER],
-            )}
-          </>
-        )}
-        {/* last: a new server, by its URL */}
-        <View style={styles.connectHeader}>
-          <Text style={[styles.section, styles.connectTitle, { color: p.dim }]}>
-            {editing ? 'CHANGE THE SERVER’S URL' : 'CONNECT TO CUTE SERVER'}
-          </Text>
-          {editing && (
-            <Pressable
-              onPress={() => {
-                setEditing(null);
-                setText('');
-              }}
-              hitSlop={10}
-            >
-              <Text style={[styles.section, { color: p.accent }]}>Cancel</Text>
-            </Pressable>
-          )}
-        </View>
-        <AddressField
-          p={p}
-          value={text}
-          onChange={setText}
-          onSubmit={add}
-          placeholder="CuteServer URL"
-          inputRef={field}
-          onFocus={toEnd}
-        />
-        <Pressable
-          onPress={() => {
-            ui('link', SERVER_DOWNLOAD);
-            Linking.openURL(SERVER_DOWNLOAD);
-          }}
-          hitSlop={8}
-          style={styles.download}
-          accessibilityRole="link"
-        >
-          <Text style={{ color: p.accent }}>
-            Get your own free Cute Music server
-          </Text>
-        </Pressable>
+            </>
+          );
+          return (
+            <>
+              <Text style={[styles.showingHint, styles.hint, { color: p.dim }]}>
+                Tap a library to show it instead. Hold it to edit or remove it.
+              </Text>
+              {sections}
+            </>
+          );
+        })()}
       </ScrollView>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
+  // the library shown: its bar, its badge, its radio, in its own section
+  rowBar: { borderLeftWidth: 4 },
+  radio: {
+    width: 22,
+    height: 22,
+    borderRadius: 11,
+    borderWidth: 2,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginLeft: 10,
+  },
+  radioDot: { width: 10, height: 10, borderRadius: 5 },
+  showingHint: { fontSize: 12, marginTop: 4 },
+  hint: { paddingHorizontal: 16, paddingBottom: 4 },
+  shown: {
+    fontSize: 10,
+    fontWeight: '700',
+    letterSpacing: 0.5,
+    borderWidth: 1,
+    borderRadius: 4,
+    paddingHorizontal: 5,
+    paddingVertical: 1,
+    marginLeft: 8,
+    overflow: 'hidden',
+  },
   section: {
     fontSize: 12,
     fontWeight: '600',

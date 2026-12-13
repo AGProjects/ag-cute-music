@@ -135,7 +135,8 @@ export const libraryOf = (track: QueuedTrack | undefined | null) =>
 export const queuedOf = (library: Library, t: Track) => toPlayer(library, t);
 export const libraryAt = (address: string) => libraries.get(address);
 
-function toPlayer(library: Library, t: Track): QueuedTrack {
+function toPlayer(shown: Library, t: Track): QueuedTrack {
+  const library = t.origin || shown; // (a memo shown in another library: played from this device's)
   libraries.set(library.address, library);
   rememberLibrary(library);
   const year = t.year ? ` (${t.year})` : '';
@@ -150,7 +151,8 @@ function toPlayer(library: Library, t: Track): QueuedTrack {
     artwork: coverUrl(library, t.rel) || undefined,
     rel: t.rel,
     library: library.address,
-    source: t,
+    // (its own library by address, above: not the origin object, a whole library, through the native player)
+    source: t.origin ? { ...t, origin: undefined } : t,
   };
 }
 

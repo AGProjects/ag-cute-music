@@ -17,7 +17,7 @@
 // in an MP4 (.m4a: voice), the last PREROLL seconds measured before it first; the app goes on with the screen off
 // (the audio background mode, the microphone in use). Saved (publish): moved into the app's own folder,
 // Documents/Recordings/ (On My iPhone > AG CuteMusic > Recordings in Files), where the library finds it
-// (AGMediaLibrary.m: the "files" source). Played back (play: a file) with AVAudioPlayer, "NoiseMeterPlayback" at
+// (AGMediaLibrary.m: read always, shown with any of this device's sources). Played back (play: a file) with AVAudioPlayer, "NoiseMeterPlayback" at
 // its end.
 // Monitor (monitor(id)): the input also played, as it comes, on headphones (wired, USB, Bluetooth): the engine's
 // own path input -> high-pass -> mixer -> output, so no later than the hardware's buffers; its volume 0 whenever

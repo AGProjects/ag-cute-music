@@ -572,9 +572,29 @@ RCT_EXPORT_METHOD(tracks:(NSString *)folder resolver:(RCTPromiseResolveBlock)res
         }
         [self loadKept];
         NSMutableSet *seen = [NSMutableSet set];
-        if (![skip containsObject:@"files"]) {
-            [rows addObjectsFromArray:[self fileRowsIn:[self documents] source:@"files" prefix:@"f:" seen:seen]];
+        // the app's folder; the Recorder's recordings in it (Recordings/) read always, whatever the folder's switch:
+        // a source of their own ("recordings"), shown with any of this device's sources (local.ts)
+        NSArray *documentRows = [skip containsObject:@"files"] ? nil
+            : [self fileRowsIn:[self documents] source:@"files" prefix:@"f:" seen:seen];
+        NSMutableArray *recordings = [NSMutableArray array];
+        for (NSDictionary *row in documentRows) {
+            if ([row[@"path"] hasPrefix:@"Recordings/"]) {
+                NSMutableDictionary *recording = [row mutableCopy];
+                recording[@"source"] = @"recordings";
+                [recordings addObject:recording];
+            } else {
+                [rows addObject:row];
+            }
         }
+        if (!documentRows) {
+            NSURL *folder = [[self documents] URLByAppendingPathComponent:@"Recordings" isDirectory:YES];
+            for (NSDictionary *row in [self fileRowsIn:folder source:@"recordings" prefix:@"f:Recordings/" seen:seen]) {
+                NSMutableDictionary *recording = [row mutableCopy];
+                recording[@"path"] = [@"Recordings/" stringByAppendingString:row[@"path"]];
+                [recordings addObject:recording];
+            }
+        }
+        [rows addObjectsFromArray:recordings];
         NSURL *picked = [skip containsObject:@"folder"] ? nil : [self folder];
         if (picked) {
             [rows addObjectsFromArray:[self fileRowsIn:picked source:@"folder" prefix:@"p:" seen:seen]];

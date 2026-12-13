@@ -36,12 +36,12 @@ import {
 } from './protocol';
 import { Reveal, RevealWhat } from './NowPlayingMenu';
 import { settings } from './settings';
-import { MARKERS, usePalette } from './theme';
+import { usePalette } from './theme';
 import { Dots, IconButton, Segmented } from './ui';
 import { Icon } from './icons';
 import { ui } from './log';
 import { showActions } from './ActionSheet';
-import { Recording, recordingAt } from './recorder';
+import { RECORDER_GENRE, Recording, recordingAt } from './recorder';
 import {
   removeSaved,
   savedCount,
@@ -112,6 +112,48 @@ function revealPath(roots: Node[], rel: string, what: RevealWhat): string[] {
   return ids;
 } // the groups named when a grouping is chosen (the logs: what the view shows)
 
+// a voice memo: the Recorder's (local.ts: its genre My Memos, as the desktop's Recorder tags its own), or a file in
+// a folder of memos (My Memos, My Recordings, Voice Memos, Voice Recordings, Recordings, Recording, Memos: any
+// case, anywhere in its path)
+const MEMO_FOLDERS =
+  /(^|\/)(my memos|my recordings|voice memos|voice recordings|recordings|recording|memos)\//i;
+const isMemo = (t: Track) =>
+  t.genres.includes(RECORDER_GENRE) || MEMO_FOLDERS.test(t.rel || '');
+
+// A memo's year from its file name's timestamp: 20231215_093012, 2023-12-15 09.30, Recording 2023.12.15,
+// VID_20231215, 15-12-2023, a Unix time (1702650000, or in ms), a year alone (Memo 2019); else the file's time
+// (modified), else none. Only a year that has been (1970 to this one).
+export function memoYear(t: Track): number {
+  const name = (t.rel || '').split('/').pop() || '';
+  const now = new Date().getFullYear();
+  const ok = (y: number) => (y >= 1970 && y <= now ? y : 0);
+  let m = name.match(
+    /(?:^|\D)((?:19|20)\d{2})[-_. ]?(0[1-9]|1[0-2])[-_. ]?(0[1-9]|[12]\d|3[01])(?:\D|$)/,
+  );
+  if (m && ok(+m[1])) {
+    return +m[1];
+  }
+  m = name.match(
+    /(?:^|\D)(0[1-9]|[12]\d|3[01])[-_.](0[1-9]|1[0-2])[-_.]((?:19|20)\d{2})(?:\D|$)/,
+  );
+  if (m && ok(+m[3])) {
+    return +m[3];
+  }
+  m = name.match(/(?:^|\D)(\d{13}|\d{10})(?:\D|$)/);
+  if (m) {
+    const ms = m[1].length === 13 ? +m[1] : +m[1] * 1000;
+    const y = ok(new Date(ms).getFullYear());
+    if (y) {
+      return y;
+    }
+  }
+  m = name.match(/(?:^|\D)((?:19|20)\d{2})(?:\D|$)/);
+  if (m && ok(+m[1])) {
+    return +m[1];
+  }
+  return t.modified ? ok(new Date(t.modified * 1000).getFullYear()) : 0;
+}
+
 export function Browser({
   library,
   playingRel,
@@ -127,7 +169,8 @@ export function Browser({
   const [mode, setMode] = useState<Mode>('artist');
   const [text, setText] = useState('');
   const [genres, setGenres] = useState<Set<string>>(new Set());
-  const [colors, setColors] = useState<Set<string>>(new Set());
+  // Memos: this device's voice memos alone (the Recorder's, My Memos), shown when the library has some
+  const [memosOnly, setMemosOnly] = useState(false);
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   // while filtering: the groups the user opened or closed against what the filter opens by itself
   const [flipped, setFlipped] = useState<Set<string>>(new Set());
@@ -169,12 +212,23 @@ export function Browser({
   useEffect(() => setExpanded(new Set()), [library.id]);
 
   // a song copied into two folders shown and played once, from its best copy (uniqueTracks)
-  const tracks = useMemo(() => uniqueTracks(library.tracks), [library.tracks]);
-  const allGenres = useMemo(() => genresOf(tracks), [tracks]);
-  const shown = useMemo(
-    () => filterTracks(tracks, { text, genres, colors }),
-    [tracks, text, genres, colors],
+  // (a memo with no year tag: its year guessed from its file name, else the file's time)
+  const tracks = useMemo(
+    () =>
+      uniqueTracks(library.tracks).map(t =>
+        !t.year && isMemo(t) ? { ...t, year: memoYear(t) } : t,
+      ),
+    [library.tracks],
   );
+  const allGenres = useMemo(() => genresOf(tracks), [tracks]);
+  const shown = useMemo(() => {
+    const filtered = filterTracks(tracks, {
+      text,
+      genres,
+      colors: new Set<string>(),
+    });
+    return memosOnly ? filtered.filter(isMemo) : filtered;
+  }, [tracks, text, genres, memosOnly]);
   const roots = useMemo(() => buildTree(shown, mode), [shown, mode]);
 
   // the play bar's Artist / Album / Year / Song: no filter, its grouping, the way down opened, scrolled to and lit
@@ -190,7 +244,7 @@ export function Browser({
     const m = REVEAL_MODE[reveal.what];
     setText('');
     setGenres(new Set());
-    setColors(new Set());
+    setMemosOnly(false);
     setShowGenres(false);
     setMode(m);
     settings.set('browser/mode', m);
@@ -240,8 +294,9 @@ export function Browser({
   // the tree as the desktop's: every group in the list, opened in place (a tap), its albums and songs under it;
   // filtering opens the way down to what matches (when it is not too much), but not below a group matched by its
   // own name: an artist found shows its albums, closed; any group can still be opened or closed by a tap
-  const filtering = !!text.trim() || genres.size > 0 || colors.size > 0;
-  useEffect(() => setFlipped(new Set()), [text, genres, colors, mode]);
+  const filtering = !!text.trim() || genres.size > 0 || memosOnly;
+  const hasMemos = useMemo(() => tracks.some(isMemo), [tracks]);
+  useEffect(() => setFlipped(new Set()), [text, genres, memosOnly, mode]);
   const words = useMemo(
     () => text.trim().toLowerCase().split(/\s+/).filter(Boolean),
     [text],
@@ -323,7 +378,7 @@ export function Browser({
     const tracks: Track[] = node.track ? [node.track] : node.tracks;
     // a recording of the Recorder's (this phone's): deleted from here too
     const recording =
-      library.kind === 'local' && node.track
+      (library.kind === 'local' || node.track?.origin) && node.track
         ? recordingAt(node.track.rel)
         : null;
     actions(node.name.trim(), [
@@ -342,8 +397,10 @@ export function Browser({
 
   // a LAN library's songs saved on the phone (saved.ts), or taken off it again
   const saveId = library.kind === 'saved' ? library.savedFrom! : library.id;
-  const keepMenu = (tracks: Track[]): [string, () => void][] => {
-    if (library.kind === 'local') {
+  const keepMenu = (all: Track[]): [string, () => void][] => {
+    // (this device's memos shown here: on the phone already, not this library's to save)
+    const tracks = all.filter(t => !t.origin);
+    if (library.kind === 'local' || !tracks.length) {
       return [];
     }
     const saved = savedCount(saveId, tracks);
@@ -561,28 +618,29 @@ export function Browser({
             {genres.size ? `Genres (${genres.size})` : 'Genres'}
           </Text>
         </Pressable>
-        {MARKERS.map(([name, color]) => (
+        {(hasMemos || memosOnly) && (
           <Pressable
-            key={name}
-            hitSlop={4}
             onPress={() => {
-              ui('color filter', name);
-              toggle(colors, name, setColors);
+              ui('memos filter', memosOnly ? 'off' : 'on');
+              setMemosOnly(!memosOnly);
             }}
-            style={styles.dotButton}
+            style={[
+              styles.genresButton,
+              { backgroundColor: memosOnly ? p.highlight : p.button },
+            ]}
+            accessibilityRole="button"
+            accessibilityState={{ selected: memosOnly }}
           >
-            <View
+            <Text
               style={{
-                width: 12,
-                height: 12,
-                borderRadius: 6,
-                backgroundColor: colors.has(name) ? color : 'transparent',
-                borderWidth: 1.5,
-                borderColor: color,
+                color: memosOnly ? p.highlightedText : p.text,
+                fontSize: 13,
               }}
-            />
+            >
+              Memos
+            </Text>
           </Pressable>
-        ))}
+        )}
       </View>
       {showGenres && (
         <ScrollView
@@ -775,7 +833,6 @@ const styles = StyleSheet.create({
     paddingHorizontal: 10,
     paddingVertical: 7,
   },
-  dotButton: { paddingHorizontal: 3, paddingVertical: 6 },
   // (one row of pills, their own height: not grown into the list's room, not stretched)
   chipsRow: { flexGrow: 0, flexShrink: 0 },
   chips: { paddingHorizontal: 10, paddingBottom: 8, alignItems: 'center' },

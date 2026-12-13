@@ -225,7 +225,8 @@ const TAGS = [
   'duration',
   'colors',
 ];
-export function refOf(library: Library | undefined, track: Track): Ref {
+export function refOf(shown: Library | undefined, track: Track): Ref {
+  const library = track?.origin || shown; // (a memo shown in another library: this device's)
   const album = fold(track.album);
   const title = fold(track.title);
   const tags: Record<string, any> = {};
@@ -426,10 +427,11 @@ export async function offer(
   const refs = tracks.map(t => refOf(library, t));
   let own = false;
   refs.forEach((ref, i) => {
+    const of = tracks[i].origin || library;
     const url =
       urls?.[i] ||
       tracks[i].url ||
-      (library && library.kind === 'local'
+      (of && of.kind === 'local'
         ? `content://media/external/audio/media/${tracks[i].mediaId}`
         : undefined);
     if (ref.library_id === phoneId() && ref.rel && url) {

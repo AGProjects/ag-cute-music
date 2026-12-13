@@ -61,9 +61,7 @@ export function MenuButton({
     ...(librariesMenu
       ? [
           {
-            text: librariesMenu.current
-              ? `Libraries… (${librariesMenu.current})`
-              : 'Libraries…',
+            text: 'Libraries…', // (the one shown: marked in the view itself)
             onPress: () => {
               ui('libraries');
               librariesMenu?.open();
@@ -135,22 +133,15 @@ export function MenuButton({
       },
     },
   ];
-  // the app's below the song's, a line between
-  const items: MenuItem[] = song.length
-    ? [
-        ...song,
-        ...app.map((item, i) =>
-          i === 0 ? { ...item, separator: true } : item,
-        ),
-      ]
-    : app;
+  // context aware: a song selected, its actions alone (the app's general ones: with no song, the browser)
+  const items: MenuItem[] = song.length ? song : app;
   return (
     <CuteMenuButton
       p={p}
       items={items}
       color={color}
       style={style}
-      onOpen={() => ui('menu', 'app')}
+      onOpen={() => ui('menu', song.length ? 'song' : 'app')}
     />
   );
 }

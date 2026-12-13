@@ -265,8 +265,21 @@ export function Docked({
 
   return (
     <View style={[styles.column, { backgroundColor: p.visual }]}>
-      {/* the top bar: the app's name, the library under it (as AG CutePhotos'), the menu */}
+      {/* the top bar: back to the browser (the top level), the app's name, the library under it (as AG
+          CutePhotos'), the menu */}
       <View style={styles.bar}>
+        <Pressable
+          onPress={() => {
+            ui('browser', 'back');
+            onBrowse();
+          }}
+          hitSlop={10}
+          style={styles.back}
+          accessibilityRole="button"
+          accessibilityLabel="Back to the library"
+        >
+          <Icon name="back" size={22} color={p.visualText} />
+        </Pressable>
         <Image source={require('./assets/icon.png')} style={styles.logo} />
         <AppTitle
           name="AG CuteMusic"
@@ -310,6 +323,7 @@ const styles = StyleSheet.create({
     height: 48,
   },
   logo: { width: LOGO_SIZE, height: LOGO_SIZE, marginRight: 10 },
+  back: { paddingRight: 10, paddingVertical: 6 },
   flex: { flex: 1 },
   centre: { alignItems: 'center', justifyContent: 'center' },
   styleButton: {

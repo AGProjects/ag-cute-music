@@ -111,10 +111,35 @@ export const SOURCES: [Source, string, string][] = IOS
       ['recordings', 'Recordings', 'the recorder, voice notes, calls'],
       ['other', 'Other audio', 'apps, podcasts, audiobooks, other files'],
     ];
-// Where the Recorder's recordings are in the library: Android, This phone (with the music); iOS, the app's folder
-// (Documents/Recordings/: AGNoiseMeter.m publish)
-export const RECORDINGS_SOURCE: Source = IOS ? 'files' : 'music';
-export const RECORDINGS_LABEL = IOS ? 'AG CuteMusic folder' : 'This phone';
+// Where the Recorder's recordings are in the library: Android, This phone (with the music); iOS, in the app's
+// folder (Documents/Recordings/: AGNoiseMeter.m publish) but shown with any of this device's sources, whatever
+// their switches (AGMediaLibrary.m: a "recordings" source of their own, read always)
+export const RECORDINGS_SOURCE: Source = 'music';
+
+// The library to show the recordings in (the Recorder's "In the library"): this device's one shown, else the
+// first one on (iOS: Music app, AG CuteMusic folder, the folder picked), else This phone's music turned on
+export async function recordingsLibrary(
+  shown?: string | null,
+  turnOn = true, // none on: This phone's music turned on; false: null
+): Promise<{ address: string; name: string } | null> {
+  const label = (source: Source) =>
+    IOS ? SOURCES.find(([key]) => key === source)![1] : 'This phone';
+  const current = shown ? sourceOf(shown) : null;
+  if (current && (IOS || current === 'music')) {
+    return { address: shown!, name: label(current) };
+  }
+  const off = await disabledSources();
+  const candidates: Source[] = IOS ? ['music', 'files', 'folder'] : ['music'];
+  let source = candidates.find(s => !off.includes(s));
+  if (!source && !turnOn) {
+    return null;
+  }
+  if (!source) {
+    source = RECORDINGS_SOURCE;
+    await setSourceEnabled(source, true);
+  }
+  return { address: sourceAddress(source), name: label(source) };
+}
 export const sourceAddress = (source: Source) =>
   source === 'music' ? LOCAL : `${LOCAL}:${source}`;
 export const sourceOf = (address: string): Source | null => {
@@ -234,9 +259,11 @@ export async function loadLocal(address: string = LOCAL): Promise<Library> {
     await musicAppAccess(true); // (asked once: allowed, its songs are in the rows)
     rowsCache = null;
   }
-  const rows = (await allRows()).filter(
-    row => sourceOfRow(row.path, row.kinds || [], row.source) === source,
-  );
+  // (iOS: the Recorder's recordings with every source of this device: AGMediaLibrary.m reads them always)
+  const rows = (await allRows()).filter(row => {
+    const of = sourceOfRow(row.path, row.kinds || [], row.source);
+    return of === source || (IOS && of === 'recordings');
+  });
   // the Recorder's recordings (recorder.ts): their name, album and year as given there, whatever the file says
   const recordings = await recordingsByPath();
   const me = (await recorderSettings.artist()) || RECORDER_ARTIST;

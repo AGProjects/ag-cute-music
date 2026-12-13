@@ -85,6 +85,9 @@ export type Track = {
   albumId?: number | string;
   modified?: number;
   url?: string; // (iOS) where it plays from: ipod-library://... or file://...
+  // shown in another library than its own (this device's voice memos in a LAN library: App.tsx withMemos): its
+  // own, where it is played, covered and referred to from
+  origin?: Library;
 };
 
 export type Library = {

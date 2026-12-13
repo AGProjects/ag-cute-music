@@ -7,7 +7,13 @@
  * @format
  */
 
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import {
   ActivityIndicator,
   AppState,
@@ -40,16 +46,12 @@ import { Libraries } from './src/Libraries';
 import { MiniBar } from './src/MiniBar';
 import { Reveal } from './src/NowPlayingMenu';
 import {
-  RECORDINGS_LABEL,
-  RECORDINGS_SOURCE,
   defaultLocal,
-  disabledSources,
   forgetRows,
   loadLocal,
   localAvailable,
-  setSourceEnabled,
+  recordingsLibrary,
   shareTrack,
-  sourceAddress,
   sourceOf,
 } from './src/local';
 import {
@@ -87,6 +89,7 @@ import {
 } from './src/player';
 import {
   Library,
+  Track,
   fetchLibrary,
   isDemoServer,
   isLanUrl,
@@ -97,15 +100,16 @@ import { QueueView } from './src/QueueView';
 import {
   Saved,
   setDigitalMeters,
+  setAlwaysMemos,
   setLyricsLine,
   setFollowLan,
   useFollowLan,
   settings,
+  useAlwaysMemos,
   useDigitalMeters,
   useLyricsLine,
 } from './src/settings';
 import { DARK, LIGHT, ThemeContext, ThemeName } from './src/theme';
-import { Icon } from './src/icons';
 import { LOGO_SIZE } from './src/CuteMenu';
 import { Section, SettingRow, SettingsView, SwitchRow } from './src/CuteView';
 import {
@@ -115,7 +119,9 @@ import {
   dndAllowed,
   recorderAvailable,
   recorderSettings,
+  recordingAt,
   recordingsByPath,
+  useRecordings,
 } from './src/recorder';
 import { ui } from './src/log';
 import { lanFresh, useLan } from './src/network';
@@ -270,6 +276,60 @@ function Main() {
   }, [settingsOpen]);
   const digitalMeters = useDigitalMeters();
   const lyricsLine = useLyricsLine(); // Settings… (the menu)
+  const alwaysMemos = useAlwaysMemos(); // Settings…: this device's voice memos in every library
+  // this device's voice memos (the Recorder's), shown in a library of another (a LAN one, saved songs): as songs
+  // of this device's (origin: played, covered, referred to from it), read again as recordings come and go
+  const recordings = useRecordings();
+  const recordingsKey = recordings
+    .map(r => `${r.id}:${r.name}:${r.file}`)
+    .join('|');
+  const [memos, setMemos] = useState<Track[]>([]);
+  useEffect(() => {
+    if (
+      !alwaysMemos ||
+      !recorderAvailable ||
+      !library ||
+      sourceOf(library.address) !== null ||
+      !recordingsKey
+    ) {
+      setMemos([]);
+      return;
+    }
+    let live = true;
+    (async () => {
+      try {
+        const where = await recordingsLibrary(null, false);
+        if (!where) {
+          live && setMemos([]);
+          return;
+        }
+        const device = await loadLocal(where.address);
+        registerLibrary(device);
+        const found = device.tracks
+          .filter(t => recordingAt(t.rel))
+          .map(t => ({ ...t, origin: device }));
+        if (live) {
+          setMemos(found);
+          console.log(
+            `[library] ${found.length} voice memos of this device shown in ${library.name}`,
+          );
+        }
+      } catch (e: any) {
+        console.warn(`[library] voice memos not shown: ${e?.message || e}`);
+        live && setMemos([]);
+      }
+    })();
+    return () => {
+      live = false;
+    };
+  }, [alwaysMemos, library, recordingsKey]);
+  const shownLibrary = useMemo(
+    () =>
+      library && memos.length
+        ? { ...library, tracks: [...library.tracks, ...memos] }
+        : library,
+    [library, memos],
+  );
   const followLan = useFollowLan(); // Settings…: the LAN players followed (src/follow.ts)
   const [tab, setTab] = useState<Tab>('library');
   const last = useRef<Saved | null>(null);
@@ -402,6 +462,23 @@ function Main() {
 
   // updates from the download server (the APK installed by hand: src/updater.ts)
   useEffect(() => startUpdater(), []);
+  // libraries are no longer turned off (Libraries: the radio alone): any left off from before, on again
+  useEffect(() => {
+    (async () => {
+      const sources = await settings.disabledSources();
+      const servers = await settings.disabledServers();
+      if (sources.length || servers.length) {
+        console.log(
+          `[library] turned on again (no more turning off): ${[
+            ...sources,
+            ...servers,
+          ].join(', ')}`,
+        );
+        await settings.setDisabledSources([]);
+        await settings.setDisabledServers([]);
+      }
+    })();
+  }, []);
 
   useEffect(() => {
     // the player, then the queue as it was left: the last song, where it was, paused
@@ -478,19 +555,7 @@ function Main() {
     return () => subscription.remove();
   }, [picking]);
 
-  useEffect(() => {
-    if (view !== 'browser' || picking || settingsOpen) {
-      return;
-    }
-    const subscription = BackHandler.addEventListener(
-      'hardwareBackPress',
-      () => {
-        setView('player');
-        return true;
-      },
-    );
-    return () => subscription.remove();
-  }, [view, picking, settingsOpen]);
+  // (the browser: the top level, Android's back leaves the app there as anywhere else's top level)
 
   const chooseTheme = (value: ThemeName) => {
     setTheme(value);
@@ -724,17 +789,6 @@ function Main() {
           style={styles.logo}
           accessibilityLabel="AG CuteMusic"
         />
-        <Pressable
-          onPress={() => {
-            ui('player');
-            setView('player');
-          }}
-          hitSlop={8}
-          style={styles.back}
-          accessibilityLabel="Player"
-        >
-          <Icon name="back" size={20} color={palette.text} />
-        </Pressable>
         {TABS.map(([key, label]) => (
           <Pressable
             key={key}
@@ -759,6 +813,7 @@ function Main() {
           </Pressable>
         ))}
         <View style={styles.flex} />
+        {/* (the browser: the top level, no ‹; the song playing: a tap on the play bar below) */}
         <MenuButton color={palette.text} />
       </View>
       {/* the library shown (its libraries chosen of a server sharing several): a tap, the Libraries view */}
@@ -787,10 +842,14 @@ function Main() {
         <HistoryView />
       ) : library ? (
         <Browser
-          library={library}
+          library={shownLibrary || library}
           onDeleteRecording={deleteMemo}
           playingRel={
-            active?.library === library.address ? active?.rel : undefined
+            active &&
+            (active.library === library.address ||
+              memos.some(m => m.origin?.address === active.library))
+              ? active.rel
+              : undefined
           }
           reveal={reveal}
         />
@@ -850,17 +909,38 @@ function Main() {
               }
             }}
             onShowInLibrary={async file => {
-              // the recordings' source (turned on if it was off), the browser on the newest one
+              // the recordings where they are shown, nothing turned on: the library shown when it has them (this
+              // device's, or any with "Always show my voice memos"), else one of this device's that is on
               setRecorderOpen(false);
-              const address = sourceAddress(RECORDINGS_SOURCE);
-              if ((await disabledSources()).includes(RECORDINGS_SOURCE)) {
-                ui('library', `${RECORDINGS_LABEL}: turned on`);
-                await setSourceEnabled(RECORDINGS_SOURCE, true);
+              const here =
+                !!library &&
+                (sourceOf(library.address) !== null || alwaysMemos);
+              let address = library?.address;
+              if (!here) {
+                const where = await recordingsLibrary(library?.address, false);
+                if (!where) {
+                  ui('library', 'recordings: no library of this device on');
+                  setError(
+                    'Your recordings are in this device’s libraries, all turned off (Libraries)',
+                  );
+                  setTab('library');
+                  setView('browser');
+                  return;
+                }
+                ui('library', `recordings in ${where.name}`);
+                forgetRows();
+                await connect({
+                  id: where.address,
+                  name: where.name,
+                  address: where.address,
+                });
+                address = where.address;
+              } else {
+                ui('library', `recordings in ${library!.name}, as shown`);
               }
-              forgetRows();
-              await connect({ id: address, name: RECORDINGS_LABEL, address });
               const track = file
-                ? libraryAt(address)?.tracks.find(t => t.rel === file)
+                ? libraryAt(address || '')?.tracks.find(t => t.rel === file) ||
+                  memos.find(t => t.rel === file)
                 : undefined;
               if (track) {
                 setReveal({ what: 'song', track, seq: Date.now() });
@@ -922,6 +1002,18 @@ function Main() {
                 ]}
               />
             </SettingRow>
+            {recorderAvailable && (
+              <SwitchRow
+                p={palette}
+                label="Always show my voice memos"
+                detail="In every library shown, not only this device's (My Memos)"
+                value={alwaysMemos}
+                onChange={on => {
+                  ui('always show memos', on ? 'on' : 'off');
+                  setAlwaysMemos(on);
+                }}
+              />
+            )}
             {Platform.OS === 'android' && recorderAvailable && (
               <SwitchRow
                 p={palette}
@@ -1014,7 +1106,6 @@ export default function App() {
 }
 
 const styles = StyleSheet.create({
-  back: { paddingRight: 8, paddingVertical: 6 },
   logo: { width: LOGO_SIZE, height: LOGO_SIZE, marginRight: 6 },
   tabs: {
     flexDirection: 'row',
