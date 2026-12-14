@@ -14,7 +14,7 @@ from cutemusic.library import Track
 from cutemusic.util import log
 
 
-__all__ = ['History', 'HistoryView', 'log_play']
+__all__ = ['History', 'HistoryView', 'Positions', 'log_play']
 
 
 # every track as it starts playing, one line each, never trimmed: when (local time), artist, title, album, year,
@@ -102,26 +102,94 @@ class History(object):
             log.warning(f'[history] cannot save {self.path}: {e}')
 
 
+class Positions(object):
+    """Where a long song was left (a memo, a talk, a podcast: LONG s or more, or a memo), to go on from there when it
+    is played again: ~/.ag-cute-music/positions.json, {key: {'at': s, 'time': when}}; the most recent KEPT."""
+
+    LONG = 600
+    KEPT = 500
+    EDGE = 15           # s from its start or its end: none kept (not begun, or finished)
+
+    def __init__(self):
+        self.path = os.path.join(util.CONFIG_DIR, 'positions.json')
+        self.dirty = False
+        try:
+            with open(self.path, encoding='utf-8') as f:
+                self.at = {key: value for key, value in json.load(f).items() if isinstance(value, dict)}
+        except (OSError, ValueError, AttributeError):
+            self.at = {}
+
+    @staticmethod
+    def key(track):
+        return f'{track.get("library") or track.get("remote")}:{track["rel"]}' if track.get('remote') else track.path
+
+    @classmethod
+    def kept_for(cls, track):
+        """Whether track's place is kept: a long one, or a memo."""
+        if (track.get('duration') or 0) >= cls.LONG:
+            return True
+        names = ('my memos', 'memo', 'memos', 'voice memo', 'voice memos', 'recordings', 'my recordings')
+        return any(genre.strip().lower() in names for genre in track.get('genres') or [])
+
+    def note(self, track, seconds, duration):
+        """Where track is now (as it plays): kept, or forgotten near its start or its end."""
+        if track is None or not self.kept_for(track):
+            return
+        key = self.key(track)
+        if seconds < self.EDGE or (duration and seconds > duration - self.EDGE):
+            if key in self.at and seconds > self.EDGE:     # (at its end: finished, from the start next time)
+                del self.at[key]
+                self.dirty = True
+            return
+        self.at[key] = dict(at=round(seconds, 1), time=time.time())
+        self.dirty = True
+
+    def get(self, track):
+        entry = self.at.get(self.key(track)) if track is not None else None
+        return float(entry['at']) if entry else 0.0
+
+    def forget(self, track):
+        if track is not None and self.at.pop(self.key(track), None) is not None:
+            self.dirty = True
+
+    def save(self):
+        if not self.dirty:
+            return
+        if len(self.at) > self.KEPT:
+            self.at = dict(sorted(self.at.items(), key=lambda item: -item[1].get('time', 0))[:self.KEPT])
+        temporary = self.path + '.tmp'
+        try:
+            with open(temporary, 'w', encoding='utf-8') as f:
+                json.dump(self.at, f)
+            os.replace(temporary, self.path)
+            self.dirty = False
+        except OSError as e:
+            log.warning(f'[history] cannot save {self.path}: {e}')
+
+
 def _album_key(track):
     return track.album_artist.lower(), (track.get('album') or '').lower()
 
 
 class HistoryView(QWidget):
-    """Recent albums (each once, by its last play) and recent tracks. A double click plays: an album from its first
-    track, a track and the rest of its album after it. play(tracks, index) as the browser's."""
+    """Recent albums (each once, by its last play), each opening onto its songs played (the last one first, each
+    once, when) and recent tracks. A double click plays: an album from its first track, a track and the rest of its
+    album after it. play(tracks, index) as the browser's; show(track, level): Show in Library ('track' or 'album')."""
 
     play = pyqtSignal(list, int)
+    show = pyqtSignal(object, str)
 
-    def __init__(self, history, parent=None):
+    def __init__(self, history, parent=None, positions=None):
         super().__init__(parent)
         self.history = history
+        self.positions = positions      # (where a long song was left: shown with it, "left at 23:41")
         self.library = {}           # path: Track, for the albums' tracks as they are now
         layout = QVBoxLayout(self)
         layout.setContentsMargins(6, 6, 0, 6)
         self.tree = QTreeWidget()
         self.tree.setHeaderLabels(['Name', 'Played'])
         self.tree.setUniformRowHeights(True)
-        self.tree.setRootIsDecorated(False)
+        self.tree.setRootIsDecorated(True)         # (an album: opened onto its songs played)
         self.tree.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.tree.header().setStretchLastSection(False)
         self.tree.header().setSectionResizeMode(0, self.tree.header().ResizeMode.Stretch)
@@ -145,14 +213,17 @@ class HistoryView(QWidget):
     def refresh(self):
         self.tree.clear()
         albums, seen = [], set()
+        played = {}         # an album's key: [(when, track)] its songs played, the last one first, each once
         for play in self.history.plays:
             track = Track(play['track'])
             key = _album_key(track)
-            if key not in seen and track.get('album'):
+            if track.get('album'):
+                songs = played.setdefault(key, [])
+                if all(other.path != track.path for when, other in songs):
+                    songs.append((play['time'], track))
+            if key not in seen and track.get('album') and len(albums) < ALBUMS:
                 seen.add(key)
                 albums.append((play['time'], track))
-            if len(albums) >= ALBUMS:
-                break
         for title, rows, album in (('Albums', albums, True),
                                    ('Tracks', [(play['time'], Track(play['track'])) for play in self.history.plays[:TRACKS]], False)):
             section = QTreeWidgetItem(self.tree, [title, ''])
@@ -169,10 +240,21 @@ class HistoryView(QWidget):
                     text = f'{track["album"]} – {track.album_artist}'
                 else:
                     text = f'{track.display_title} – {track.get("artist") or track.album_artist}'
+                    left = self.positions.get(track) if self.positions is not None else 0
+                    if left:
+                        text += f'  \u00b7 left at {_length(left)}'
                 item = QTreeWidgetItem(section, ['    ' + text, _when(stamp)])
                 item.setData(0, TRACK, track)
                 item.setData(0, TRACKS_ROLE, album)
                 item.setToolTip(0, track.path)
+                if album:           # its songs played: the last one first
+                    for when, song in played.get(_album_key(track), []):
+                        left = self.positions.get(song) if self.positions is not None else 0
+                        child = QTreeWidgetItem(item, [song.display_title + (f'  \u00b7 left at {_length(left)}' if left else ''),
+                                                       _when(when)])
+                        child.setData(0, TRACK, song)
+                        child.setData(0, TRACKS_ROLE, False)
+                        child.setToolTip(0, song.path)
             section.setExpanded(True)
 
     def _activated(self, item):
@@ -192,6 +274,10 @@ class HistoryView(QWidget):
         item = self.tree.itemAt(position)
         if item is not None and item.data(0, TRACK) is not None:
             menu.addAction('Play', lambda: self._activated(item))
+            album = bool(item.data(0, TRACKS_ROLE))
+            menu.addAction('Show album in Library' if album else 'Show in Library',
+                           lambda: self.show.emit(self.library.get(item.data(0, TRACK).path, item.data(0, TRACK)),
+                                                  'album' if album else 'track'))
             menu.addAction(util.REVEAL_LABEL, lambda: util.reveal([item.data(0, TRACK).path]))
             menu.addSeparator()
         menu.addAction('Clear history', self._clear)

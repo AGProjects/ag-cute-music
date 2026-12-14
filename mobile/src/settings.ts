@@ -77,6 +77,10 @@ export const useDigitalMeters = () =>
 export const setLyricsLine = (on: boolean) =>
   setSwitch('visuals/lyrics_line', on);
 export const useLyricsLine = () => useSwitch('visuals/lyrics_line', true);
+// the amplifier's VOLUME knob as a view of its own under the VU meter when that is shown alone (turned with two
+// fingers); off by default
+export const setAmpKnob = (on: boolean) => setSwitch('visuals/amp_knob', on);
+export const useAmpKnob = () => useSwitch('visuals/amp_knob', false);
 
 // this device's voice memos (the Recorder's) shown in every library, not only this device's; on by default
 export const setAlwaysMemos = (on: boolean) =>

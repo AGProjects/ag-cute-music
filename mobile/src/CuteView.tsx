@@ -187,7 +187,7 @@ export function SettingRow({
     <View style={[viewStyles.row, { backgroundColor: p.base, borderBottomColor: p.line }]}>
       <View style={styles.settingText}>
         <Text style={{ color: p.text, fontSize: 16 }}>{label}</Text>
-        {!!detail && <Text style={[viewStyles.status, { color: p.dim }]}>{detail}</Text>}
+        {!!detail && <Text numberOfLines={1} style={[viewStyles.status, { color: p.dim }]}>{detail}</Text>}
       </View>
       {children}
     </View>

@@ -21,6 +21,7 @@ class MainApplication : Application(), ReactApplication {
           add(NoiseMeterPackage())        // the Recorder's microphone (NoiseMeter.kt)
           add(PlayerServerPackage())      // the player on the LAN, followed by others (PlayerServer.kt)
           add(SharedAudioPackage())       // audio shared from other apps (SharedAudio.kt)
+          add(HapticsPackage())           // the volume knob's notches (Haptics.kt)
         },
     )
   }

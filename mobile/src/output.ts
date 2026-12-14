@@ -14,7 +14,8 @@ import {
   Platform,
 } from 'react-native';
 
-import { showActions } from './ActionSheet';
+import { Action, showActions } from './ActionSheet';
+import { IconName } from './icons';
 import { logOutput } from './service';
 import { ui } from './log';
 import { PREFIX as SONOS, useSonos } from './sonos';
@@ -144,6 +145,64 @@ if (Platform.OS === 'android' && native?.list) {
 }
 
 export const outputAvailable = !!native;
+
+// Android: this phone's outputs as rows of the Devices sheet (server.ts), the one in use ticked, so they are seen
+// at once, not behind "Choose its output…"; then Automatic, More outputs… and USB direct as in the menu above.
+// null where there is no list of them (iOS: the system's picker)
+const OUTPUT_ICONS: Record<string, IconName> = {
+  speaker: 'speaker',
+  headphones: 'headset',
+  usb: 'usb',
+  bluetooth: 'bluetooth',
+  hdmi: 'wave',
+  line: 'wave',
+};
+export async function localOutputActions(): Promise<Action[] | null> {
+  if (!native?.list) {
+    return null;
+  }
+  let outputs: Output[] = [];
+  try {
+    outputs = (await native.list()) || [];
+  } catch {
+    return null;
+  }
+  const android = outputs.filter(o => o.kind !== 'direct');
+  const direct = outputs.filter(o => o.kind === 'direct');
+  return [
+    ...android.map(o => ({
+      text: o.name,
+      icon: OUTPUT_ICONS[o.kind] || ('speaker' as IconName),
+      checked: o.current,
+      onPress: () => choose(o),
+    })),
+    {
+      text: 'Automatic (Android chooses)',
+      icon: 'default' as IconName,
+      onPress: () => choose(null),
+    },
+    ...(direct.length === 1
+      ? [
+          {
+            text: direct[0].name,
+            icon: 'usb' as IconName,
+            checked: direct[0].current,
+            onPress: () => choose(direct[0]),
+          },
+        ]
+      : native.usbDevices
+      ? [
+          {
+            text: 'USB direct…',
+            icon: 'usb' as IconName,
+            checked: direct.some(o => o.current),
+            onPress: () => showDirectMenu(direct),
+          },
+        ]
+      : []),
+    { text: 'More outputs…', onPress: () => native.showPicker() },
+  ];
+}
 
 // Android: the switcher opened by a button of ours; iOS: the button is Apple's own view (OutputButton)
 export function showOutputPicker() {

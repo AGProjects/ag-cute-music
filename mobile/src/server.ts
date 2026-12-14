@@ -38,7 +38,7 @@ import {
   refOf,
 } from './follow';
 import { Action, showActions, updateActions } from './ActionSheet';
-import { showOutputPicker } from './output';
+import { localOutputActions, showOutputPicker } from './output';
 import { IconName } from './icons';
 import { ui } from './log';
 import { rawLevels } from './levels';
@@ -1129,21 +1129,30 @@ async function devicesSheet(
   const actions: Action[] = [];
   const roomNames = Object.keys(rooms);
   let roomPlaying: string | null = null; // (following: the room the player followed plays on)
-  // this phone
-  actions.push({
-    section: deviceName() + (f || room ? '' : queued ? ' · playing here' : ''),
-    text: f || room ? 'Play here…' : 'Choose its output…',
-    onPress: () => {
-      if (room && !f) {
-        playHere(); // (from the Sonos room, where it was)
-      } else if (f) {
-        // the followed player's music moved to this phone (it hands over: transfer, above)
-        toFollowed('handoff', { target: phoneId(), output: '' });
-      } else {
-        showOutputPicker();
-      }
-    },
-  });
+  // this phone: playing here, its outputs listed (Android; open as the one in use), else one choice
+  const phoneHeader =
+    deviceName() + (f || room ? '' : queued ? ' · playing here' : '');
+  const local = f || room ? null : await localOutputActions();
+  if (local?.length) {
+    local.forEach((action, i) =>
+      actions.push({ ...action, section: i === 0 ? phoneHeader : undefined }),
+    );
+  } else {
+    actions.push({
+      section: phoneHeader,
+      text: f || room ? 'Play here…' : 'Choose its output…',
+      onPress: () => {
+        if (room && !f) {
+          playHere(); // (from the Sonos room, where it was)
+        } else if (f) {
+          // the followed player's music moved to this phone (it hands over: transfer, above)
+          toFollowed('handoff', { target: phoneId(), output: '' });
+        } else {
+          showOutputPicker();
+        }
+      },
+    });
+  }
   for (const { player, state } of read) {
     const playing = f?.player.dev === player.dev;
     const header =

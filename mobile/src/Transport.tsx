@@ -26,6 +26,7 @@ export function Transport({
   right,
   titles = true,
   output = false,
+  knob = false,
   onReveal,
   browsable = true,
 }: {
@@ -33,6 +34,7 @@ export function Transport({
   right?: [IconName, string, () => void];
   titles?: boolean;
   output?: boolean; // the volume under the buttons, the OUTPUT button right of it (as the desktop's dock)
+  knob?: boolean; // the Amp's knob shown (Docked.tsx: KnobApplet, with its MUTE): no slider nor mute here
   onReveal?: (what: RevealWhat, track: Track) => void; // the browser on the song's artist, album, year or itself
   browsable?: boolean; // the song is of the library the browser shows
 }) {
@@ -156,14 +158,14 @@ export function Transport({
           )}
         </View>
       </View>
-      {output && <VolumeRow />}
+      {output && <VolumeRow knob={knob} />}
     </View>
   );
 }
 
 // The volume where the music plays (volume.ts: this phone, the player followed, a Sonos room), as the Amp's knob:
-// the speaker mutes (red while muted)
-function VolumeRow() {
+// the speaker mutes (red while muted). With the knob shown, the OUTPUT button alone.
+function VolumeRow({ knob }: { knob: boolean }) {
   const p = usePalette();
   const { volume, muted, turn, mute } = useVolume();
   const [moving, setMoving] = useState<number | null>(null);
@@ -181,32 +183,38 @@ function VolumeRow() {
   return (
     <>
       <View style={styles.row}>
-        <IconButton
-          name={muted ? 'muted' : 'volume'}
-          size={18}
-          color={muted ? '#ff3b30' : p.visualDim}
-          onPress={mute}
-          label={muted ? 'Unmute' : 'Mute'}
-        />
-        <Slider
-          style={styles.volume}
-          minimumValue={0}
-          maximumValue={1}
-          value={shown}
-          minimumTrackTintColor={muted ? '#3a404d' : p.visualText}
-          maximumTrackTintColor="#3a404d"
-          thumbTintColor={p.visualText}
-          onSlidingStart={setMoving}
-          onValueChange={value => {
-            setMoving(value);
-            turn(value);
-          }}
-          onSlidingComplete={value => {
-            turn(value);
-            setMoving(null);
-            ui('volume', `${Math.round(value * 100)}%`);
-          }}
-        />
+        {knob ? (
+          <View style={styles.volume} />
+        ) : (
+          <>
+            <IconButton
+              name={muted ? 'muted' : 'volume'}
+              size={18}
+              color={muted ? '#ff3b30' : p.visualDim}
+              onPress={mute}
+              label={muted ? 'Unmute' : 'Mute'}
+            />
+            <Slider
+              style={styles.volume}
+              minimumValue={0}
+              maximumValue={1}
+              value={shown}
+              minimumTrackTintColor={muted ? '#3a404d' : p.visualText}
+              maximumTrackTintColor="#3a404d"
+              thumbTintColor={p.visualText}
+              onSlidingStart={setMoving}
+              onValueChange={value => {
+                setMoving(value);
+                turn(value);
+              }}
+              onSlidingComplete={value => {
+                turn(value);
+                setMoving(null);
+                ui('volume', `${Math.round(value * 100)}%`);
+              }}
+            />
+          </>
+        )}
         <OutputButton color={p.visualDim} />
       </View>
       {!!outputName && (

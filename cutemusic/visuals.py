@@ -6,8 +6,11 @@ import os
 import sys
 import time
 
-from PyQt6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, pyqtSignal
-from PyQt6.QtGui import QBrush, QColor, QFont, QImage, QLinearGradient, QPainter, QPen, QResizeEvent, QTextCursor
+from collections import OrderedDict
+
+from PyQt6.QtCore import QPointF, QRect, QRectF, QSize, Qt, QTimer, pyqtSignal
+from PyQt6.QtGui import (QBrush, QColor, QFont, QImage, QImageReader, QLinearGradient, QPainter, QPen,
+                         QResizeEvent, QTextCursor)
 from PyQt6.QtWidgets import (QApplication, QButtonGroup, QHBoxLayout, QLabel, QPushButton, QStackedWidget, QTextBrowser,
                              QToolButton, QVBoxLayout, QWidget)
 
@@ -192,17 +195,392 @@ class SongInfo(QLabel):
         self.setToolTip(self.path if on else '')
 
 
+class SlideImage(QWidget):
+    """One slide, fitted to its room (its shape kept), centred; the wheel steps (wheel: -1 back, +1 on). A few images
+    kept read, a few scaled."""
+
+    wheel = pyqtSignal(int)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.path = None
+        self._read = OrderedDict()
+        self._scaled = OrderedDict()
+        self._turned = 0
+        self.lit = False            # the keys on the slides: a frame around them
+        self.setMinimumHeight(60)
+
+    def set_path(self, path):
+        if path != self.path:
+            self.path = path
+            self.update()
+
+    @staticmethod
+    def _keep(cache, key, value, size):
+        cache[key] = value
+        while len(cache) > size:
+            cache.popitem(last=False)
+
+    def _image(self, width, height):
+        key = (self.path, width, height)
+        if key in self._scaled:
+            self._scaled.move_to_end(key)
+            return self._scaled[key]
+        image = self._read.get(self.path)
+        if image is None:
+            reader = QImageReader(self.path)
+            reader.setAutoTransform(True)
+            image = reader.read()
+            self._keep(self._read, self.path, image, 12)
+        if not image.isNull():
+            image = image.scaled(width, height, Qt.AspectRatioMode.KeepAspectRatio,
+                                 Qt.TransformationMode.SmoothTransformation)
+        self._keep(self._scaled, key, image, 24)
+        return image
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.fillRect(self.rect(), BACKGROUND)
+        if self.path:
+            image = self._image(max(1, self.width()), max(1, self.height()))
+            if not image.isNull():
+                painter.drawImage((self.width() - image.width()) // 2, (self.height() - image.height()) // 2, image)
+        if self.lit:
+            painter.setPen(QPen(QColor('#ffb347'), 2))
+            painter.drawRoundedRect(QRectF(self.rect()).adjusted(1, 1, -1, -1), 6, 6)
+        painter.end()
+
+    def wheelEvent(self, event):
+        self._turned += event.angleDelta().y()
+        while abs(self._turned) >= 120:         # (a trackpad's many small turns: one step a notch)
+            step = -1 if self._turned > 0 else 1
+            self._turned += 120 * step
+            self.wheel.emit(step)
+        event.accept()
+
+
+class SlideViewer(QWidget):
+    """A memo's slides beside its transcript (LyricsView, at its right). Each folder dropped is a set of slides per
+    sub-folder ("A/B/C", the dropped folder's name first): listed on top, the one picked shown below one slide at a
+    time, a slider to go through them, ▶ to play them at the delay set (ui.conf visuals/slides_delay, s); ✕: that
+    set removed. Follow: the set of the part said shown as the memo plays (off: browsed by hand, the song going on).
+    Tab goes round the transcript, the list of sets and the slide (Shift+Tab back), a click too; the one with the
+    keys framed. On either: Up / Down the previous or next folder, Left / Right (the wheel too) the previous or next
+    image in it; Return plays from the folder's line (Left / Right: window._arrow)."""
+
+    changed = pyqtSignal()          # the set shown changed (its line marked in the transcript)
+    played = pyqtSignal(float)      # a set double-clicked: played from its line
+    remove = pyqtSignal(str, float)     # a set removed: its group and time
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        from PyQt6.QtWidgets import QDoubleSpinBox, QListWidget, QSlider
+        self.slides = []
+        self.decks = []             # [(group, seconds, [slide indices])]: the sets, in order
+        self.deck = -1
+        self.index = 0              # in the set
+        self.following = True
+        self.seconds = 0.0
+        self.setStyleSheet(f'background: {BACKGROUND.name()}; color: {TEXT.name()};')
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(10, 8, 6, 6)
+        layout.setSpacing(6)
+        self.list = QListWidget()
+        self.list.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.list.installEventFilter(self)
+        self.list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.list.currentRowChanged.connect(lambda row: self.display(row, 0, by_hand=True) if row != self.deck else None)
+        self.list.itemDoubleClicked.connect(lambda item: self.played.emit(self.decks[self.list.row(item)][1]))
+        self.image = SlideImage()
+        self.image.wheel.connect(lambda step: self.arrow(step))
+        controls = QHBoxLayout()
+        controls.setSpacing(6)
+
+        def button(text, tip, slot, checkable=False):
+            widget = QToolButton()
+            widget.setText(text)
+            widget.setToolTip(tip)
+            widget.setAutoRaise(True)
+            widget.setCheckable(checkable)
+            widget.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            widget.setCursor(Qt.CursorShape.PointingHandCursor)
+            widget.setStyleSheet(f'QToolButton {{ color: #ffb347; border: none; padding: 2px 5px; }}'
+                                 f'QToolButton:checked {{ color: {BACKGROUND.name()}; background: #ffb347; '
+                                 'border-radius: 8px; }')
+            widget.clicked.connect(slot)
+            controls.addWidget(widget)
+            return widget
+        self.play_button = button('\u25b6', 'Play the slides, one every delay (again: stop)', self.toggle_play)
+        self.slider = QSlider(Qt.Orientation.Horizontal)
+        self.slider.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.slider.valueChanged.connect(lambda value: self.display(self.deck, value, by_hand=True)
+                                         if value != self.index else None)
+        controls.addWidget(self.slider, 1)
+        self.count = QLabel()
+        self.count.setStyleSheet(f'color: {DIM.name()};')
+        controls.addWidget(self.count)
+        self.delay = QDoubleSpinBox()
+        self.delay.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
+        self.delay.setRange(0.1, 30.0)
+        self.delay.setSingleStep(0.5)
+        self.delay.setDecimals(1)
+        self.delay.setSuffix(' s')
+        self.delay.setToolTip('The delay between two slides played')
+        self.delay.setValue(util.settings().value('visuals/slides_delay', 1.0, type=float))
+        self.delay.valueChanged.connect(self._delay_changed)
+        controls.addWidget(self.delay)
+        self.follow_button = button('\u27f2 Follow', 'The set of the part said shown as the memo plays',
+                                    lambda checked: self.set_following(checked), checkable=True)
+        self.follow_button.setChecked(True)
+        button('\u2715', 'Remove this set of slides from the transcript (not your originals)',
+               lambda: self.remove.emit(self.decks[self.deck][0], self.decks[self.deck][1]) if self.deck >= 0 else None)
+        layout.addWidget(self.list)
+        layout.addWidget(self.image, 1)
+        layout.addLayout(controls)
+        self.timer = QTimer(self)
+        self.timer.timeout.connect(self._advance)
+        self.setAcceptDrops(True)
+        self.setFocusPolicy(Qt.FocusPolicy.ClickFocus)      # (a click on the image or the list: the keys here)
+        self._lit(False)
+
+    def _lit(self, on):
+        self.list.setStyleSheet(f'QListWidget {{ border: 1px solid {"#ffb347" if on else DIM.darker(180).name()}; '
+                                'border-radius: 6px; }'
+                                f'QListWidget::item {{ color: {DIM.name()}; padding: 2px 6px; }}'
+                                'QListWidget::item:selected { color: #ffb347; background: transparent; '
+                                'font-weight: bold; }')
+
+    def _light(self):
+        self._lit(self.list.hasFocus())
+        self.image.lit = self.hasFocus()
+        self.image.update()
+
+    def focusInEvent(self, event):
+        self._light()
+        super().focusInEvent(event)
+
+    def focusOutEvent(self, event):
+        self._light()
+        super().focusOutEvent(event)
+
+    def keys(self):
+        """Where the keys are: 'list' (the sets), 'slide', or None (elsewhere: the transcript...)."""
+        return 'list' if self.list.hasFocus() else 'slide' if self.hasFocus() else None
+
+    def eventFilter(self, watched, event):
+        from PyQt6.QtCore import QEvent
+        if watched is self.list:
+            if event.type() in (QEvent.Type.FocusIn, QEvent.Type.FocusOut):
+                QTimer.singleShot(0, self._light)
+            elif event.type() == QEvent.Type.KeyPress:
+                key = event.key()
+                if key == Qt.Key.Key_Tab and not event.modifiers() & Qt.KeyboardModifier.ShiftModifier:
+                    self.setFocus(Qt.FocusReason.TabFocusReason)        # Tab: on to the slide
+                    return True
+                if key == Qt.Key.Key_Backtab or key == Qt.Key.Key_Tab:
+                    self.parent().setFocus(Qt.FocusReason.BacktabFocusReason)      # Shift+Tab: the transcript
+                    return True
+                if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and self.current_seconds() is not None:
+                    self.played.emit(self.current_seconds())
+                    return True
+        return super().eventFilter(watched, event)
+
+    def keyPressEvent(self, event):
+        key = event.key()
+        if key in (Qt.Key.Key_Up, Qt.Key.Key_Down):         # the previous or next folder
+            self.step_deck(1 if key == Qt.Key.Key_Down else -1)
+        elif key in (Qt.Key.Key_Left, Qt.Key.Key_Right):    # (window._arrow takes them first: arrow)
+            self.arrow(1 if key == Qt.Key.Key_Right else -1)
+        elif key in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and self.current_seconds() is not None:
+            self.played.emit(self.current_seconds())
+        else:
+            super().keyPressEvent(event)
+
+    def focusNextPrevChild(self, next):
+        if next:        # Tab: on to the transcript; Shift+Tab: back to the list
+            self.parent().setFocus(Qt.FocusReason.TabFocusReason)
+        else:
+            self.list.setFocus(Qt.FocusReason.BacktabFocusReason)
+        return True
+
+    def arrow(self, step):
+        """Left (-1) / Right (+1): the previous or next image in the folder shown (none past its ends)."""
+        if self.deck >= 0 and 0 <= self.index + step < len(self.decks[self.deck][2]):
+            self.display(self.deck, self.index + step, by_hand=True)
+
+    def set_slides(self, slides):
+        shown = self.decks[self.deck][:2] if 0 <= self.deck < len(self.decks) else None
+        self.slides = slides
+        self.decks = []
+        for index, slide in enumerate(slides):
+            if self.decks and self.decks[-1][:2] == (slide['group'], slide['t']):
+                self.decks[-1][2].append(index)
+            else:
+                self.decks.append((slide['group'], slide['t'], [index]))
+        self.list.blockSignals(True)
+        self.list.clear()
+        from cutemusic.markers import format_time
+        for group, seconds, members in self.decks:     # (only the folders: their slides shown below)
+            self.list.addItem(group or 'images')
+            self.list.item(self.list.count() - 1).setToolTip(
+                f'{len(members)} slide{"" if len(members) == 1 else "s"}, at {format_time(seconds)} in the memo '
+                '(a double click: played from there)')
+        self.list.blockSignals(False)
+        self._fit_list()
+        deck = next((k for k, d in enumerate(self.decks) if d[:2] == shown), -1)
+        self.deck = -2      # (shown again)
+        if deck >= 0:
+            self.display(deck, min(self.index, len(self.decks[deck][2]) - 1))
+        elif self.decks:
+            self.display(0, 0)
+            self.follow_time(self.seconds)
+        else:
+            self.deck = -1
+            self.image.set_path(None)
+
+    def _fit_list(self):
+        rows = max(1, min(len(self.decks), 8))
+        height = self.list.sizeHintForRow(0) if self.decks else 20
+        self.list.setFixedHeight(min(int(self.height() * 0.3) or 9999, rows * max(height, 18) + 8))
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._fit_list()
+
+    def current_seconds(self):
+        return self.decks[self.deck][1] if 0 <= self.deck < len(self.decks) else None
+
+    def display(self, deck, index=0, by_hand=False):
+        """Set deck's index-th slide shown (by hand: no longer following what is said)."""
+        if not 0 <= deck < len(self.decks):
+            return
+        members = self.decks[deck][2]
+        index = max(0, min(index, len(members) - 1))
+        changed = deck != self.deck
+        self.deck, self.index = deck, index
+        self.list.blockSignals(True)
+        self.list.setCurrentRow(deck)
+        self.list.blockSignals(False)
+        self.slider.blockSignals(True)
+        self.slider.setRange(0, len(members) - 1)
+        self.slider.setValue(index)
+        self.slider.blockSignals(False)
+        self.count.setText(f'{index + 1} / {len(members)}')
+        self.image.set_path(self.slides[members[index]]['path'])
+        if by_hand:
+            self.set_following(False)
+        if changed:
+            self.changed.emit()
+
+    def step_deck(self, step):
+        if 0 <= self.deck + step < len(self.decks):
+            self.display(self.deck + step, 0, by_hand=True)
+
+    def toggle_play(self):
+        if self.timer.isActive():
+            self.stop()
+            return
+        if self.deck < 0:
+            return
+        if self.index >= len(self.decks[self.deck][2]) - 1:
+            self.display(self.deck, 0)
+        self.set_following(False)
+        self.timer.start(round(self.delay.value() * 1000))
+        self.play_button.setText('\u23f8')
+
+    def stop(self):
+        self.timer.stop()
+        self.play_button.setText('\u25b6')
+
+    def _advance(self):
+        if self.deck >= 0 and self.index + 1 < len(self.decks[self.deck][2]):
+            self.display(self.deck, self.index + 1)
+        else:
+            self.stop()
+
+    def _delay_changed(self, value):
+        util.settings().setValue('visuals/slides_delay', value)
+        if self.timer.isActive():
+            self.timer.setInterval(round(value * 1000))
+
+    def set_following(self, on):
+        self.following = on
+        self.follow_button.setChecked(on)
+        if on:
+            self.stop()
+            self.follow_time(self.seconds, force=True)
+
+    def follow_time(self, seconds, force=False):
+        """While following: the set of the part said (the last one at or before seconds; the first before it)."""
+        self.seconds = seconds
+        if not self.following or not self.decks:
+            return
+        reached = max((d[1] for d in self.decks if d[1] <= seconds + 0.15), default=self.decks[0][1])
+        deck = next(k for k, d in enumerate(self.decks) if d[1] == reached)     # (several at one line: its first)
+        if self.deck >= 0 and self.decks[self.deck][1] == reached and not force:
+            return          # (still at that line: the set picked there kept)
+        if deck != self.deck or force:
+            self.display(deck, 0 if deck != self.deck else self.index)
+
+    # images dropped on the slides: in the set shown's line, else the line said (LyricsView)
+    def dragEnterEvent(self, event):
+        self.parent()._strip_drag(event, None)
+
+    def dragMoveEvent(self, event):
+        self.parent()._strip_drag(event, None)
+
+    def dropEvent(self, event):
+        seconds = self.current_seconds()
+        self.parent()._strip_drag(event, seconds if seconds is not None else -1)
+
+
+class SlideHandle(QWidget):
+    """The divider between a memo's transcript and its slides: dragged, the slides wider or narrower (ui.conf
+    visuals/slides_width, of the view's width)."""
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.setCursor(Qt.CursorShape.SplitHCursor)
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.fillRect(QRect(self.width() // 2, 0, 1, self.height()), DIM.darker(160))
+        painter.end()
+
+    def mouseMoveEvent(self, event):
+        view = self.parent()
+        x = self.mapToParent(event.position().toPoint()).x()
+        ratio = max(0.2, min(0.75, (view.width() - x) / max(1, view.width())))
+        util.settings().setValue('visuals/slides_width', ratio)
+        view._place_strip()
+
+
 class LyricsView(QTextBrowser):
     """The lyrics; synced ones (.lrc) follow the song, the line sung highlighted and kept in the middle. A song
     without lyrics but with markers (a memo's): their index instead, each one's time (a click: played from there),
     title, note and Edit (marker_edit: its title and note asked), the one playing highlighted; Transcribe above them
-    (transcribe) until it has a transcript, then the transcript under them."""
+    (transcribe) until it has a transcript, then the transcript under them.
+
+    A memo's transcript also takes images (files or folders) dropped on one of its lines: its slides (slides.py, kept
+    on this computer only), shown at the right of the text (SlideViewer, the divider dragged), one slide at a time;
+    a line with slides marked. Tab goes round the text, the list of sets and the slide (a click too): the keys on the
+    list or the slide step through them, on the text as usual (Left / Right: its lines, played from there)."""
+
+    def focusNextPrevChild(self, next):
+        if self.viewer.isVisible():         # Tab: the list of sets (then the slide: SlideViewer); Shift+Tab: the slide
+            if next:
+                self.viewer.list.setFocus(Qt.FocusReason.TabFocusReason)
+            else:
+                self.viewer.setFocus(Qt.FocusReason.BacktabFocusReason)
+            return True
+        return super().focusNextPrevChild(next)
 
     marker_seek = pyqtSignal(float)
     marker_edit = pyqtSignal(int)
     marker_add = pyqtSignal()
     transcribe = pyqtSignal()       # Transcribe: the song playing's speech as synced lyrics (window.transcribe_tracks)
     clean = pyqtSignal()            # Clean up transcript: its .lrc rewritten (window._clean_transcript)
+    export = pyqtSignal()           # Export transcript...: saved as text or subtitles (window._export_transcript)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -215,6 +593,23 @@ class LyricsView(QTextBrowser):
         self.anchorClicked.connect(self._clicked)
         self.setFrameShape(QTextBrowser.Shape.NoFrame)
         self.setStyleSheet(f'QTextBrowser {{ background: {BACKGROUND.name()}; color: {TEXT.name()}; padding: 18px; }}')
+        # a memo's slides (slides.py): [{'t', 'path', 'group', 'seq'}], shown at the right (SlideViewer)
+        self.slides = []
+        self._band = 0              # the bottom band's height (the buttons), the slides above it
+        self.viewer = SlideViewer(self)
+        self.viewer.changed.connect(self._slides_moved)
+        self.viewer.played.connect(lambda seconds: (self.marker_seek.emit(seconds), self.follow()))
+        self.viewer.remove.connect(self._remove_slides)
+        self.viewer.hide()
+        self.handle = SlideHandle(self)
+        self.handle.hide()
+        self.setAcceptDrops(True)
+        self.viewport().setAcceptDrops(True)
+        self.drop_line = QWidget(self.viewport())       # where dropped images go: under that line
+        self.drop_line.setStyleSheet('background: #ffb347;')
+        self.drop_line.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.drop_line.hide()
+        self._drop_seconds = None
         self.zoom_buttons = []          # A- A+ at the bottom right (also Ctrl + the wheel, Ctrl - / Ctrl +)
         for text, factor, tip in (('A\u2212', 1 / self.STEP, 'Smaller'), ('A+', self.STEP, 'Bigger')):
             button = QToolButton(self)
@@ -227,6 +622,39 @@ class LyricsView(QTextBrowser):
                                  f'QToolButton:hover {{ color: {TEXT.name()}; }}')
             button.clicked.connect(lambda checked=False, factor=factor: self.rescale(factor))
             self.zoom_buttons.append(button)
+        # a memo's transcript: Clean up, Export... at the bottom left (in view whatever line is said: not in the text,
+        # which scrolls); shown with a transcript only (show_track)
+        # read back while it plays: the view no longer follows (scrolled by hand), Back to now brings it to the line said
+        self.following = True
+        self.now_button = QToolButton(self)
+        self.now_button.setText('\u2913 Back to now')
+        self.now_button.setToolTip('To the line said now (the view follows it again)')
+        self.now_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.now_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.now_button.setStyleSheet(f'QToolButton {{ color: {BACKGROUND.name()}; background: #ffb347; border: none; '
+                                      f'border-radius: 10px; padding: 4px 12px; font-weight: bold; }}')
+        self.now_button.clicked.connect(self.follow)
+        self.now_button.hide()
+        self.verticalScrollBar().sliderPressed.connect(self._scrolled_by_hand)
+        self.transcript_buttons = []
+        for text, signal, tip in (('\U0001F4AC Conversation', 'talk', 'A conversation: its turns (a pause between '
+                                   'lines) at the left and the right, as a chat; again: centred, as lyrics'),
+                                  ('\U0001F9F9 Clean up', 'clean', 'Clean up the transcript: phrases begun with a '
+                                   'capital, lines heard in silence and said again left out'),
+                                  ('\u21e9 Export\u2026', 'export', 'Export the transcript: text with times, plain '
+                                   'text or subtitles, its markers and notes in it')):
+            button = QToolButton(self)
+            button.setText(text)
+            button.setToolTip(tip)
+            button.setAutoRaise(True)
+            button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            button.setCursor(Qt.CursorShape.PointingHandCursor)
+            button.setStyleSheet('QToolButton { color: #ffb347; border: none; padding: 2px 6px; }'
+                                 f'QToolButton:hover {{ color: {TEXT.name()}; }}')
+            button.clicked.connect(lambda checked=False, signal=signal: self._toggle_talk() if signal == 'talk'
+                                   else getattr(self, signal).emit())
+            button.hide()
+            self.transcript_buttons.append(button)
 
     # the text's size: ui.conf visuals/lyrics_view_scale, times the window's font (A- A+, Ctrl + the wheel)
     STEP = 1.12
@@ -252,7 +680,35 @@ class LyricsView(QTextBrowser):
             self.rescale(self.STEP if event.angleDelta().y() > 0 else 1 / self.STEP)
             event.accept()
             return
+        self._scrolled_by_hand()
         super().wheelEvent(event)
+
+    def _toggle_talk(self):
+        util.settings().setValue('visuals/lyrics_conversation', not self.conversation())
+        self.current = -2
+        self.set_position(self.seconds)
+
+    def _scrolled_by_hand(self):
+        """Scrolled by hand (the wheel, the scroll bar): left where it is as lines go by, Back to now shown."""
+        if (self.synced or self.indexed) and self.following:
+            self.following = False
+            self.now_button.show()
+            self._place_now_button()
+
+    def follow(self):
+        """Back to now: the line said in view again, followed from then on."""
+        self.following = True
+        self.now_button.hide()
+        self.viewer.set_following(True)
+        self.current = -2
+        if self.indexed:
+            self.lyric = -2
+        self.set_position(self.seconds)
+
+    def _place_now_button(self):
+        self.now_button.adjustSize()
+        self.now_button.move((self.width() - self.viewportMargins().right() - self.now_button.width()) // 2,
+                             self.height() - self.viewportMargins().bottom() - self.now_button.height() - 10)
 
     def keyPressEvent(self, event):
         if event.modifiers() & Qt.KeyboardModifier.ControlModifier and event.key() in (
@@ -260,6 +716,188 @@ class LyricsView(QTextBrowser):
             self.rescale(1 / self.STEP if event.key() == Qt.Key.Key_Minus else self.STEP)
             return
         super().keyPressEvent(event)
+
+    # a memo's slides ---------------------------------------------------------------------------------------------
+
+    def _slides_shown(self):
+        return bool(self.slides) and bool(self.synced) and not self.indexed
+
+    def _line_at(self, seconds):
+        """The transcript line slides at seconds hang from: the last one at or before it."""
+        return max((i for i, line in enumerate(self.synced or []) if line[0] <= seconds + 0.001), default=0)
+
+    def _slides_moved(self):
+        """Another set shown: its line marked (bright) in the transcript."""
+        bar = self.verticalScrollBar()
+        kept = bar.value()
+        self._render()
+        bar.setValue(kept)
+
+    def _center(self, block):
+        if block is None or not block.isValid():
+            return
+        rect = self.cursorRect(QTextCursor(block))
+        bar = self.verticalScrollBar()
+        bar.setValue(bar.value() + rect.center().y() - self.viewport().height() // 2)
+
+    def _place_strip(self):
+        """The slides at the right (their share of the width: ui.conf visuals/slides_width), the text beside them;
+        none: the text the whole width."""
+        shown = self._slides_shown()
+        width = round(self.width() * util.settings().value('visuals/slides_width', 0.45, type=float)) if shown else 0
+        margins = self.viewportMargins()
+        if (margins.right(), margins.bottom()) != (width, self._band):
+            self.setViewportMargins(0, 0, width, self._band)
+            QTimer.singleShot(0, self._refresh)     # (the text laid out again: the line said in the middle)
+        self.viewer.setVisible(shown)
+        self.handle.setVisible(shown)
+        if shown:
+            self.viewer.setGeometry(self.width() - width, 0, width, self.height() - self._band)
+            self.handle.setGeometry(self.width() - width - 4, 0, 8, self.height() - self._band)
+            self.handle.raise_()
+        self._place_now_button()
+
+    def _load_slides(self):
+        from cutemusic import slides
+        self.slides = slides.load(self.track) if self.synced and not self.indexed and self._memo() else []
+        self.viewer.seconds = self.seconds
+        self.viewer.set_slides(self.slides)
+        self._place_strip()
+
+    def _log_memo(self, track):
+        """A memo loaded: where it is, its transcript and its slides' folder, logged."""
+        from cutemusic import slides
+        base = os.path.splitext(track.path)[0]
+        transcript = next((base + extension for extension in ('.lrc', '.LRC', '.txt') if os.path.isfile(base + extension)),
+                          None)
+        folder = slides.folder(track)
+        sets = len({(slide['group'], slide['t']) for slide in self.slides})
+        util.log.info('memo: %s', track.path)
+        util.log.info('memo transcript: %s', transcript or ('in its tags' if self.synced else 'none'))
+        util.log.info('memo slides: %s (%s)', folder, f'{len(self.slides)} image(s) in {sets} folder(s)' if self.slides
+                      else 'none yet' if not os.path.isdir(folder or '') else 'empty')
+
+    def _remove_slides(self, group, seconds):
+        from PyQt6.QtWidgets import QMessageBox
+        from cutemusic import slides
+        count = sum(1 for slide in self.slides if slide['group'] == group and slide['t'] == seconds)
+        if QMessageBox.question(self, 'Remove slides', f'Remove {group or "these images"} ({count} image'
+                                f'{"" if count == 1 else "s"}) from this transcript?\n\nOnly the copies kept for it '
+                                'are deleted, not your originals.') != QMessageBox.StandardButton.Yes:
+            return
+        slides.remove_group(self.track, group, seconds)
+        self._load_slides()
+        self._render()
+
+    def _strip_drag(self, event, seconds):
+        """A drag over the slides (seconds None), or dropped on them (seconds: the set shown's, -1: none, the line
+        said)."""
+        if not self._drop_paths(event):
+            event.ignore()
+            return
+        event.acceptProposedAction()
+        if seconds is None:
+            return
+        if seconds < 0:
+            line = max((i for i, line in enumerate(self.synced) if line[0] <= self.seconds + 0.15), default=0)
+            seconds = self.synced[line][0]
+        self._drop_at(self._drop_paths(event), seconds)
+
+    # dropped images: under the line they are dropped on
+    def _drop_paths(self, event):
+        from cutemusic import slides
+        if not (self.synced and not self.indexed and self._memo() and event.mimeData().hasUrls()):
+            return []
+        paths = [url.toLocalFile() for url in event.mimeData().urls() if url.isLocalFile()]
+        return paths if any(os.path.isdir(path) or path.lower().endswith(slides.IMAGE_EXTENSIONS)
+                            for path in paths) else []
+
+    def _drop_target(self, position):
+        """The time of the line at position (a slide's: its line's), and the y under which dropped images go."""
+        block = self.cursorForPosition(position).block()
+        while block.isValid():
+            cursor = QTextCursor(block)
+            cursor.setPosition(block.position() + 1)
+            href = cursor.charFormat().anchorHref()
+            kind, _, value = href.partition(':')
+            seconds = None
+            if kind == 'time':
+                try:
+                    seconds = float(value)
+                except ValueError:
+                    pass
+            elif kind == 'slide' and value.isdigit() and int(value) < len(self.slides):
+                seconds = self.slides[int(value)]['t']
+            if seconds is not None:
+                rect = self.cursorRect(QTextCursor(block))
+                end = QTextCursor(block)
+                end.movePosition(QTextCursor.MoveOperation.EndOfBlock)
+                return seconds, max(rect.bottom(), self.cursorRect(end).bottom()) + 4
+            block = block.previous()
+        return (self.synced[0][0], 0) if self.synced else (0.0, 0)
+
+    def dragEnterEvent(self, event):
+        if self._drop_paths(event):
+            event.acceptProposedAction()
+        else:
+            super().dragEnterEvent(event)
+
+    def dragMoveEvent(self, event):
+        if not self._drop_paths(event):
+            super().dragMoveEvent(event)
+            return
+        event.acceptProposedAction()
+        self._drop_seconds, y = self._drop_target(event.position().toPoint())
+        self.drop_line.setGeometry(12, max(0, min(self.viewport().height() - 3, y)), self.viewport().width() - 24, 3)
+        self.drop_line.raise_()
+        self.drop_line.show()
+        self.drop_line.raise_()
+
+    def dragLeaveEvent(self, event):
+        self.drop_line.hide()
+        super().dragLeaveEvent(event)
+
+    def dropEvent(self, event):
+        paths = self._drop_paths(event)
+        self.drop_line.hide()
+        if not paths:
+            super().dropEvent(event)
+            return
+        event.acceptProposedAction()
+        seconds = self._drop_seconds if self._drop_seconds is not None else \
+            self._drop_target(event.position().toPoint())[0]
+        self._drop_at(paths, seconds)
+
+    def _drop_at(self, paths, seconds):
+        from cutemusic import slides
+        known = {slide['path'] for slide in self.slides}
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            added = slides.add(self.track, paths, seconds)
+        finally:
+            QApplication.restoreOverrideCursor()
+        if not added:
+            return
+        self._load_slides()
+        first = next((index for index, slide in enumerate(self.slides) if slide['path'] not in known), 0)
+        deck = next((k for k, d in enumerate(self.viewer.decks) if first in d[2]), 0)
+        self.viewer.setFocus()
+        self.viewer.display(deck, 0, by_hand=True)
+
+    def step_time(self, step, seconds):
+        """Where Left (-1) or Right (+1) goes from seconds: the previous or next line of the synced lyrics (a
+        transcript), else of the markers' index; back: the line's own start when it began over 2 s ago. None: no
+        lines, or none that way (the song stays)."""
+        times = sorted({line[0] for line in self.synced}) if self.synced else \
+            sorted({marker[0] for marker in self.markers}) if self.indexed else []
+        if not times:
+            return None
+        current = max((index for index, start in enumerate(times) if start <= seconds + 0.15), default=-1)
+        if step > 0:
+            return times[current + 1] if current + 1 < len(times) else None
+        if current >= 0 and seconds - times[current] > 2.0:
+            return times[current]
+        return times[current - 1] if current >= 1 else 0.0
 
     def set_markers(self, markers):
         """The markers of the song playing (its play bar's): their index shown when it has no lyrics."""
@@ -278,9 +916,13 @@ class LyricsView(QTextBrowser):
             self.transcribe.emit()
         elif kind == 'clean':
             self.clean.emit()
-        elif kind == 'time':        # a transcript's line: played from there
+        elif kind == 'export':
+            self.export.emit()
+        elif kind == 'time':        # a transcript's line: played from there (and followed again)
             try:
                 self.marker_seek.emit(float(value))
+                self.following = True
+                self.now_button.hide()
             except ValueError:
                 pass
 
@@ -314,6 +956,22 @@ class LyricsView(QTextBrowser):
         self._margins(12)
 
     def show_track(self, track):
+        new = track is not self.track
+        if new:         # (another song: followed again, its own slides)
+            self.following = True
+            self.now_button.hide()
+            self.viewer.set_following(True)
+        self._show_track(track)
+        self._load_slides()
+        if new and track is not None and self._memo():
+            self._log_memo(track)
+        if self.slides:
+            self._render()
+        shown = bool(self.synced) and not self.indexed     # timed lines (a memo's transcript): Clean up, Export
+        for button in self.transcript_buttons:
+            button.setVisible(shown and (button is not self.transcript_buttons[0] or self._memo()))
+
+    def _show_track(self, track):
         self.synced, self.current, self.track, self.indexed = None, -1, track, False
         text = read_lyrics(track, markers=False) if track is not None else None
         synced = parse_lrc(text) if text else None
@@ -375,23 +1033,69 @@ class LyricsView(QTextBrowser):
         return any(re.fullmatch(names, genre.strip(), re.IGNORECASE) for genre in track.get('genres') or []) or \
             bool(re.search(rf'(^|/){names}/', (track.get('rel') or track.get('path') or '').replace('\\', '/'), re.IGNORECASE))
 
+    # a conversation (a memo's transcript, the 💬 button: ui.conf visuals/lyrics_conversation): its turns, a pause
+    # between two lines (PAUSE s after the first one's words would have been said, at WORDS a second), or a line after
+    # a question, starting the other one's; the turns in turn at the left and at the right, room between them (who speaks is not known: a
+    # conversation's shape, not its people)
+    PAUSE = 1.2
+    WORDS = 2.6
+
+    @staticmethod
+    def conversation():
+        return util.settings().value('visuals/lyrics_conversation', True, type=bool)
+
+    def _turns(self):
+        """Each line's side (0 left, 1 right) and whether a turn starts with it; markers and notes: None (centred)."""
+        sides, side, said_until, asked = [], 1, None, False
+        for line in self.synced:
+            seconds, words, kind = line if len(line) > 2 else (*line, 'line')
+            if kind != 'line':
+                sides.append((None, False))
+                continue
+            # a pause, or a question just asked (answered by the other one, however quickly)
+            start = said_until is None or seconds - said_until >= self.PAUSE or asked
+            if start:
+                side = 1 - side
+            sides.append((side, start))
+            said_until = seconds + max(0.6, len(words.split()) / self.WORDS)
+            asked = words.rstrip().endswith('?')
+        return sides
+
     def _render(self):
         rows = []
-        if self._memo():            # a transcript: cleaned up on demand (transcribe.clean_lrc)
-            rows.append(f'<p style="margin:0 0 10px 0; font-size:{self._points(0.75)}"><a href="clean:" '
-                        f'style="color:#ffb347; text-decoration:none">\U0001F9F9 Clean up transcript</a></p>')
+        talk = self._memo() and self.conversation()
+        turns = self._turns() if talk else [(None, False)] * len(self.synced)
+        size = self.font().pointSizeF() * self.scale()
+        # a line with slides (at the right): marked with how many; the slide stepped to's line bright
+        marks = {}
+        if self._slides_shown():
+            for slide in self.slides:
+                line = self._line_at(slide['t'])
+                marks[line] = marks.get(line, 0) + 1
+        shown = self.viewer.current_seconds() if self._slides_shown() else None
+        stepped = self._line_at(shown) if shown is not None else -1
         for index, line in enumerate(self.synced):
             seconds, words, kind = line if len(line) > 2 else (*line, 'line')
             on = index == self.current
-            color = '#ffb347' if kind != 'line' else TEXT.name() if on else DIM.name()
-            style = f'color:{color}' + (f'; font-weight:bold; font-size:{self._points(1.35)}' if on else '') + \
+            # the line said: the markers' orange, underlined (where it is, at a glance); the others dim
+            color = '#ffb347' if kind != 'line' or on else TEXT.name() if index == stepped else DIM.name()
+            style = f'color:{color}' + (f'; font-size:{self._points(1.35)}' if on else '') + \
                 ('; font-style:italic' if kind == 'note' else '')
-            # the line said set apart: room above and under it (the size's), the others close together
-            gap = round(self.font().pointSizeF() * self.scale() * 1.6) if on else 6
+            link = style + ('; text-decoration:underline' if on else '; text-decoration:none')
+            side, starts = turns[index]
+            # the line said set apart: room above and under it (the size's), the others close together; a turn: room
+            # before it, at its side (the other one's side kept free: a chat's)
+            gap = round(size * 1.6) if on else 6
+            top = max(gap, round(size * 1.8)) if starts and index else gap
+            align = 'center' if side is None else 'left' if side == 0 else 'right'
+            inner = round(size * 5) if side is not None else 6
+            left, right = (6, inner) if side == 0 else (inner, 6) if side == 1 else (6, 6)
             # each line a link: a click plays from there (a transcript's, a marker's)
-            rows.append(f'<p style="{style}; margin:{gap}px 6px {gap}px 6px"><a name="l{index}"></a>'
-                        f'<a href="time:{seconds:.3f}" style="{style}; text-decoration:none">'
-                        f'{html.escape(words) or "&nbsp;"}</a></p>')
+            rows.append(f'<p align="{align}" style="{style}; margin:{top}px {right}px {gap}px {left}px">'
+                        f'<a name="l{index}"></a><a href="time:{seconds:.3f}" style="{link}">'
+                        f'{html.escape(words) or "&nbsp;"}</a>'
+                        + (f'&nbsp;<span style="color:#ffb347; font-size:small; font-weight:normal">'
+                           f'\U0001F5BC{marks[index]}</span>' if index in marks else '') + '</p>')
         self.setHtml(f'<div style="text-align:center; font-size:{self._points()}">' + ''.join(rows) + '</div>')
         self._margins(self.viewport().height() / 2)        # the first and last lines can be in the middle too
 
@@ -406,6 +1110,15 @@ class LyricsView(QTextBrowser):
             button.adjustSize()
             x -= button.width()
             button.move(x, self.height() - button.height() - 6)
+        # the buttons under the text, in a band of their own (the text not running under them), room above them
+        band = max(button.sizeHint().height() for button in self.zoom_buttons + self.transcript_buttons) + 22
+        self._band = band
+        self._place_strip()
+        x = 8
+        for button in self.transcript_buttons:          # bottom left: Clean up, Export...
+            button.adjustSize()
+            button.move(x, self.height() - button.height() - 6)
+            x += button.width() + 4
         self._refresh()
 
     def _refresh(self):
@@ -435,6 +1148,8 @@ class LyricsView(QTextBrowser):
                 kept = bar.value()
                 self._render_markers()
                 bar.setValue(kept)
+                if not self.following:      # (read back by hand: left there)
+                    return
                 if lyric >= 0:
                     self.scrollToAnchor(f't{lyric}')
                 elif current >= 0:
@@ -450,13 +1165,15 @@ class LyricsView(QTextBrowser):
                 break
         if current != self.current:
             self.current = current
+            bar = self.verticalScrollBar()
+            kept = bar.value()
             self._render()
+            self.viewer.follow_time(seconds)
+            if not self.following:          # (read back by hand: left there, the line said still lit)
+                bar.setValue(kept)
+                return
             if current >= 0:
-                block = self.document().findBlockByNumber(current)
-                cursor = QTextCursor(block)
-                rect = self.cursorRect(cursor)
-                bar = self.verticalScrollBar()
-                bar.setValue(bar.value() + rect.center().y() - self.viewport().height() // 2)
+                self._center(self.document().findBlockByNumber(current))
 
 
 VU_STYLES = [('bars', 'Bars'), ('needles', 'Needles'), ('leds', 'LEDs'), ('spectrum', 'Spectrum')]

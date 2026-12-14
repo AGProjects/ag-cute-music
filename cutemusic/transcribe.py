@@ -250,6 +250,55 @@ def clean_lrc(text, language=LANGUAGE):
     return '\n'.join(kept).rstrip('\n') + '\n', done
 
 
+def _clock(seconds, millis=False):
+    seconds = max(0.0, seconds)
+    whole = int(seconds)
+    text = f'{whole // 3600:02d}:{whole // 60 % 60:02d}:{whole % 60:02d}' if whole >= 3600 or millis else \
+        f'{whole // 60:02d}:{whole % 60:02d}'
+    return text + (f',{int(round((seconds - whole) * 1000)) % 1000:03d}' if millis else '')
+
+
+EXPORTS = (('Text with times (*.txt)', 'timed'), ('Plain text (*.txt)', 'plain'), ('Subtitles, SubRip (*.srt)', 'srt'))
+
+
+def export_transcript(text, kind, title='', markers=(), duration=0.0):
+    """A transcript (.lrc text) for another application: 'timed' ([mm:ss] a line, the markers as headings with their
+    notes), 'plain' (its phrases as paragraphs, a marker's title and note starting one), 'srt' (subtitles: each line
+    until the next, the last for 4 s). Phrases begun with a capital (sentence_case)."""
+    from cutemusic.library import parse_lrc
+    lines = [(seconds, sentence_case(words)) for seconds, words in parse_lrc(text) or [] if words.strip()]
+    markers = sorted(markers or [])
+    if kind == 'srt':
+        out = []
+        for number, (seconds, words) in enumerate(lines, 1):
+            end = lines[number][0] if number < len(lines) else (min(duration, seconds + 4.0) if duration else seconds + 4.0)
+            out.append(f'{number}\n{_clock(seconds, True)} --> {_clock(max(end, seconds + 0.5), True)}\n{words}\n')
+        return '\n'.join(out)
+    # the lines and the markers in their order: a marker before the line said at its time
+    items = [(seconds, 0, name, note) for seconds, name, note in markers] + [(seconds, 1, words, '') for seconds, words in lines]
+    items.sort(key=lambda item: (item[0], item[1]))
+    out = [title, '=' * len(title), ''] if title else []
+    if kind == 'timed':
+        for seconds, is_line, words, note in items:
+            if is_line:
+                out.append(f'[{_clock(seconds)}] {words}')
+            else:
+                out += ['', f'## {words} [{_clock(seconds)}]'] + ([note, ''] if note else [''])
+        return '\n'.join(out).strip() + '\n'
+    paragraph = []
+    for seconds, is_line, words, note in items:     # plain: the phrases run on, a paragraph a marker
+        if is_line:
+            paragraph.append(words)
+            continue
+        if paragraph:
+            out += [' '.join(paragraph), '']
+            paragraph = []
+        out += [f'{words}:'] + ([note] if note else []) + ['']
+    if paragraph:
+        out.append(' '.join(paragraph))
+    return '\n'.join(out).strip() + '\n'
+
+
 def segments_lrc(segments):
     """[(start, end, text)] as a synced .lrc text (a line a segment, at its start, sentence_case)."""
     lines = []

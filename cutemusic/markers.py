@@ -96,7 +96,8 @@ class MarkerSlider(QSlider):
         """The markers' lane: under the line, the groove's width (a click there: a marker at that time)."""
         groove, handle = self._groove()
         middle = groove.center().y()
-        top = min(middle + 9.0, self.height() - 7.0)     # (room above it: the line's own clicks)
+        top = middle + 9.0      # always under the line (room above it: the line's own clicks); the window gives
+                                # the slider the height for it (window.set_marker_bar)
         return QRectF(groove.left() + handle.width() / 2 - 6, top, groove.width() - handle.width() + 12, 5.0)
 
     lane_shown = True       # the markers' line under the play line (View -> Marker bar); else small ticks on it
@@ -117,17 +118,17 @@ class MarkerSlider(QSlider):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setPen(Qt.PenStyle.NoPen)
-        if not self.lane_shown:         # no markers' line: each marker a small tick on the play line
-            painter.setBrush(QColor('#ffb347'))
+        if not self.lane_shown:         # no markers' line: each marker a small triangle under the play line,
+            painter.setBrush(QColor('#ffb347'))     # pointing up at it (as on the markers' line)
             middle = groove.center().y()
-            size = max(5.0, min(8.0, self.height() * 0.25))
+            size = max(5.0, min(7.0, (self.height() - middle - 3.0) / 1.2))
             for seconds, name, note in self.markers:
                 if self.minimum() <= seconds <= self.maximum():
                     x = self._x(seconds)
                     tick = QPainterPath()
-                    tick.moveTo(QPointF(x - size / 2, middle - size * 1.2))
-                    tick.lineTo(QPointF(x + size / 2, middle - size * 1.2))
-                    tick.lineTo(QPointF(x, middle - size * 0.2))
+                    tick.moveTo(QPointF(x - size / 2, middle + 3.0 + size))
+                    tick.lineTo(QPointF(x + size / 2, middle + 3.0 + size))
+                    tick.lineTo(QPointF(x, middle + 3.0))
                     tick.closeSubpath()
                     painter.drawPath(tick)
             painter.end()

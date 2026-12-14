@@ -344,7 +344,9 @@ class MainWindow(QMainWindow):
 
         self.history = History()
         self.browser = Browser()
-        self.history_view = HistoryView(self.history)
+        from cutemusic.history import Positions
+        self.positions = Positions()        # where long songs (memos) were left: gone on from there
+        self.history_view = HistoryView(self.history, positions=self.positions)
         self.tabs = QTabWidget()
         self.tabs.setDocumentMode(True)
         # a narrow pane: the tabs' names shortened (Libr…), never scroll arrows hiding some of them
@@ -393,6 +395,7 @@ class MainWindow(QMainWindow):
         self.visuals.lyrics.marker_edit.connect(lambda index: self._rename_marker(index))
         self.visuals.lyrics.marker_add.connect(lambda: self._pause_and_comment(self._position_seconds))
         self.visuals.lyrics.clean.connect(lambda: self._clean_transcript(self.queue.current))
+        self.visuals.lyrics.export.connect(lambda: self._export_transcript(self.queue.current))
         self.visuals.lyrics.transcribe.connect(lambda: self.transcribe_tracks([self.queue.current])
                                                if self.queue.current is not None else None)
         # playing a song with a negative (or a negative): a button at the bottom left of the view, not on the
@@ -530,6 +533,7 @@ class MainWindow(QMainWindow):
         self.tabs.tabBar().setChangeCurrentOnDrag(True)     # dragging over the Queue tab shows it, to drop in it
         self.tabs.tabBar().setAcceptDrops(True)
         self.history_view.play.connect(self.play_tracks)
+        self.history_view.show.connect(self.show_track_in_library)
         self.playlist_view.play.connect(self.play_tracks)
         self.playlist_view.enqueue.connect(self._enqueue)
         self.browser.fill_playlist_menu = self._fill_playlist_menu
@@ -1241,14 +1245,18 @@ class MainWindow(QMainWindow):
         action.setShortcut(QKeySequence.StandardKey.Quit)
 
         menu = self.menuBar().addMenu('&Play')
-        for text, shortcut, slot in (('Play / Pause', 'Space', self.toggle), ('Next', 'Right', self.next),
-                                     ('Previous', 'Left', self.previous), ('Stop', 'Ctrl+.', self.stop),
+        for text, shortcut, slot in (('Play / Pause', 'Space', self.toggle), ('Next', 'Right', lambda: self._arrow(1)),
+                                     ('Previous', 'Left', lambda: self._arrow(-1)), ('Stop', 'Ctrl+.', self.stop),
                                      ('Forward 10 s', 'Shift+Right', lambda: self._skip(10)),
                                      ('Back 10 s', 'Shift+Left', lambda: self._skip(-10))):
             action = menu.addAction(text, slot)
             # Right and Left (also with Ctrl): in the tree too (expand and collapse with + and -, or a double click);
             # the filter field keeps them for its cursor
-            action.setShortcuts([QKeySequence(shortcut)] + ([QKeySequence('Ctrl+' + shortcut)] if shortcut in ('Right', 'Left') else []))
+            action.setShortcuts([QKeySequence(shortcut)])
+        # Ctrl (Cmd) + Right and Left: the next and previous song, always (Right and Left alone, on Lyrics: its lines)
+        from PyQt6.QtGui import QShortcut
+        QShortcut(QKeySequence('Ctrl+Right'), self).activated.connect(self.next)
+        QShortcut(QKeySequence('Ctrl+Left'), self).activated.connect(self.previous)
         menu.addSeparator()
         self.shuffle_action = menu.addAction('Shuffle')
         self.shuffle_action.setCheckable(True)
@@ -1737,6 +1745,44 @@ class MainWindow(QMainWindow):
             self.visuals.show_track(self.queue.current)
             self.dock.show_track(self.queue.current)
 
+    def _export_transcript(self, track):
+        """Lyrics -> Export transcript...: the memo's transcript saved where asked, as text with times, plain text or
+        subtitles (transcribe.export_transcript), its markers and notes in it."""
+        from PyQt6.QtWidgets import QFileDialog
+        from cutemusic.transcribe import EXPORTS, export_transcript
+        if track is None:
+            return
+        base = os.path.splitext(track.path)[0]
+        lrc = next((base + extension for extension in ('.lrc', '.LRC') if os.path.isfile(base + extension)), None)
+        if lrc is None:
+            self._warn('Export transcript', f'{track.display_title}: no transcript (.lrc) here')
+            return
+        folder = util.settings().value('transcribe/export_folder', os.path.expanduser('~/Documents'), type=str)
+        name = re.sub(r'[/\\:*?"<>|]+', ' ', track.display_title).strip() or 'transcript'
+        path, chosen = QFileDialog.getSaveFileName(self, 'Export transcript', os.path.join(folder, name + '.txt'),
+                                                   ';;'.join(label for label, kind in EXPORTS))
+        if not path:
+            return
+        kind = dict(EXPORTS).get(chosen, 'timed')
+        if kind == 'srt' and not path.lower().endswith('.srt'):
+            path = os.path.splitext(path)[0] + '.srt'
+        elif kind != 'srt' and not os.path.splitext(path)[1]:
+            path += '.txt'
+        with open(lrc, encoding='utf-8', errors='replace') as f:
+            text = f.read()
+        heading = track.display_title + (f' \u2014 {track.get("album")}' if track.get('album') else '')
+        try:
+            with open(path, 'w', encoding='utf-8') as f:
+                f.write(export_transcript(text, kind, heading, self.seek_slider.markers if track is self.queue.current
+                                          else [], self._duration))
+        except OSError as e:
+            self._warn('Export transcript', f'{path}: {e.strerror or e}')
+            return
+        util.settings().setValue('transcribe/export_folder', os.path.dirname(path))
+        log.info(f'[transcribe] {track.get("rel") or track.path}: exported ({kind}) to {path}')
+        self.browser.status.setText(f'Transcript exported: {path}')
+        util.reveal([path])
+
     def _clean_transcript(self, track):
         """Lyrics -> Clean up transcript: the memo's .lrc rewritten (transcribe.clean_lrc: its phrases begun with a
         capital, lines heard in silence and lines said again right after themselves left out), once confirmed: this
@@ -1787,25 +1833,15 @@ class MainWindow(QMainWindow):
         self.dock.show_track(track)
 
     def _offer_transcriptions(self):
-        """Transcriptions not finished at the last quit: offered again, each from its last line."""
-        from cutemusic.markers import format_time
-        entries = [entry for entry in self.transcriptions.entries if entry['state'] != 'running']
+        """Transcriptions not finished at the last quit: resumed at once, each from its last line (no question: File
+        -> Transcriptions... to pause or remove them)."""
+        entries = [entry for entry in self.transcriptions.entries if entry['state'] in ('paused', 'queued')]
         if not entries or self.transcriptions.running():
             return
-        lines = [f'{entry["track"].get("title") or entry["key"]}' +
-                 (f' (at {format_time(entry["until"])})' if entry.get('until') else ' (not begun)') for entry in entries]
-        log.info(f'[transcribe] not finished: {"; ".join(lines)}')
-        box = QMessageBox(QMessageBox.Icon.Question, 'Transcriptions',
-                          f'{len(entries)} transcription' + ('s were' if len(entries) != 1 else ' was') +
-                          ' not finished. Go on with them, each from where it stopped?', parent=self)
-        box.setInformativeText('Later: they stay in File -> Transcriptions..., paused.')
-        box.setDetailedText('\n'.join(lines))
-        resume = box.addButton('Resume', QMessageBox.ButtonRole.AcceptRole)
-        box.addButton('Later', QMessageBox.ButtonRole.RejectRole)
-        box.exec()
-        if box.clickedButton() is resume:
-            self.transcriptions.resume_all()
-            self.show_transcriptions()
+        log.info('[transcribe] resumed at the start: ' + '; '.join(
+            f'{entry["track"].get("title") or entry["key"]} (at {entry.get("until") or 0:.0f} s)' for entry in entries))
+        self.transcriptions.resume_all()
+        self.browser.status.setText(f'Transcribing again: {len(entries)} not finished (File -> Transcriptions...)')
 
     def _copy_files(self, jobs, name, where):
         """The files ticked (jobs: [(file, rel)]) copied into the library shown (adding.py: never over another
@@ -2482,6 +2518,10 @@ class MainWindow(QMainWindow):
             if self._start_at[0] == track.path:
                 start, paused = self._start_at[1], self._start_at[2]
             self._start_at = None
+        elif self.positions.get(track):     # a long one (a memo) left partway: on from there
+            start = self.positions.get(track)
+            log.info(f'[player] {track.display_title}: on from where it was left, {start:.0f} s')
+            self.browser.status.setText(f'{track.display_title}: on from {_duration(start)}, where it was left')
         log.info(f'[player] {track.path}' + (f' from {start:.1f} s' if start else '') + (' (paused)' if paused else ''))
         self.player.play_file(track.path, start=start, paused=paused)
         self._update_track(track)
@@ -3598,6 +3638,7 @@ class MainWindow(QMainWindow):
             current = self.queue.current
             if current is not None and not current.get('duration'):
                 current['duration'] = duration      # the tags had none
+        self.positions.note(self.queue.current, seconds, duration or self._duration)
         if time.monotonic() - self._saved_at > 10:
             self._save_queue()
         self._show_position(seconds)
@@ -4335,11 +4376,18 @@ class MainWindow(QMainWindow):
         log.info(f'[player] {track.get("rel") or track.path}: {what} ({len(markers)} markers)')
         return True
 
+    MARKER_ROOM = 16        # px the markers' line adds to the play bar
+
     def set_marker_bar(self, shown, save=True):
         """View -> Marker bar: the markers' line under the play line, with + and the speech bubble (else the markers
         small ticks on the play line; M, + and = add them all the same)."""
         self.seek_slider.set_lane_shown(shown)
         self.seek_slider.setMinimumHeight(36 if shown else 0)
+        # the play bar of a fixed height (76): taller by the lane's room, else the slider squeezed drew the lane
+        # over the line (full screen)
+        height = 76 + (self.MARKER_ROOM if shown else 0)
+        self.transport.setMinimumHeight(height)
+        self.bar_slot.setFixedHeight(height)
         for button in (self.add_marker_button, self.comment_button):
             button.setVisible(shown)
         if save:
@@ -5003,6 +5051,35 @@ class MainWindow(QMainWindow):
             self.mpris._cover_for = None    # the cover again
         self._mpris_update()
 
+    def _arrow(self, step):
+        """Right (+1) / Left (-1): on Lyrics, its next or previous line (a transcript's, the markers'), played from
+        there; elsewhere (or no lines) the next or previous song. The memo's slides having the keys (clicked): the
+        previous or next image of the folder shown instead (Tab: round to the transcript)."""
+        lyrics = self.visuals.lyrics
+        if lyrics.viewer.keys():         # (the keys on the slides, list or image: the folder's previous or next)
+            lyrics.viewer.arrow(step)
+            return
+        if self.visuals.stack.currentWidget() is lyrics and self.queue.current is not None:
+            target = lyrics.step_time(step, self._position_seconds)
+            if target is not None:
+                self._seek(target)
+                lyrics.follow()         # (read back by hand: to the line now)
+                return
+            if lyrics.synced or lyrics.indexed:
+                return      # (at its first or last line: the song stays)
+        self.next() if step > 0 else self.previous()
+
+    def show_track_in_library(self, track, level='track'):
+        """A track (History's Show in Library), or its album, selected in the library; the filter cleared when it
+        hides it."""
+        if track is None:
+            return
+        self.tabs.setCurrentWidget(self.browser)
+        if not self._select_in_browser(track, level) and self.browser.has_filters():
+            self.browser.clear_filters()
+            self._select_in_browser(track, level)
+        self.browser.tree.setFocus()
+
     def show_playing_track(self, level='track'):
         """The track playing ('track'), its album or its artist selected in the library, its tab shown; the filter
         cleared when it hides it."""
@@ -5103,6 +5180,7 @@ class MainWindow(QMainWindow):
 
     def _save_queue(self):
         self._saved_at = time.monotonic()
+        self.positions.save()
         state = self.queue.state() if self.queue.current is not None else {}
         if state:
             state['seconds'] = self._position_seconds

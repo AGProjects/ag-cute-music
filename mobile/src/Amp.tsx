@@ -52,7 +52,7 @@ const METERS: [MeterStyle, string][] = [
   ['spectrum', 'SPECTRUM'],
 ];
 
-const PLATES = {
+export const PLATES = {
   aluminium: {
     metal: ['#e4e6e9', '#c9ccd1', '#aeb2b8'],
     grain: [40, 22],
@@ -74,11 +74,11 @@ const PLATES = {
     screw: ['#8c9097', '#2a2c30'],
   },
 };
-type Colors = (typeof PLATES)['dark'];
+export type Colors = (typeof PLATES)['dark'];
 
 const BUTTONS = 0.2; // the push buttons' row under the plate, of its height
 const ASPECT = 3.4; // the panel's width to its height (the desktop's 2.8 holds four knobs; this one, one)
-const KNOB_SWEEP = 135;
+export const KNOB_SWEEP = 135;
 
 // the layout, in the plate's units (h: its height)
 function layout(w: number, h: number) {
@@ -355,7 +355,7 @@ const Panel = memo(function Panel({
 });
 
 // the knob: a knurled black skirt, a spun aluminium cap, its pointer
-function Knob({
+export function Knob({
   x,
   y,
   r,
@@ -463,7 +463,7 @@ function Knob({
   );
 }
 
-function Mute({
+export function Mute({
   x,
   y,
   size,

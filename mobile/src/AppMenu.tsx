@@ -4,8 +4,8 @@
 // view: the theme...), Check for updates for the APK installed by hand on
 // Android (src/updater.ts), and About: the icon, the name, the version, what it is, who made it. The menu and the
 // About panel themselves: CuteMenu.tsx, the same file in AG CutePhotos.
-// Context aware: on the player, the song's own actions first (App.tsx: useSongMenu: share, show in the library,
-// save to this phone, delete a recording...), under its title; in the browser, the app's menu alone.
+// Context aware: on the player, the song's own actions (App.tsx: useSongMenu: share, show in the library,
+// save to this phone, delete a recording...), under its title, and Play on…; in the browser, the app's menu alone.
 
 import React, { useEffect, useState } from 'react';
 import { NativeModules, Platform, ViewStyle } from 'react-native';
@@ -52,10 +52,26 @@ export function MenuButton({
   style?: ViewStyle;
 }) {
   const p = usePalette();
+  // the music playing here moved to a player on the LAN (server.ts); not while following one (its music)
+  const playOn: MenuItem[] = !followedName()
+    ? [
+        {
+          text: 'Play on…',
+          onPress: () => {
+            ui('play on');
+            chooseHandoff();
+          },
+        },
+      ]
+    : [];
+  // a song's menu: its own actions, then Play on…
   const song: MenuItem[] = songMenu
-    ? songMenu.items.map((item, i) =>
-        i === 0 ? { ...item, section: songMenu!.title } : item,
-      )
+    ? [
+        ...songMenu.items.map((item, i) =>
+          i === 0 ? { ...item, section: songMenu!.title } : item,
+        ),
+        ...playOn.map(item => ({ ...item, separator: true })),
+      ]
     : [];
   const app: MenuItem[] = [
     ...(librariesMenu
@@ -79,18 +95,7 @@ export function MenuButton({
         choosePlayer();
       },
     },
-    ...(!followedName()
-      ? [
-          {
-            // the music playing here moved to a player on the LAN (server.ts)
-            text: 'Play on…',
-            onPress: () => {
-              ui('play on');
-              chooseHandoff();
-            },
-          },
-        ]
-      : []),
+    ...playOn,
     ...(recorderMenu
       ? [
           {

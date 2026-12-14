@@ -1582,11 +1582,22 @@ export function startSonos(lan: boolean) {
       sync(resume ? null : 0, !(resume || anchor.playing));
     }, 150);
   };
-  TrackPlayer.addEventListener(Event.PlaybackState, event => {
+  TrackPlayer.addEventListener(Event.PlaybackState, async event => {
     if (
       room &&
       (event.state === State.Playing || event.state === State.Buffering)
     ) {
+      // buffering alone is no play asked for: Android's player buffers a song put in it paused too (the queue
+      // restored at start, a song skipped to while paused), only playWhenReady says it is to play
+      if (event.state === State.Buffering) {
+        let toPlay = false;
+        try {
+          toPlay = await TrackPlayer.getPlayWhenReady();
+        } catch {}
+        if (!toPlay || !room) {
+          return;
+        }
+      }
       TrackPlayer.pause().catch(() => {});
       if (!syncing) {
         later(true);

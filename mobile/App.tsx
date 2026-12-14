@@ -107,12 +107,14 @@ import {
   setDigitalMeters,
   setAlwaysMemos,
   setLyricsLine,
+  setAmpKnob,
   setFollowLan,
   useFollowLan,
   settings,
   useAlwaysMemos,
   useDigitalMeters,
   useLyricsLine,
+  useAmpKnob,
 } from './src/settings';
 import { DARK, LIGHT, ThemeContext, ThemeName } from './src/theme';
 import { LOGO_SIZE } from './src/CuteMenu';
@@ -281,6 +283,7 @@ function Main() {
   }, [settingsOpen]);
   const digitalMeters = useDigitalMeters();
   const lyricsLine = useLyricsLine(); // Settings… (the menu)
+  const ampKnob = useAmpKnob(); // Settings…: the Amp's VOLUME knob under the VU meter alone
   const alwaysMemos = useAlwaysMemos(); // Settings…: this device's voice memos in every library
   // this device's voice memos (the Recorder's), shown in a library of another (a LAN one, saved songs): as songs
   // of this device's (origin: played, covered, referred to from it), read again as recordings come and go
@@ -1210,7 +1213,7 @@ function Main() {
             <SwitchRow
               p={palette}
               label="Follow the LAN players"
-              detail="Follow and control the player that starts last; the others follow and control this phone"
+              detail="Follow the player that starts last"
               value={followLan}
               onChange={on => {
                 ui('follow the LAN players', on ? 'on' : 'off');
@@ -1221,7 +1224,7 @@ function Main() {
             <SettingRow
               p={palette}
               label="Your name"
-              detail="The recordings' artist in the library"
+              detail="The recordings' artist"
             >
               <TextInput
                 value={myName}
@@ -1242,7 +1245,7 @@ function Main() {
               <SwitchRow
                 p={palette}
                 label="Always show my voice memos"
-                detail="In every library shown, not only this device's (My Memos)"
+                detail="In every library, not only this one's"
                 value={alwaysMemos}
                 onChange={on => {
                   ui('always show memos', on ? 'on' : 'off');
@@ -1256,8 +1259,8 @@ function Main() {
                 label="Silence the phone while recording"
                 detail={
                   silenceRecording && !dndOk
-                    ? "Not yet: allow AG CuteMusic in Android's Do Not Disturb access (switch off and on to open it)"
-                    : 'Do Not Disturb, alarms only, back as it was after'
+                    ? 'Allow Do Not Disturb access (switch off and on)'
+                    : 'Do Not Disturb, alarms only'
                 }
                 value={silenceRecording}
                 onChange={on => {
@@ -1288,6 +1291,16 @@ function Main() {
               onChange={on => {
                 ui('digital meters', on ? 'on' : 'off');
                 setDigitalMeters(on);
+              }}
+            />
+            <SwitchRow
+              p={palette}
+              label="Show amp volume knob"
+              detail="Under the VU meter alone"
+              value={ampKnob}
+              onChange={on => {
+                ui('amp volume knob', on ? 'on' : 'off');
+                setAmpKnob(on);
               }}
             />
           </SettingsView>

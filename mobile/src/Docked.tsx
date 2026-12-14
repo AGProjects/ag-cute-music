@@ -23,7 +23,13 @@ import { QueuedTrack, libraryOf } from './player';
 import { LyricsStrip, useLyrics } from './LyricsStrip';
 import { isLocal } from './local';
 import { Track, extension, fileInfo, formatFileInfo } from './protocol';
-import { settings, useDigitalMeters, useLyricsLine } from './settings';
+import {
+  settings,
+  useAmpKnob,
+  useDigitalMeters,
+  useLyricsLine,
+} from './settings';
+import { KnobApplet } from './KnobApplet';
 import { usePalette } from './theme';
 import { Transport } from './Transport';
 import { RevealWhat } from './NowPlayingMenu';
@@ -51,7 +57,7 @@ export function useVUStyle(): [VUStyle, (style: VUStyle) => void] {
 // The views shown, stacked: a tap on the cover or the VU meter (or a swipe sideways: back too) goes to the next
 // layout, through all of them: both (either way up), then each alone; with lyrics, the pairs with them and the
 // lyrics alone too
-type Pane = 'cover' | 'vu' | 'lyrics';
+type Pane = 'cover' | 'vu' | 'lyrics' | 'knob';
 const LAYOUTS: Pane[][] = [['cover', 'vu'], ['vu', 'cover'], ['cover'], ['vu']];
 const LYRICS_LAYOUTS: Pane[][] = [
   ['cover', 'vu'],
@@ -126,6 +132,7 @@ export function Docked({
   const [chosen, setStyle] = useVUStyle();
   const digital = useDigitalMeters();
   const lyricsLine = useLyricsLine();
+  const ampKnob = useAmpKnob();
   // a recording of the Recorder's: its digital meters (levels to read), whatever the setting; else the digital ones
   // only when enabled (Settings…)
   const recorded = track ? recordingAt(track.rel) : null;
@@ -161,7 +168,12 @@ export function Docked({
   }, []);
   const layouts = hasLyrics ? LYRICS_LAYOUTS : LAYOUTS;
   const index = hasLyrics ? lyricsLayout : layout;
-  const shown = layouts[index % layouts.length];
+  const layoutShown = layouts[index % layouts.length];
+  // the VU meter alone: the Amp's VOLUME knob under it, the size of the cover (Settings…)
+  const shown: Pane[] =
+    ampKnob && layoutShown.length === 1 && layoutShown[0] === 'vu'
+      ? ['vu', 'knob']
+      : layoutShown;
   const turn = (step: number) => {
     const next = (index + step + layouts.length) % layouts.length;
     ui('views', layouts[next].join(' + '));
@@ -181,7 +193,9 @@ export function Docked({
   const pan = useMemo(
     () =>
       PanResponder.create({
+        // (one finger: two turn the knob)
         onMoveShouldSetPanResponderCapture: (_, g) =>
+          g.numberActiveTouches === 1 &&
           Math.abs(g.dx) > 24 && Math.abs(g.dx) > Math.abs(g.dy) * 2,
         onPanResponderRelease: (_, g) => {
           if (Math.abs(g.dx) > 60) {
@@ -224,6 +238,19 @@ export function Docked({
               radius={6}
             />
           </Pressable>
+        </View>
+      );
+    }
+    if (which === 'knob') {
+      return (
+        <View
+          key="knob"
+          style={[styles.centre, { height: half, paddingTop: 10 }]}
+        >
+          <KnobApplet
+            size={Math.max(0, Math.min(width, half - 18) * 0.95)}
+            onPress={rotate}
+          />
         </View>
       );
     }
@@ -296,16 +323,17 @@ export function Docked({
       >
         {width > 0 && shown.map(pane)}
       </View>
-      {/* the cover and the VU meter shown, the lyrics not: the line sung, under them (Settings…) */}
+      {/* the cover (or the knob) and the VU meter shown, the lyrics not: the line sung, under them (Settings…) */}
       {lyricsLine &&
         hasLyrics &&
-        shown.includes('cover') &&
+        (shown.includes('cover') || shown.includes('knob')) &&
         shown.includes('vu') && (
           <LyricsStrip track={track} found={lyrics} lines={1} before={0} soft />
         )}
       <Transport
         left={['browse', 'Browser', onBrowse]}
         output
+        knob={shown.includes('knob')}
         onReveal={onReveal}
         browsable={browsable}
       />
