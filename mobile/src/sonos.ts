@@ -431,7 +431,10 @@ export function setRoomVolume(name: string, value: number) {
   ownSending = true;
   (async () => {
     while (ownWanted.size) {
-      const [room, level] = ownWanted.entries().next().value as [string, number];
+      const [room, level] = ownWanted.entries().next().value as [
+        string,
+        number,
+      ];
       try {
         const r = rooms[room];
         if (!r) {
@@ -1168,7 +1171,9 @@ async function entriesFrom(
   const { libraryAt } = require('./player');
   const own = ownAddress ? await ownAddress() : null;
   const result: Entry[] = [];
-  for (const item of queue.slice(from, from + MAX)) {
+  const { original } = require('./player');
+  for (const queued of queue.slice(from, from + MAX)) {
+    const item: QueuedTrack = original(queued); // (the phone's own copy: the room fetches it from its library)
     const rel = String(item.rel || '');
     const extension = (rel.match(/\.(\w+)$/)?.[1] || '').toLowerCase();
     let url = typeof item.url === 'string' ? item.url : '';
@@ -1193,7 +1198,7 @@ async function entriesFrom(
         ? item.artwork
         : undefined;
     result.push({
-      id: String(item.id),
+      id: String(queued.id), // (as the phone's queue knows it)
       url,
       title: item.title,
       artist: item.artist,

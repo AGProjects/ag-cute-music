@@ -13,7 +13,7 @@ import TrackPlayer, {
 import { useEffect, useState } from 'react';
 import { AppState, NativeModules } from 'react-native';
 
-import { isLocal, localCover } from './local';
+import { isLocal, localCopy, localCover } from './local';
 
 import {
   Library,
@@ -54,6 +54,7 @@ async function sendItems(
   args: Record<string, any> = {},
 ) {
   // (the refs made each with its own library; the phone's own songs offered from here, not the Music app's)
+  items = items.map(original);
   const sent = reachable(items, item => item.url as string, args.index);
   if (!sent.list.length) {
     musicAppOnly();
@@ -125,7 +126,12 @@ export type QueuedTrack = PlayerTrack & {
   rel: string;
   library: string;
   source: Track;
+  origin?: QueuedTrack; // played from this phone's own copy (fromHere): the song as its library has it
 };
+
+// A song as handed to another player or a Sonos room: from its library, not this phone's copy (the origin streams:
+// its Wi-Fi may well be better than this phone's)
+export const original = (item: QueuedTrack): QueuedTrack => item.origin || item;
 
 const libraries = new Map<string, Library>(); // by address: the queue may mix libraries
 export const libraryOf = (track: QueuedTrack | undefined | null) =>
@@ -154,6 +160,35 @@ function toPlayer(shown: Library, t: Track): QueuedTrack {
     // (its own library by address, above: not the origin object, a whole library, through the native player)
     source: t.origin ? { ...t, origin: undefined } : t,
   };
+}
+
+// Played on this phone (not a player followed, not a Sonos room): a LAN library's song this phone has too (the same
+// tags, local.ts localCopy) played from here, the Wi-Fi left alone once the command came
+async function fromHere(items: QueuedTrack[]): Promise<QueuedTrack[]> {
+  if (following() || sonosRoom()) {
+    return items;
+  }
+  let swapped = 0;
+  const result = await Promise.all(
+    items.map(async item => {
+      const library = libraries.get(item.library);
+      if (!item.source || !library || isLocal(library)) {
+        return item;
+      }
+      const copy = await localCopy(item.source).catch(() => null);
+      if (!copy) {
+        return item;
+      }
+      swapped++;
+      return { ...toPlayer(copy.library, copy.track), origin: item };
+    }),
+  );
+  if (swapped) {
+    console.log(
+      `[player] ${swapped} of ${items.length} played from this phone's own copies`,
+    );
+  }
+  return result;
 }
 
 // Songs kept from before (the queue, the history): their library's URLs with this phone's id, those kept before
@@ -221,7 +256,7 @@ export async function playTracks(
       order = [lead, ...mixed(order.filter(t => t !== lead))];
       start = 0;
     }
-    const items = order.map(t => toPlayer(library, t));
+    const items = await fromHere(order.map(t => toPlayer(library, t)));
     console.log(
       `[player] play ${items.length} from ${start}: ${items[start].url}`,
     );
@@ -249,7 +284,9 @@ export async function enqueue(
   }
   await setupPlayer();
   const queue = await TrackPlayer.getQueue();
-  const items = tracks.filter(playable).map(t => toPlayer(library, t));
+  const items = await fromHere(
+    tracks.filter(playable).map(t => toPlayer(library, t)),
+  );
   if (!items.length) {
     return;
   }
@@ -495,7 +532,7 @@ export async function playItems(items: QueuedTrack[], index = 0) {
       `[player] play ${items.length} kept from ${index}: ${items[index]?.url}`,
     );
     await TrackPlayer.reset();
-    await TrackPlayer.add(await identified(items));
+    await TrackPlayer.add(await identified(await fromHere(items)));
     if (index > 0) {
       await TrackPlayer.skip(index);
     }
@@ -519,7 +556,7 @@ export async function enqueueItems(items: QueuedTrack[], next: boolean) {
   }
   const active = await TrackPlayer.getActiveTrackIndex();
   await TrackPlayer.add(
-    await identified(items),
+    await identified(await fromHere(items)),
     next && active !== undefined ? active + 1 : undefined,
   );
 }

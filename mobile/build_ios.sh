@@ -1,6 +1,7 @@
 #!/bin/bash
 #
-# Build the iOS app and upload it to App Store Connect (TestFlight, then review), on the Mac:
+# Build the iOS app and upload it to App Store Connect (TestFlight, then review), on the Mac (the same script in AG
+# CuteMusic's and AG CutePhotos' mobile/, their names in release.conf):
 #
 #   ./build_ios.sh [-n] [-e] [rebuild]
 #
@@ -9,9 +10,9 @@
 #   rebuild    a number for another upload of the same version (2.0.2 a second time: ./build_ios.sh 1); App Store
 #              Connect takes a build number only once
 #
-# The version is AG CuteMusic's (cutemusic/__init__.py), as Android's (android/app/build.gradle): MARKETING_VERSION
-# 2.0.2, CURRENT_PROJECT_VERSION made of it as the versionCode (2.0.2 -> 20002; with a rebuild: 20002.1). Given to
-# xcodebuild, not written into the Xcode project.
+# The version is release.conf's VERSION_FILE's (./version.sh), as Android's: MARKETING_VERSION 2.0.2,
+# CURRENT_PROJECT_VERSION made of it as the versionCode (2.0.2 -> 20002; with a rebuild: 20002.1), given to
+# xcodebuild; a new release: ./bump-version.sh first.
 #
 # Signing: automatic, team 4DFEFUDLKZ, the Apple ID signed in to Xcode (Settings > Accounts). Without Xcode's
 # account (a headless Mac), an App Store Connect API key:
@@ -19,6 +20,7 @@
 
 set -e
 cd "$(dirname "$(realpath "$0")")"
+. ./release.conf
 
 UPLOAD=1
 EXPORT_ONLY=0
@@ -32,13 +34,13 @@ while [ "${1:0:1}" = "-" ]; do
 done
 REBUILD="$1"
 
-VERSION=$(sed -n "s/^__version__ = '\(.*\)'/\1/p" ../cutemusic/__init__.py)
+VERSION=$(./version.sh)
 BUILD=$(echo "$VERSION" | awk -F. '{ printf "%d", $1 * 10000 + $2 * 100 + $3 }')
 [ -n "$REBUILD" ] && BUILD="$BUILD.$REBUILD"
-echo "AG CuteMusic $VERSION ($BUILD)"
+echo "$APP $VERSION ($BUILD)"
 
 OUT=ios/build/release
-ARCHIVE=$OUT/AGCuteMusic-$VERSION-$BUILD.xcarchive
+ARCHIVE=$OUT/$XCODE-$VERSION-$BUILD.xcarchive
 EXPORT=$OUT/export
 rm -rf "$EXPORT"
 mkdir -p "$OUT"
@@ -58,8 +60,8 @@ npm install
 (cd ios && bundle install --quiet && bundle exec pod install)
 
 xcodebuild archive \
-    -workspace ios/AGCuteMusic.xcworkspace \
-    -scheme AGCuteMusic \
+    -workspace "ios/$XCODE.xcworkspace" \
+    -scheme "$XCODE" \
     -configuration Release \
     -destination 'generic/platform=iOS' \
     -archivePath "$ARCHIVE" \

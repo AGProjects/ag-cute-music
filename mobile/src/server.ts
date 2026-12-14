@@ -47,6 +47,7 @@ import {
   enqueueItems,
   libraryAt,
   next,
+  original,
   playItems,
   previous,
   queuedOf,
@@ -277,7 +278,8 @@ async function ownAddress(): Promise<string | null> {
 }
 
 export async function handoff(target: Player, output: string) {
-  const all = (await TrackPlayer.getQueue()) as QueuedTrack[];
+  // (the phone's own copies: the target fetches them from their library)
+  const all = ((await TrackPlayer.getQueue()) as QueuedTrack[]).map(original);
   const active = await TrackPlayer.getActiveTrackIndex();
   if (!all.length || active === undefined) {
     return;

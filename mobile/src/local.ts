@@ -385,6 +385,66 @@ export async function shareTrack(library: Library | undefined, track: Track) {
   return Share.share({ message: text, title });
 }
 
+// The phone's own copy of a song of another library (the same tags, its length within 2 s): played instead when
+// this phone is the output (player.ts), no Wi-Fi then. From the sources read without asking (Android: when allowed;
+// iOS: its folders only, the Music app's songs no file another player could fetch when handed over), read again
+// after a minute.
+type Copies = Map<string, { library: Library; track: Track }[]>;
+const foldText = (text: any) =>
+  String(text || '')
+    .toLowerCase()
+    .split(/\s+/)
+    .filter(Boolean)
+    .join(' ');
+const copyKey = (t: Track) =>
+  [
+    foldText(t.albumartist || t.artist),
+    foldText(t.album),
+    t.disc || 0,
+    t.track || 0,
+    foldText(t.title),
+  ].join('\u0000');
+let copies: { at: number; index: Promise<Copies> } | null = null;
+async function readCopies(): Promise<Copies> {
+  const index: Copies = new Map();
+  if (!native || !(await permitted(false))) {
+    return index;
+  }
+  const off = await disabledSources();
+  const sources: Source[] = IOS ? ['files', 'folder'] : ['music'];
+  for (const source of sources.filter(s => !off.includes(s))) {
+    try {
+      const library = await loadLocal(sourceAddress(source));
+      for (const track of library.tracks) {
+        if (track.album && track.title) {
+          const key = copyKey(track);
+          index.set(key, [...(index.get(key) || []), { library, track }]);
+        }
+      }
+    } catch {}
+  }
+  return index;
+}
+export async function localCopy(
+  t: Track,
+): Promise<{ library: Library; track: Track } | null> {
+  if (!t.album || !t.title) {
+    return null;
+  }
+  if (!copies || Date.now() - copies.at > 60000) {
+    copies = { at: Date.now(), index: readCopies() };
+  }
+  const found = (await copies.index).get(copyKey(t)) || [];
+  return (
+    found.find(
+      ({ track }) =>
+        !t.duration ||
+        !track.duration ||
+        Math.abs(track.duration - t.duration) <= 2,
+    ) || null
+  );
+}
+
 export function localUrl(track: Track) {
   return track.url || `content://media/external/audio/media/${track.mediaId}`;
 }
