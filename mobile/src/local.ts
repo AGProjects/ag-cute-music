@@ -425,6 +425,13 @@ async function readCopies(): Promise<Copies> {
   }
   return index;
 }
+// Whether two songs are the same (their tags, as localCopy matches them; their length within 2 s)
+export const sameSong = (a: Track, b: Track) =>
+  !!a.album &&
+  !!a.title &&
+  copyKey(a) === copyKey(b) &&
+  (!a.duration || !b.duration || Math.abs(a.duration - b.duration) <= 2);
+
 export async function localCopy(
   t: Track,
 ): Promise<{ library: Library; track: Track } | null> {

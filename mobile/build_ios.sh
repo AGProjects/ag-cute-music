@@ -6,9 +6,11 @@
 #   ./build_ios.sh [-n] [-e] [rebuild]
 #
 #   -n         archive and export the .ipa only (ios/build/release/export), no upload
-#   -e         no new archive: export (and upload) the one already built for this version and rebuild
+#   -e         no new archive: export (and upload) the one already built for this version and rebuild (default:
+#              its last one)
 #   rebuild    a number for another upload of the same version (2.0.2 a second time: ./build_ios.sh 1); App Store
-#              Connect takes a build number only once
+#              Connect takes a build number only once. Default: the next one free, by the archives of this version
+#              in ios/build/release (none: no rebuild, 20002; 20002 archived: 1; 20002.1 too: 2)
 #
 # The version is release.conf's VERSION_FILE's (./version.sh), as Android's: MARKETING_VERSION 2.0.2,
 # CURRENT_PROJECT_VERSION made of it as the versionCode (2.0.2 -> 20002; with a rebuild: 20002.1), given to
@@ -36,10 +38,26 @@ REBUILD="$1"
 
 VERSION=$(./version.sh)
 BUILD=$(echo "$VERSION" | awk -F. '{ printf "%d", $1 * 10000 + $2 * 100 + $3 }')
+OUT=ios/build/release
+if [ -z "$REBUILD" ] && [ -d "$OUT/$XCODE-$VERSION-$BUILD.xcarchive" ]; then
+    # this version archived already: the last rebuild archived (-e: that one; else the next)
+    LAST=0
+    for archive in "$OUT/$XCODE-$VERSION-$BUILD".*.xcarchive; do
+        [ -d "$archive" ] || continue
+        n=${archive%.xcarchive}
+        n=${n##*.}
+        [[ "$n" =~ ^[0-9]+$ ]] && [ "$n" -gt "$LAST" ] && LAST=$n
+    done
+    if [ $EXPORT_ONLY = 1 ]; then
+        [ $LAST -gt 0 ] && REBUILD=$LAST
+    else
+        REBUILD=$((LAST + 1))
+        echo "$VERSION archived before (last rebuild: $LAST): this one as rebuild $REBUILD"
+    fi
+fi
 [ -n "$REBUILD" ] && BUILD="$BUILD.$REBUILD"
 echo "$APP $VERSION ($BUILD)"
 
-OUT=ios/build/release
 ARCHIVE=$OUT/$XCODE-$VERSION-$BUILD.xcarchive
 EXPORT=$OUT/export
 rm -rf "$EXPORT"

@@ -1,3 +1,21 @@
+ag-cute-music (2.2.9) unstable; urgency=medium
+
+  * Bug fixes
+
+ -- AG Projects <support@ag-projects.com>  Mon, 14 Dec 2026 19:28:45 +0000
+
+ag-cute-music (2.2.8) unstable; urgency=medium
+
+  * Bug fixes
+
+ -- AG Projects <support@ag-projects.com>  Mon, 14 Dec 2026 16:28:23 -0300
+
+ag-cute-music (2.2.7) unstable; urgency=medium
+
+  * Volume knob: one-finger slide around it; plays the phone's own copy of NAS songs
+
+ -- AG Projects <support@ag-projects.com>  Mon, 14 Dec 2026 16:16:50 -0300
+
 ag-cute-music (2.2.5) unstable; urgency=medium
 
   * Mobile: the amplifier's volume knob under the VU meter alone (Settings), turned with two fingers, with haptic notches

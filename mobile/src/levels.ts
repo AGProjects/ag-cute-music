@@ -7,15 +7,18 @@ import TrackPlayer from 'react-native-track-player';
 import {
   followed,
   followedLevelsJson,
+  knownLibraries,
+  players_,
+  refOf,
   followedPosition,
   useFollowed,
 } from './follow';
 import { useNowPlaying, useNowTrack } from './now';
 
-import { isLocal, localLevels } from './local';
+import { isLocal, localLevels, sameSong } from './local';
 import { savedEntry, savedLevels } from './saved';
 import { QueuedTrack, libraryOf } from './player';
-import { withClient } from './protocol';
+import { Library, withClient } from './protocol';
 
 export type Levels = {
   interval: number; // ms a frame
@@ -59,7 +62,82 @@ function toLevels(data: any): Levels | null {
     : null;
 }
 
-// From the library on the LAN (GET /levels), or worked out on the phone for its own songs (local.ts)
+// A library's levels of its song (GET /levels: worked out there ahead), null when it has none or is not reached
+// (away from home: not waited for long)
+async function libraryLevels(
+  library: Library,
+  rel: string,
+): Promise<any | null> {
+  if (!library.endpoints.includes('levels')) {
+    return null;
+  }
+  return getJson(
+    withClient(`${library.address}/levels?path=${encodeURIComponent(rel)}`),
+    4000,
+  );
+}
+
+async function getJson(url: string, timeout: number): Promise<any | null> {
+  const abort = new AbortController();
+  const timer = setTimeout(() => abort.abort(), timeout);
+  try {
+    const response = await fetch(url, { signal: abort.signal });
+    return response.ok ? await response.json() : null;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// The phone's own song: its levels from a library on the LAN that has it too, worked out there already (the song
+// it was played instead of, player.ts fromHere; else the same song in a library known; else an AG CuteMusic player
+// on the LAN that has it, found by its tags: GET /player/levels?ref=, cutemusic/sync.py; phones answer by index
+// only), else worked out here (some seconds a song, on a slow phone more)
+async function ownLevels(track: QueuedTrack): Promise<any | null> {
+  const origin = track.origin;
+  const originLibrary = origin ? libraryOf(origin) : undefined;
+  if (origin && originLibrary && !isLocal(originLibrary)) {
+    const data = await libraryLevels(originLibrary, origin.rel);
+    if (data) {
+      return data;
+    }
+  }
+  for (const library of knownLibraries()) {
+    if (
+      library === originLibrary ||
+      isLocal(library) ||
+      library.kind === 'saved' ||
+      !library.endpoints.includes('levels') ||
+      !library.tracks
+    ) {
+      continue;
+    }
+    const same = library.tracks.find(t => sameSong(track.source, t));
+    if (same) {
+      const data = await libraryLevels(library, same.rel);
+      if (data) {
+        console.log(`[levels] ${track.title}: from ${library.name}`);
+        return data;
+      }
+    }
+  }
+  const ref = JSON.stringify(refOf(libraryOf(track), track.source));
+  for (const player of players_()) {
+    const data = await getJson(
+      `${player.address}/player/levels?ref=${encodeURIComponent(ref)}`,
+      8000,
+    );
+    if (data) {
+      console.log(`[levels] ${track.title}: from the player ${player.name}`);
+      return data;
+    }
+  }
+  return localLevels(track.source);
+}
+
+// From the library on the LAN (GET /levels), or for the phone's own songs from one that has them too, else worked
+// out on the phone (local.ts)
 // A queued song's levels as their JSON (/levels'), for the players following this phone (server.ts): from the
 // phone (its own songs, the saved ones) or the song's library
 export async function rawLevels(track: QueuedTrack): Promise<any | null> {
@@ -70,20 +148,12 @@ export async function rawLevels(track: QueuedTrack): Promise<any | null> {
   const savedFrom = library.kind === 'saved' ? library.savedFrom! : library.id;
   try {
     if (isLocal(library)) {
-      return await localLevels(track.source);
+      return await ownLevels(track);
     }
     if (savedEntry(savedFrom, track.rel) || library.kind === 'saved') {
       return await savedLevels(savedFrom, track.rel);
     }
-    if (!library.endpoints.includes('levels')) {
-      return null;
-    }
-    const response = await fetch(
-      withClient(
-        `${library.address}/levels?path=${encodeURIComponent(track.rel)}`,
-      ),
-    );
-    return response.ok ? await response.json() : null;
+    return await libraryLevels(library, track.rel);
   } catch {
     return null;
   }
@@ -101,20 +171,15 @@ export function fetchLevels(track: QueuedTrack): Promise<Levels | null> {
     const started = Date.now();
     const savedFrom =
       library.kind === 'saved' ? library.savedFrom! : library.id;
-    found = isLocal(library)
-      ? localLevels(track.source).then(toLevels)
-      : savedEntry(savedFrom, track.rel) || library.kind === 'saved'
-      ? savedLevels(savedFrom, track.rel).then(toLevels)
-      : library && library.endpoints.includes('levels')
-      ? fetch(
-          withClient(
-            `${library.address}/levels?path=${encodeURIComponent(track.rel)}`,
-          ),
-        )
-          .then(r => (r.ok ? r.json() : null))
-          .then(toLevels)
-          .catch(() => null)
-      : Promise.resolve(null);
+    found = (
+      isLocal(library)
+        ? ownLevels(track)
+        : savedEntry(savedFrom, track.rel) || library.kind === 'saved'
+        ? savedLevels(savedFrom, track.rel)
+        : libraryLevels(library, track.rel)
+    )
+      .then(toLevels)
+      .catch(() => null);
     found.then(levels =>
       console.log(
         levels

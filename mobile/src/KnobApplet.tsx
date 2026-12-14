@@ -1,8 +1,8 @@
 // Portrait: the Amplifier's VOLUME knob (Amp.tsx) on a square plate of its own, the size of the cover, under the VU
 // meter when that is shown alone (Settings…: Show amp volume knob). Turned as a real knob: two fingers on it, rotated
 // clockwise to turn it up, or one-handed: one finger (the thumb) slid along its rim as on a real one, clockwise to
-// turn it up: on its left up, on its right down, above it to the right, under it to the left (the plate's size the
-// knob's whole sweep); MUTE in its corner. A tap (one finger, not moved) goes to the next views, as on the cover and
+// turn it up: on its left up, on its right down, above it to the right (under it, as on the side it is on; the
+// plate's size the knob's whole sweep); MUTE in its corner. A tap (one finger, not moved) goes to the next views, as on the cover and
 // the VU meter; no swipe to other views on it. A tick felt at each notch (NOTCHES over the sweep), a firmer one at
 // its ends (haptics.ts).
 
@@ -56,11 +56,12 @@ function readingOf(
 }
 
 // One finger: the way it slides that turns the knob clockwise, by where it starts from the knob's centre (dx, dy):
-// beside it, along y (left: up, right: down); above or under it, along x (above: right, under: left)
+// above it, along x (right); elsewhere, beside it along y (left: up, right: down), under it too (a slide sideways
+// there makes no sense: its side's)
 function slideOf(dx: number, dy: number): { axis: 'x' | 'y'; sign: number } {
-  return Math.abs(dx) >= Math.abs(dy)
-    ? { axis: 'y', sign: dx > 0 ? 1 : -1 }
-    : { axis: 'x', sign: dy < 0 ? 1 : -1 };
+  return dy < 0 && -dy > Math.abs(dx)
+    ? { axis: 'x', sign: 1 }
+    : { axis: 'y', sign: dx > 0 ? 1 : -1 };
 }
 
 export function KnobApplet({

@@ -22,6 +22,29 @@ PODS:
     - ReactCommon/turbomodule/core
     - ReactNativeDependencies
     - Yoga
+  - ag-haptics (0.1.0):
+    - hermes-engine
+    - RCTRequired
+    - RCTTypeSafety
+    - React-bridging
+    - React-Core
+    - React-Core-prebuilt
+    - React-cxxstableapi
+    - React-debug
+    - React-Fabric
+    - React-featureflags
+    - React-graphics
+    - React-ImageManager
+    - React-jsi
+    - React-NativeModulesApple
+    - React-RCTFabric
+    - React-renderercss
+    - React-rendererdebug
+    - React-utils
+    - ReactCodegen
+    - ReactCommon/turbomodule/core
+    - ReactNativeDependencies
+    - Yoga
   - ag-media-library (0.1.0):
     - hermes-engine
     - RCTRequired
@@ -2125,6 +2148,7 @@ PODS:
 
 DEPENDENCIES:
   - ag-audio-output (from `../node_modules/ag-audio-output`)
+  - ag-haptics (from `../node_modules/ag-haptics`)
   - ag-media-library (from `../node_modules/ag-media-library`)
   - ag-noise-meter (from `../node_modules/ag-noise-meter`)
   - ag-player-server (from `../node_modules/ag-player-server`)
@@ -2232,6 +2256,8 @@ SPEC REPOS:
 EXTERNAL SOURCES:
   ag-audio-output:
     :path: "../node_modules/ag-audio-output"
+  ag-haptics:
+    :path: "../node_modules/ag-haptics"
   ag-media-library:
     :path: "../node_modules/ag-media-library"
   ag-noise-meter:
@@ -2432,6 +2458,7 @@ EXTERNAL SOURCES:
 
 SPEC CHECKSUMS:
   ag-audio-output: cc28a670cae458ea76c47bf0ec39e10941b40f64
+  ag-haptics: 0c82ceda338cfd023f5ca936e89347663d172692
   ag-media-library: d4148699894ea69b132a38fdfd8be6cb54b89bbd
   ag-noise-meter: be5325efd6832bde5208d60fafe098034b87549b
   ag-player-server: ce1c81e3de358d066a30234f9518ef22135b94fb
