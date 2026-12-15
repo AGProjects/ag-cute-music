@@ -41,7 +41,7 @@ jobs:
           PYTHON: python
         run: windows\make-standalone.ps1
 
-      - uses: actions/upload-artifact@v5
+      - uses: actions/upload-artifact@v7
         with:
           name: AG-CuteMusic-windows
           path: |
@@ -84,7 +84,7 @@ jobs:
           if (-not $alive) { throw 'the app did not stay running (see the logs in AG-CuteMusic-windows-trial)' }
           if ($title -notlike '*AG CuteMusic*') { throw "no AG CuteMusic window, the one up: '$title' (see screenshot.png)" }
 
-      - uses: actions/upload-artifact@v5
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: AG-CuteMusic-windows-trial
