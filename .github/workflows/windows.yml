@@ -102,6 +102,10 @@ jobs:
           $version = [regex]::Match((Get-Content cutemusic\__init__.py -Raw), "(?m)^__version__ = '(.*)'").Groups[1].Value
           $tag = if ($env:GITHUB_REF_TYPE -eq 'tag') { $env:GITHUB_REF_NAME } else { "v$version" }
           $files = Get-ChildItem dist\AG-CuteMusic-*-setup.exe, dist\AG-CuteMusic-*-windows.zip | ForEach-Object FullName
+          # the installer also under a name without the version, for a link that stays: releases/latest/download/AG-CuteMusic-setup.exe
+          # (the app's updater takes only the one with the version: WINDOWS_SETUP in cutemusic/updater.py)
+          Copy-Item "dist\AG-CuteMusic-$version-setup.exe" dist\AG-CuteMusic-setup.exe -ErrorAction Stop
+          $files = @($files) + (Get-Item dist\AG-CuteMusic-setup.exe).FullName
           # the notes: debian/changelog's entry of this version (its bullets: what the app's update dialog shows)
           $entry = @(); $inside = $false
           foreach ($line in Get-Content debian\changelog) {
