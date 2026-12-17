@@ -21,10 +21,13 @@ import {
   UNKNOWN_GENRE,
   Node,
   buildTree,
+  compilationsOf,
+  fewSongsArtists,
   filterTracks,
   genresOf,
   uniqueTracks,
 } from './library';
+import { SHOWN, Shown } from './compilations';
 import { enqueue, isShuffle, playTracks } from './player';
 import {
   Library,
@@ -184,6 +187,23 @@ export function Browser({
   const [genres, setGenres] = useState<Set<string>>(new Set());
   // Memos: this device's voice memos alone (the Recorder's, My Memos), shown when the library has some
   const [memosOnly, setMemosOnly] = useState(false);
+  // the compilations (compilations.ts): grouped (each one album), hidden, or only them
+  const [compilations, setCompilations] = useState<Shown>('grouped');
+  useEffect(() => {
+    settings
+      .get<Shown>('browser/compilations', 'grouped')
+      .then(
+        s =>
+          !revealing.current &&
+          SHOWN.some(([k]) => k === s) &&
+          setCompilations(s),
+      );
+  }, []);
+  const chooseCompilations = (s: Shown) => {
+    ui('compilations', s);
+    setCompilations(s);
+    settings.set('browser/compilations', s);
+  };
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   // while filtering: the groups the user opened or closed against what the filter opens by itself
   const [flipped, setFlipped] = useState<Set<string>>(new Set());
@@ -234,15 +254,29 @@ export function Browser({
     [library.tracks],
   );
   const allGenres = useMemo(() => genresOf(tracks), [tracks]);
+  const compiled = useMemo(() => compilationsOf(tracks), [tracks]);
+  const few = useMemo(
+    () => fewSongsArtists(tracks, compiled),
+    [tracks, compiled],
+  );
+  // (a library without any is shown whole, whatever was chosen)
+  const comps: Shown = compiled.size ? compilations : 'grouped';
   const shown = useMemo(() => {
-    const filtered = filterTracks(tracks, {
+    const some =
+      comps === 'grouped'
+        ? tracks
+        : tracks.filter(t => compiled.has(t.rel) === (comps === 'only'));
+    const filtered = filterTracks(some, {
       text,
       genres,
       colors: new Set<string>(),
     });
     return memosOnly ? filtered.filter(isMemo) : filtered;
-  }, [tracks, text, genres, memosOnly]);
-  const roots = useMemo(() => buildTree(shown, mode), [shown, mode]);
+  }, [tracks, text, genres, memosOnly, compiled, comps]);
+  const roots = useMemo(
+    () => buildTree(shown, mode, compiled, comps, few),
+    [shown, mode, compiled, comps, few],
+  );
 
   // the play bar's Artist / Album / Year / Song: no filter, its grouping, the way down opened, scrolled to and lit
   useEffect(() => {
@@ -265,7 +299,17 @@ export function Browser({
       ui('reveal', `${reveal.what}: not in ${library.name}`);
       return;
     }
-    const ids = revealPath(buildTree(tracks, m), wanted.rel, reveal.what);
+    // (the compilations as chosen, unless that hides it)
+    const hides =
+      comps !== 'grouped' && compiled.has(wanted.rel) !== (comps === 'only');
+    if (hides) {
+      chooseCompilations('grouped');
+    }
+    const ids = revealPath(
+      buildTree(tracks, m, compiled, hides ? 'grouped' : comps, few),
+      wanted.rel,
+      reveal.what,
+    );
     if (!ids.length) {
       return;
     }
@@ -273,7 +317,7 @@ export function Browser({
     setExpanded(new Set(ids));
     setScrollTo(target);
     setFlash(target);
-  }, [reveal, tracks, library.name]);
+  }, [reveal, tracks, compiled, comps, few, library.name]);
   useEffect(() => {
     if (!flash) {
       return;
@@ -691,6 +735,34 @@ export function Browser({
             >
               Memos
             </Text>
+          </Pressable>
+        )}
+        {compiled.size > 0 && (
+          <Pressable
+            onPress={() =>
+              showActions(
+                'Compilations',
+                SHOWN.map(([s, label]) => ({
+                  text: label,
+                  checked: s === compilations,
+                  onPress: () => chooseCompilations(s),
+                })),
+              )
+            }
+            style={[
+              styles.genresButton,
+              {
+                backgroundColor: comps !== 'grouped' ? p.highlight : p.button,
+              },
+            ]}
+            accessibilityRole="button"
+            accessibilityLabel="Compilations"
+          >
+            <Icon
+              name="disc"
+              size={17}
+              color={comps !== 'grouped' ? p.highlightedText : p.text}
+            />
           </Pressable>
         )}
       </View>

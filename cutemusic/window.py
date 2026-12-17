@@ -4507,6 +4507,8 @@ class MainWindow(QMainWindow):
         self.tabs.setCurrentWidget(self.browser)
         if browser.filter.text():
             browser.filter.clear()
+        if browser.compilations.state == 'only':        # (the recordings are none)
+            browser.compilations.set_state('grouped')
         if not browser.genres.select_only(genre):
             browser.status.setText(f'No {genre} recordings yet')
         track = next((track for track in self.local_tracks if track.path == path), None) if path else None

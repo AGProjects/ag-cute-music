@@ -1,5 +1,6 @@
 // The library as a tree, by year, artist, album or folder, as the desktop's browser builds it (cutemusic/browser.py).
 
+import { Compiled, Shown, VARIOUS, findCompilations } from './compilations';
 import { MARKERS } from './theme';
 import { Track, albumArtist, displayTitle, formatDuration } from './protocol';
 
@@ -115,23 +116,59 @@ const albumFolder = (t: Track) => {
   return DISC_FOLDER.test(basename(folder)) ? dirname(folder) : folder;
 };
 
-function albums(tracks: Track[], how: 'year' | 'artist' | 'title'): Node[] {
+export const compilationsOf = (tracks: Track[]) =>
+  findCompilations(tracks, albumFolder, leadArtist);
+
+const NONE: Compiled = new Map();
+
+// The (lead) artists with 1 or 2 songs in the library, its compilations' aside, lowercase: together in one entry of
+// the artists. None when there is no other artist. (As the desktop's: cutemusic/browser.py FEW_ARTISTS)
+const FEW_SONGS = 2;
+const FEW_ARTISTS = 'Artists with 1–2 songs';
+export function fewSongsArtists(
+  tracks: Track[],
+  compiled: Compiled,
+): Set<string> {
+  const songs = new Map<string, number>();
+  for (const t of tracks) {
+    if (!compiled.has(t.rel)) {
+      const lead = lower(leadArtist(albumArtist(t)));
+      songs.set(lead, (songs.get(lead) || 0) + 1);
+    }
+  }
+  const few = [...songs].filter(([, n]) => n <= FEW_SONGS).map(([a]) => a);
+  return new Set(few.length < songs.size ? few : []);
+}
+
+function albums(
+  tracks: Track[],
+  how: 'year' | 'artist' | 'title' | 'compilation',
+  compiled: Compiled = NONE,
+): Node[] {
   const groups = new Map<string, Track[]>();
   for (const t of tracks) {
-    const key =
-      how === 'title'
-        ? `${lower(t.album || '')}\u0000${albumFolder(t)}`
-        : `${lower(albumArtist(t))}\u0000${lower(t.album || '')}`;
+    const whole = how !== 'year' && compiled.get(t.rel);
+    const key = whole
+      ? // a compilation: one album, by Various artists
+        how === 'artist'
+        ? `${lower(VARIOUS)}\u0000${whole.key}`
+        : whole.key
+      : how === 'title'
+      ? `${lower(t.album || '')}\u0000${albumFolder(t)}`
+      : `${lower(albumArtist(t))}\u0000${lower(t.album || '')}`;
     groups.set(key, [...(groups.get(key) || []), t]);
   }
   const keys = [...groups.keys()];
   const order = (k: string): any[] => {
-    const [a, b] = k.split('\u0000');
+    const [a, b, c] = k.split('\u0000');
+    if (how === 'compilation') {
+      return [a || '￿', b];
+    }
     if (how === 'title') {
       return [a || '￿', lower(albumArtist(groups.get(k)![0])), b];
     }
     if (how === 'artist') {
-      return [a, b];
+      return [a, b, c || ''];
     }
     return [groups.get(k)![0].year || 0, b];
   };
@@ -140,13 +177,14 @@ function albums(tracks: Track[], how: 'year' | 'artist' | 'title'): Node[] {
     const members = [...groups.get(k)!].sort(bySortKey);
     const first = members[0];
     let name = first.album || 'Unknown album';
-    if (how === 'title') {
+    const whole = compiled.get(first.rel);
+    if (how === 'compilation') {
+      name += whole?.year ? ` (${whole.year})` : '';
+    } else if (how === 'title') {
       const names = new Set(members.map(t => lower(albumArtist(t))));
-      name = `${name} – ${
-        names.size === 1 ? albumArtist(first) : 'Various artists'
-      }`;
+      name = `${name} – ${names.size === 1 ? albumArtist(first) : VARIOUS}`;
     } else if (how === 'artist') {
-      name = `${albumArtist(first)} – ${name}`;
+      name = `${whole ? VARIOUS : albumArtist(first)} – ${name}`;
     } else if (first.year) {
       name = `${name} (${first.year})`;
     }
@@ -162,7 +200,25 @@ function albums(tracks: Track[], how: 'year' | 'artist' | 'title'): Node[] {
   });
 }
 
-function artists(tracks: Track[]): Node[] {
+// compiled: the compilations' songs, shown again under the artists listed here, the last there (On compilations; not
+// among the artist's own songs, so they are not played twice)
+function artists(tracks: Track[], compiled: Track[], few: Set<string>): Node[] {
+  const also = new Map<string, Track[]>();
+  for (const t of compiled) {
+    const key = lower(leadArtist(t.artist || albumArtist(t)));
+    also.set(key, [...(also.get(key) || []), t]);
+  }
+  const onCompilations = (key: string): Node[] => {
+    const songs = playOrder(also.get(key) || []);
+    if (!songs.length) {
+      return [];
+    }
+    const nodes = songs.map(t => ({
+      ...song(t, songs),
+      name: `${displayTitle(t)}  (${t.album || 'Unknown album'})`,
+    }));
+    return [group('On compilations', songs, nodes, songs)];
+  };
   const byArtist = new Map<string, [string, Track[]]>();
   for (const t of tracks) {
     const key = lower(albumArtist(t));
@@ -192,10 +248,13 @@ function artists(tracks: Track[]): Node[] {
     }
   }
   entries.sort((a, b) => cmp([a[0]], [b[0]]));
-  return entries.map(([sortKey_, name, keys, grouped]) => {
+  const nodeOf = ([sortKey_, name, keys, grouped]: (typeof entries)[0]) => {
     if (!grouped) {
       const members = byArtist.get(keys[0])![1];
-      return group(name, members, albums(members, 'year'));
+      return group(name, members, [
+        ...albums(members, 'year'),
+        ...onCompilations(lower(leadArtist(name))),
+      ]);
     }
     const members = keys.flatMap(k => byArtist.get(k)![1]);
     const subs = [...keys]
@@ -206,14 +265,29 @@ function artists(tracks: Track[]): Node[] {
         const [subName, subMembers] = byArtist.get(k)!;
         return group(subName, subMembers, albums(subMembers, 'year'));
       });
-    return group(name, members, subs);
-  });
+    return group(name, members, [...subs, ...onCompilations(sortKey_)]);
+  };
+  const isFew = (name: string) => few.has(lower(leadArtist(name)));
+  const small = entries.filter(([, name]) => isFew(name)).map(nodeOf);
+  const others = entries.filter(([, name]) => !isFew(name)).map(nodeOf);
+  return small.length
+    ? [
+        group(
+          FEW_ARTISTS,
+          small.flatMap(n => n.tracks),
+          small,
+        ),
+        ...others,
+      ]
+    : others;
 }
 
-function years(tracks: Track[]): Node[] {
+function years(tracks: Track[], compiled: Compiled): Node[] {
   const groups = new Map<number, Track[]>();
   for (const t of tracks) {
-    groups.set(t.year || 0, [...(groups.get(t.year || 0) || []), t]);
+    // (a compilation whole in its year, not each song in the one it first came out)
+    const year = compiled.get(t.rel)?.year ?? (t.year || 0);
+    groups.set(year, [...(groups.get(year) || []), t]);
   }
   return [...groups.keys()]
     .sort((a, b) => b - a)
@@ -222,7 +296,7 @@ function years(tracks: Track[]): Node[] {
       return group(
         year ? String(year) : 'Unknown year',
         members,
-        albums(members, 'artist'),
+        albums(members, 'artist', compiled),
       );
     });
 }
@@ -275,14 +349,38 @@ function folders(tracks: Track[]): Node[] {
   return root.node.children!;
 }
 
-export function buildTree(tracks: Track[], mode: Mode): Node[] {
+// compiled: the library's compilations (compilationsOf, the whole library's); shown: them alone (only), without an
+// entry over them; few: the artists with 1 or 2 songs (fewSongsArtists, the whole library's)
+export function buildTree(
+  tracks: Track[],
+  mode: Mode,
+  compiled: Compiled = NONE,
+  shown: Shown = 'grouped',
+  few: Set<string> = new Set(),
+): Node[] {
   switch (mode) {
     case 'year':
-      return years(tracks);
-    case 'artist':
-      return artists(tracks);
+      return years(tracks, compiled);
+    case 'artist': {
+      const songs = tracks.filter(t => compiled.has(t.rel));
+      if (!songs.length) {
+        return artists(tracks, [], few);
+      }
+      const whole = albums(songs, 'compilation', compiled);
+      if (shown === 'only') {
+        return whole;
+      }
+      return [
+        group('Compilations', songs, whole),
+        ...artists(
+          tracks.filter(t => !compiled.has(t.rel)),
+          songs,
+          few,
+        ),
+      ];
+    }
     case 'album':
-      return albums(tracks, 'title');
+      return albums(tracks, 'title', compiled);
     default:
       return folders(tracks);
   }

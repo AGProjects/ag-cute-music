@@ -5,13 +5,13 @@ import os
 import re
 
 from PyQt6.QtCore import QPoint, QRect, QRectF, QSize, Qt, QTimer, pyqtSignal
-from PyQt6.QtGui import QAction, QColor, QFont, QKeySequence, QPalette
+from PyQt6.QtGui import QAction, QActionGroup, QColor, QFont, QKeySequence, QPalette
 from PyQt6.QtWidgets import QWidgetAction
 from PyQt6.QtWidgets import QSizePolicy, QStyle, QStyleOptionButton, QStyleOptionToolButton
 from PyQt6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup, QFrame, QHBoxLayout, QLabel, QLayout,
                              QLineEdit, QMenu, QPushButton, QScrollArea, QStyledItemDelegate, QToolButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
-from cutemusic import colors as markers, util
+from cutemusic import colors as markers, compilations, util
 from cutemusic.icons import set_line_icon
 from cutemusic.library import AUDIO_EXTENSIONS, file_time, unique_tracks
 from cutemusic.style import make_segmented
@@ -58,6 +58,9 @@ def _push_button_width(button, label):
     return button.style().sizeFromContents(QStyle.ContentsType.CT_PushButton, option, QSize(width, height), button).width()
 
 
+FEW_SONGS = 2               # an artist with no more songs than this is under FEW_ARTISTS (Artist view)
+FEW_ARTISTS = 'Artists with 1–2 songs'
+ON_COMPILATIONS = 'On compilations'         # under an artist with albums too (Artist view)
 MODES = [('year', 'Year'), ('artist', 'Artist'), ('album', 'Album'), ('folder', 'Folder')]
 UNKNOWN_GENRE = 'Unknown genre'
 TRACK = Qt.ItemDataRole.UserRole          # a track item: its Track
@@ -464,6 +467,48 @@ class _GenreButton(QToolButton):
         self.setToolTip(('Genre filter on: ' + ', '.join(names) + ' (click to change)') if names else 'Filter by genre')
 
 
+class _CompilationsButton(QToolButton):
+    """The compilations (compilations.py): grouped (each one album, not an entry per artist), hidden, or only them;
+    kept in the settings. changed() when chosen. Red when some songs are left out, as the genres'."""
+
+    STATES = [('grouped', 'Compilations grouped'), ('hidden', 'Hide compilations'), ('only', 'Only compilations')]
+
+    changed = pyqtSignal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
+        set_line_icon(self, 'album')
+        self.setIconSize(QSize(16, 16))
+        state = util.settings().value('browser/compilations', 'grouped', type=str)
+        self.state = state if state in dict(self.STATES) else 'grouped'
+        menu = QMenu(self)
+        group = QActionGroup(menu)
+        self._actions = {}
+        for key, label in self.STATES:
+            action = self._actions[key] = menu.addAction(label, lambda key=key: self.set_state(key))
+            action.setCheckable(True)
+            group.addAction(action)
+        self.setMenu(menu)
+        self._show()
+
+    def set_state(self, state, notify=True):
+        if state == self.state:
+            return
+        self.state = state
+        util.settings().setValue('browser/compilations', state)
+        self._show()
+        if notify:
+            self.changed.emit()
+
+    def _show(self):
+        self._actions[self.state].setChecked(True)
+        self.setToolTip(dict(self.STATES)[self.state] + ' (click to change)')
+        self.setStyleSheet('QToolButton { border: 1.5px solid #ff3b30; border-radius: 5px; padding: 1px 4px; }'
+                           if self.state != 'grouped' else '')
+
+
 class _SourceButton(QToolButton):
     """Whose library is shown: this computer's, or one shared on the LAN (sharing.py). chosen(library dict, or None
     for this computer's); connect_to() for Connect to a library... (by its address)."""
@@ -677,6 +722,8 @@ class Browser(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.tracks = []
+        self.compiled = {}              # {path: (key, year)}: the songs on compilations (compilations.py)
+        self.few = set()                # the (lead) artists with 1 or 2 songs, lowercase (FEW_ARTISTS)
         self.root = ''
         self.remote_write = False       # the library on the LAN shown lets this computer change its songs (/info: write)
         self.may_add = lambda: False    # files may be added to the library shown (the window says)
@@ -693,6 +740,9 @@ class Browser(QWidget):
         search = QHBoxLayout()      # the genres (several at a time) and the words searched for: both narrow the tree
         self.genres = _GenreButton()
         search.addWidget(self.genres)
+        self.compilations = _CompilationsButton()       # (shown when the library has some)
+        self.compilations.hide()
+        search.addWidget(self.compilations)
         # the color markers: the songs with any of those ticked (none ticked: all), with the genres and the words
         self.colors = markers.ColorRow(spacing=0)
         self.colors.setToolTip('Only the songs with these colors (any of them)')
@@ -769,6 +819,7 @@ class Browser(QWidget):
         mode = util.settings().value('browser/mode', 'artist', type=str)
         self.mode.setCurrentIndex(max(0, self.mode.findData(mode if mode in dict(MODES) else 'artist')))
         self.genres.changed.connect(self.rebuild)
+        self.compilations.changed.connect(self.rebuild)
         self.colors.toggled.connect(self._colors_changed)
         self.mode.currentIndexChanged.connect(self._mode_changed)
         self._filter_timer = QTimer(self, singleShot=True, interval=200)
@@ -826,16 +877,36 @@ class Browser(QWidget):
         self.tracks = tracks
         self.root = root
         self.genres.set_genres({genre for track in tracks for genre in (track.get('genres') or [UNKNOWN_GENRE])})
+        self._find_compilations()
         self.rebuild()
 
     def tags_changed(self):
         """Songs' tags edited in place (Edit metadata..., Rename...): the genres offered as they are now (a genre
         new or gone), the tree drawn again."""
         self.genres.set_genres({genre for track in self.tracks for genre in (track.get('genres') or [UNKNOWN_GENRE])})
+        self._find_compilations()
         self.rebuild()
 
+    def _find_compilations(self):
+        """In the whole library, whatever is searched for; not in the Negatives tab (its groups are by owner)."""
+        self.compiled = {} if self.owners else compilations.find(self.tracks, str(self.root or ''), _album_group_key, _lead_artist)
+        self.compilations.setVisible(bool(self.compiled))
+        songs = {}          # (of the whole library too: an artist does not move there as one searches)
+        for track in self.tracks if not self.owners else ():
+            if track.path not in self.compiled:
+                lead = _lead_artist(track.album_artist).lower()
+                songs[lead] = songs.get(lead, 0) + 1
+        self.few = {lead for lead, count in songs.items() if count <= FEW_SONGS}
+        if len(self.few) == len(songs):     # (no other artist: nothing to keep them apart from)
+            self.few = set()
+
+    def _compilations_state(self):
+        """grouped, hidden or only; a library without compilations is shown whole whatever was chosen."""
+        return self.compilations.state if self.compiled else 'grouped'
+
     def has_filters(self):
-        return bool(self.filter.text() or self.genres.selected or self.colors.checked())
+        return bool(self.filter.text() or self.genres.selected or self.colors.checked() or
+                    self._compilations_state() != 'grouped')
 
     def _colors_changed(self, name=None, on=None):
         util.settings().setValue('browser/colors', [name for name in markers.NAMES if name in self.colors.checked()])
@@ -848,6 +919,7 @@ class Browser(QWidget):
         self.filter.blockSignals(False)
         self._filter_timer.stop()
         self.genres.clear(notify=False)
+        self.compilations.set_state('grouped', notify=False)
         if self.colors.checked():
             self.colors.set_checked(set())
             util.settings().setValue('browser/colors', [])
@@ -858,6 +930,7 @@ class Browser(QWidget):
         scrolled), for restore_view_state(): the TAPES button's way back."""
         item = self.tree.currentItem()
         return {'filter': self.filter.text(), 'genres': set(self.genres.selected), 'colors': set(self.colors.checked()),
+                'compilations': self.compilations.state,
                 'expanded': self._expanded_paths(), 'current': self._item_path(item) if item is not None else None,
                 'selected': [self._item_path(item) for item in self.tree.selectedItems()],
                 'scroll': self.tree.verticalScrollBar().value()}
@@ -872,6 +945,7 @@ class Browser(QWidget):
             self.genres._save()
             self.genres._fill()
             self.genres._label()
+        self.compilations.set_state(state['compilations'], notify=False)
         if set(self.colors.checked()) != state['colors']:
             self.colors.set_checked(state['colors'])
             util.settings().setValue('browser/colors', [name for name in markers.NAMES if name in state['colors']])
@@ -944,6 +1018,9 @@ class Browser(QWidget):
         words = self.filter.text().lower().split()
         genres = {genre.lower() for genre in self.genres.selected}
         tracks = self.tracks
+        shown = self._compilations_state()
+        if shown != 'grouped':
+            tracks = [track for track in tracks if (track.path in self.compiled) == (shown == 'only')]
         if genres:
             tracks = [track for track in tracks if genres & {g.lower() for g in (track.get('genres') or [UNKNOWN_GENRE])}]
         colors = self.colors.checked()
@@ -990,7 +1067,7 @@ class Browser(QWidget):
                 item.setSelected(True)
         self.tree.verticalScrollBar().setValue(scrolled)
         self.tree.setUpdatesEnabled(True)
-        albums = len({_album_group_key(track) for track in tracks})
+        albums = len({self._whole_album_key(track) for track in tracks})
         total = sum(track.get('duration') or 0 for track in tracks)
         self.status.setText(f'{len(tracks)} tracks, {albums} albums, {_duration(total)}' if tracks else
                             ('Nothing matches' if self.tracks else f'No music in {self.root}'))
@@ -1012,12 +1089,20 @@ class Browser(QWidget):
         if mode == 'year':
             groups = {}
             for track in tracks:
-                groups.setdefault(track.get('year') or 0, []).append(track)
+                # (a compilation whole in its year, not each song in the one it first came out)
+                year = self.compiled[track.path][1] if track.path in self.compiled else track.get('year') or 0
+                groups.setdefault(year, []).append(track)
             for year in sorted(groups, reverse=True):
                 members = groups[year]
                 self._add_albums(self._group(parent, str(year) if year else 'Unknown year', members), members, with_artist=True)
         elif mode == 'artist':
-            self._add_artists(parent, tracks)
+            compiled = [track for track in tracks if track.path in self.compiled]
+            if self._compilations_state() == 'only':
+                self._add_compilations(parent, compiled)
+                return
+            if compiled:
+                self._add_compilations(self._group(parent, 'Compilations', compiled), compiled)
+            self._add_artists(parent, [track for track in tracks if track.path not in self.compiled], compiled)
         elif mode == 'album':
             self._add_albums(parent, tracks, by_title=True)
         else:
@@ -1046,9 +1131,37 @@ class Browser(QWidget):
         """By album (artist, year, album), then disc and track number."""
         return sorted(tracks, key=lambda t: (t.album_artist.lower(), t.get('year') or 0, (t.get('album') or '').lower()) + t.sort_key())
 
-    def _add_artists(self, parent, tracks):
+    def _whole_album_key(self, track):
+        """_album_group_key, a compilation spread over its artists' folders one album too."""
+        return self.compiled[track.path][0] if track.path in self.compiled else _album_group_key(track)
+
+    def _add_compilations(self, parent, tracks):
+        """Each compilation, by title, with its songs."""
+        albums = {}
+        for track in tracks:
+            albums.setdefault(self.compiled[track.path][0], []).append(track)
+        for key in sorted(albums, key=lambda key: (key[0] or '\uffff', key[1])):
+            year = self.compiled[albums[key][0].path][1]
+            self._add_album(parent, albums[key], lambda first: (first.get('album') or 'Unknown album') + (f' ({year})' if year else ''))
+
+    def _add_artists(self, parent, tracks, compiled=()):
         """An artist, its albums, their tracks. Artists starting with the same one (Diana Krall, Diana Krall & Tony
-        Bennett, Diana Krall feat. X) go under it, one level down; alone (Simon & Garfunkel) an artist stays as is."""
+        Bennett, Diana Krall feat. X) go under it, one level down; alone (Simon & Garfunkel) an artist stays as is.
+        compiled: the songs on compilations, shown again under the artists listed here, the last there (On
+        compilations; not among their own songs, so they are not played twice). The artists with 1 or 2 songs in
+        the library (self.few) are together in one entry, first."""
+        also = {}
+        for track in compiled:
+            also.setdefault(_lead_artist(track.get('artist') or track.album_artist).lower(), []).append(track)
+
+        def on_compilations(item, key):
+            if also.get(key):
+                group = self._group(item, ON_COMPILATIONS, also[key])
+                for track in group.data(0, TRACKS):
+                    self._add_track(group, track, group.data(0, TRACKS))
+                    song = group.child(group.childCount() - 1)
+                    song.setText(0, f'{track.display_title}  ({track.get("album") or "Unknown album"})')
+
         artists = {}
         for track in tracks:
             artists.setdefault(track.album_artist.lower(), (track.album_artist, []))[1].append(track)
@@ -1063,46 +1176,59 @@ class Browser(QWidget):
                 entries.append((lead_key, exact, keys, True))
             else:
                 entries.append((keys[0], artists[keys[0]][0], keys, False))
+        few = [track for key, (name, members) in artists.items() if _lead_artist(name).lower() in self.few for track in members]
+        few_item = self._group(parent, FEW_ARTISTS, few) if few else None
         for sort_key, name, keys, grouped in sorted(entries):
+            under = few_item if _lead_artist(name).lower() in self.few else parent
             if not grouped:
                 members = artists[keys[0]][1]
-                self._add_albums(self._group(parent, name, members), members)
+                item = self._group(under, name, members)
+                self._add_albums(item, members)
+                on_compilations(item, _lead_artist(name).lower())
                 continue
             members = [track for key in keys for track in artists[key][1]]
-            group = self._group(parent, name, members)
+            group = self._group(under, name, members)
             group.setToolTip(0, f'{name}: {len(keys)} artists, {len(members)} tracks')
             # the lead artist alone first, then the others by name
             for key in sorted(keys, key=lambda key: (key != sort_key, key)):
                 sub_name, sub_members = artists[key]
                 self._add_albums(self._group(group, sub_name, sub_members), sub_members)
+            on_compilations(group, sort_key)
 
     def _add_albums(self, parent, tracks, with_artist=False, by_title=False):
         """The albums of tracks under parent: by year (under an artist), by artist (with_artist: "Artist – Album") or
         by title (by_title, the Album view: "Album – Artist")."""
         albums = {}
         for track in tracks:
-            albums.setdefault(_album_group_key(track) if by_title else _album_key(track), []).append(track)
+            key = self._whole_album_key(track) if by_title else _album_key(track)
+            if with_artist and track.path in self.compiled:         # one album, by Various artists
+                key = (compilations.VARIOUS.lower(),) + self.compiled[track.path][0]
+            albums.setdefault(key, []).append(track)
         if by_title:
             order = lambda k: (k[0] or '\uffff', albums[k][0].album_artist.lower(), k[1])      # the albums without a name last
         elif with_artist:
-            order = lambda k: (k[0], k[1])
+            order = lambda k: k
         else:
             order = lambda k: (albums[k][0].get('year') or 0, k[1])
         for key in sorted(albums, key=order):
-            members = sorted(albums[key], key=lambda t: t.sort_key())
-            first = members[0]
-            name = first.get('album') or 'Unknown album'
-            if by_title:
-                artists = {t.album_artist.lower() for t in members}
-                name = f'{name} – {first.album_artist if len(artists) == 1 else "Various artists"}'
-            elif with_artist:
-                name = f'{first.album_artist} – {name}'
-            elif first.get('year'):
-                name = f'{name} ({first["year"]})'
-            album = self._group(parent, name, members, members)
-            album.setText(1, _duration(sum(t.get('duration') or 0 for t in members)))
-            for track in members:
-                self._add_track(album, track, members)
+            def name(first, members=albums[key]):
+                title = first.get('album') or 'Unknown album'
+                various = with_artist and first.path in self.compiled
+                if by_title:
+                    artists = {t.album_artist.lower() for t in members}
+                    return f'{title} – {first.album_artist if len(artists) == 1 else compilations.VARIOUS}'
+                if with_artist:
+                    return f'{compilations.VARIOUS if various else first.album_artist} – {title}'
+                return f'{title} ({first["year"]})' if first.get('year') else title
+            self._add_album(parent, albums[key], name)
+
+    def _add_album(self, parent, tracks, name):
+        """An album, its songs in their order; name(its first song): what it is called."""
+        members = sorted(tracks, key=lambda t: t.sort_key())
+        album = self._group(parent, name(members[0]), members, members)
+        album.setText(1, _duration(sum(t.get('duration') or 0 for t in members)))
+        for track in members:
+            self._add_track(album, track, members)
 
     def _add_track(self, parent, track, siblings):
         number = f'{track["track"]:02d}  ' if track.get('track') else ''
@@ -1323,13 +1449,13 @@ class Browser(QWidget):
         clicked = track
         if track is None and item is not None:      # an album's node (in the Artist view: its songs by that artist)
             members = item.data(0, TRACKS) or []
-            if members and len({_album_group_key(t) for t in members}) == 1 and members[0].get('album') and \
+            if members and len({self._whole_album_key(t) for t in members}) == 1 and members[0].get('album') and \
                     members[0].get('album').lower() in item.text(0).lower():
                 track = members[0]
         if track is not None and track.get('album'):
             # the whole album of the song, in its order (from the library, whatever view or search shows of it)
-            key = _album_group_key(track)
-            album = sorted((t for t in self.tracks if _album_group_key(t) == key), key=lambda t: t.sort_key())
+            key = self._whole_album_key(track)
+            album = sorted((t for t in self.tracks if self._whole_album_key(t) == key), key=lambda t: t.sort_key())
             menu.addSeparator()
             menu.addAction(f'Add album to queue ({len(album)} tracks)', lambda: self.queue.emit(album, False))
             if self.fill_playlist_menu is not None:
@@ -1407,6 +1533,8 @@ class Browser(QWidget):
             item = items.pop()
             for index in range(item.childCount()):
                 child = item.child(index)
+                if child.text(0) == ON_COMPILATIONS:        # (again under its artist: the compilation's own is meant)
+                    continue
                 found = child.data(0, TRACK)
                 if found is not None and found.path == track.path:
                     return child
@@ -1420,7 +1548,8 @@ class Browser(QWidget):
         while items:
             item = items.pop()
             for index in reversed(range(item.childCount())):
-                items.append(item.child(index))
+                if item.child(index).text(0) != ON_COMPILATIONS:
+                    items.append(item.child(index))
             other = item.data(0, TRACK) if item is not self.tree.invisibleRootItem() else None
             if other is None:
                 continue

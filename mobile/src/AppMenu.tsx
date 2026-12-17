@@ -5,7 +5,8 @@
 // Android (src/updater.ts), and About: the icon, the name, the version, what it is, who made it. The menu and the
 // About panel themselves: CuteMenu.tsx, the same file in AG CutePhotos.
 // Context aware: on the player, the song's own actions (App.tsx: useSongMenu: share, show in the library,
-// save to this phone, delete a recording...), under its title, and Play on…; in the browser, the app's menu alone.
+// save to this phone, delete a recording...), under its title, Play on…, and the player's volume knob (Settings…' own
+// switch, on or off from here too); in the browser, the app's menu alone.
 
 import React, { useEffect, useState } from 'react';
 import { NativeModules, Platform, ViewStyle } from 'react-native';
@@ -16,6 +17,7 @@ import { usePalette } from './theme';
 import { recorderAvailable } from './recorder';
 import { checkForUpdates, updatesAvailable } from './updater';
 import { choosePlayer, followedName } from './follow';
+import { setAmpKnob, useAmpKnob } from './settings';
 import { chooseHandoff } from './server';
 
 let showAbout: (() => void) | null = null;
@@ -52,6 +54,7 @@ export function MenuButton({
   style?: ViewStyle;
 }) {
   const p = usePalette();
+  const ampKnob = useAmpKnob();
   // the music playing here moved to a player on the LAN (server.ts); not while following one (its music)
   const playOn: MenuItem[] = !followedName()
     ? [
@@ -64,13 +67,22 @@ export function MenuButton({
         },
       ]
     : [];
-  // a song's menu: its own actions, then Play on…
+  // a song's menu: its own actions, then Play on…, then the volume knob under the VU meter alone (Docked.tsx)
   const song: MenuItem[] = songMenu
     ? [
         ...songMenu.items.map((item, i) =>
           i === 0 ? { ...item, section: songMenu!.title } : item,
         ),
         ...playOn.map(item => ({ ...item, separator: true })),
+        {
+          text: 'Show amp volume knob',
+          checked: ampKnob,
+          separator: true,
+          onPress: () => {
+            ui('amp volume knob', ampKnob ? 'off' : 'on');
+            setAmpKnob(!ampKnob);
+          },
+        },
       ]
     : [];
   const app: MenuItem[] = [

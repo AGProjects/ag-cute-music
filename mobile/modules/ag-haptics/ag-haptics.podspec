@@ -12,6 +12,6 @@ Pod::Spec.new do |s|
   s.platforms    = { :ios => "15.1" }
   s.source       = { :git => "https://github.com/AGProjects/ag-cute-music.git" }
   s.source_files = "ios/*.{h,m}"
-  s.frameworks   = "UIKit"
+  s.frameworks   = "AVFoundation", "CoreHaptics", "UIKit"
   install_modules_dependencies(s)
 end
