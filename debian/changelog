@@ -1,3 +1,21 @@
+ag-cute-music (2.2.15) unstable; urgency=medium
+
+  * Check for updates and About in the song's menu too
+
+ -- AG Projects <support@ag-projects.com>  Thu, 17 Dec 2026 16:15:11 -0300
+
+ag-cute-music (2.2.14) unstable; urgency=medium
+
+  * Sonos keeps playing when a phone wakes up
+
+ -- AG Projects <support@ag-projects.com>  Thu, 17 Dec 2026 16:11:18 -0300
+
+ag-cute-music (2.2.13) unstable; urgency=medium
+
+  * Sonos rooms can be chosen from another player
+
+ -- AG Projects <support@ag-projects.com>  Thu, 17 Dec 2026 15:40:52 -0300
+
 ag-cute-music (2.2.12) unstable; urgency=medium
 
   * Windows: a permanent download link for the latest installer (AG-CuteMusic-setup.exe)

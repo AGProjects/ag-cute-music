@@ -11,6 +11,7 @@ import os
 import re
 import sys
 import threading
+import time
 from collections import deque
 
 from PyQt6.QtCore import QObject, QTimer, QUrl, pyqtSignal
@@ -810,6 +811,13 @@ class Player(QObject):
             self.levels.emit([], [])        # the meters back to silence, not frozen at the last level
             self.spectrum.emit([], 0)
 
+    def release_room(self):
+        """The Sonos room played on left to another player, which drives it now: paused here, the room going on."""
+        if self._renderer is not None and self.state != 'stopped':
+            self._renderer.release()
+            self._set_state('paused')
+            self.levels.emit([], [])
+
     def resume(self):
         if self._renderer is not None:
             if self.state == 'paused':
@@ -984,6 +992,7 @@ class Player(QObject):
 
     def _poll(self):
         if self._renderer is not None:
+            self._levels_shown = time.monotonic()      # (a room's levels: levels.find logs them)
             self._room_tick()
             return
         while True:
@@ -997,10 +1006,19 @@ class Player(QObject):
             # do not agree (some output devices' clocks: the stamps seconds ahead, or behind, for good), as they come
             latest = self._due(self._levels, now)
             if latest is not None:
+                self._levels_shown, self._levels_missed = time.monotonic(), False
                 self.levels.emit(latest[1], latest[2])
+            elif not self._levels_missed and time.monotonic() - self._levels_shown > 5.0:
+                self._levels_missed = True
+                waiting = f'{len(self._levels)} waiting, the first {(self._levels[0][0] - now) / Gst.SECOND:+.1f} s from the clock' \
+                    if self._levels and now is not None else 'GStreamer\'s level element sends none'
+                log.warning(f'[levels] {os.path.basename(_local_path(self.uri) or "") if self.uri else ""}: NONE for 5 s, '
+                            f'meters dead ({self.output or "System default"}: {waiting})')
             latest = self._due(self._spectra, now)
             if latest is not None:
                 self.spectrum.emit(latest[1], latest[2])
+        else:
+            self._levels_shown = time.monotonic()
         self._ticks += 1
         if self._ticks % 100 == 0:          # every 2 s: outputs plugged in or gone
             self._watch_outputs()
@@ -1011,6 +1029,8 @@ class Player(QObject):
                 self.position.emit(position / Gst.SECOND, duration / Gst.SECOND if ok2 and duration > 0 else 0.0)
 
     _unsynced_logged = False
+    _levels_shown = 0.0         # when the meters last got a level (playing here), for the log when they get none
+    _levels_missed = False      # (logged, till they come again)
 
     def _due(self, items, now):
         """The last of items (running time, ...) due at now, the earlier ones dropped; all of them when the clock

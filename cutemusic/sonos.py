@@ -45,7 +45,7 @@ from cutemusic import util
 from cutemusic.util import log
 
 
-__all__ = ['PREFIX', 'room_of', 'output_name', 'rooms', 'refresh', 'groups', 'group', 'group_all', 'Renderer',
+__all__ = ['PREFIX', 'room_of', 'output_name', 'rooms', 'refresh', 'same_room', 'groups', 'group', 'group_all', 'Renderer',
            'known_volume', 'room_volume', 'set_room_volume',
            'SonosError']
 
@@ -247,6 +247,14 @@ def rooms(fresh=False):
         refresh(wait=fresh)
     with _rooms_lock:
         return dict(_rooms)
+
+
+def same_room(room, other):
+    """Whether two rooms are one, or play in one group (as last found)."""
+    if not room or not other:
+        return False
+    with _rooms_lock:
+        return room == other or other in (_rooms.get(room) or {}).get('group', ())
 
 
 def groups(found):
@@ -681,6 +689,12 @@ class Renderer(QObject):
     def set_muted(self, muted):
         self._want('mute', bool(muted))
 
+    def release(self):
+        """The room left to another player, which drives it now: not touched nor looked at any more, what it plays goes
+        on. Resumed here: its queue made again, where it was left."""
+        self._set_anchor(False)
+        self._commands.put(('release',))
+
     def close(self, stop=True):
         """Done with the room (another output chosen): what it plays stopped (stop), the thread ended."""
         self._commands.put(('stop',) if stop else ('nothing',))
@@ -785,6 +799,13 @@ class Renderer(QObject):
 
     def _do(self, op, *args):
         if op == 'nothing':
+            return
+        if op == 'release':
+            self._loaded, self._expect = False, None
+            with self._lock:
+                self._wanted = {}
+            self._say('')
+            log.info(f'[sonos] {self.room}: left to another player, going on')
             return
         address = self._find()
         if op == 'play':
@@ -943,28 +964,23 @@ class Renderer(QObject):
         log.info(f'[sonos] {self.room}: {len(entries)} songs next ({len(entries) - same} changed)')
 
     def _levels_of(self, entry):
+        """The song's levels found, in a thread (levels.find: here, else around); then the next song's, ahead."""
         path = entry['path']
 
         def work():
+            from cutemusic.levels import find
             from cutemusic.sync import _decode_levels
-            data = None
-            if path and os.path.isfile(path):
-                from cutemusic.levels import levels
-                data = levels(path)
-            elif entry.get('levels'):
-                try:
-                    request = urllib.request.Request(entry['levels'], headers={'Accept-Encoding': 'gzip'})
-                    with urllib.request.urlopen(request, timeout=20) as response:
-                        data = response.read()
-                        if response.headers.get('Content-Encoding') == 'gzip':
-                            import gzip
-                            data = gzip.decompress(data)
-                except (OSError, ValueError) as e:
-                    log.info(f'[sonos] levels of {os.path.basename(path or "")}: {e}')
+            data = find(entry)
             decoded = _decode_levels(data) if data else None
+            if data and decoded is None:
+                log.warning(f'[levels] {os.path.basename(path or "")}: not readable, meters dead')
             with self._lock:
-                if self.path == path:
-                    self.levels = decoded
+                if self.path != path:
+                    return
+                self.levels = decoded
+            following = self._entries[self._index + 1:self._index + 2]
+            if following:
+                find(following[0], ahead=True)
         threading.Thread(target=work, name='sonos levels', daemon=True).start()
 
     # looking at the room

@@ -32,7 +32,7 @@ except (ImportError, ValueError):
     Gst = None
 
 
-__all__ = ['levels', 'available', 'ready', 'work_out']
+__all__ = ['levels', 'find', 'available', 'ready', 'work_out']
 
 
 INTERVAL = 50           # ms a frame: 20 a second (the app's meters ease between them)
@@ -84,17 +84,26 @@ def _make(path):
             return f.read()
     except OSError:
         pass
+    data = _worked_out(path)
+    if data is not None:
+        _save(cache, data)
+    return data
+
+
+def _worked_out(path):
     try:
-        data = json.dumps((_analyze_numpy if _numpy_ready() else _analyze)(path), separators=(',', ':')).encode()
+        return json.dumps((_analyze_numpy if _numpy_ready() else _analyze)(path), separators=(',', ':')).encode()
     except Exception as e:
         log.warning(f'[levels] {path}: {e}')
         return None
+
+
+def _save(cache, data):
     os.makedirs(os.path.dirname(cache), exist_ok=True)
     partial = f'{cache}.{os.getpid()}.{threading.get_ident()}.part'
     with open(partial, 'wb') as f:
         f.write(data)
     os.replace(partial, cache)
-    return data
 
 
 def levels(path):
@@ -254,6 +263,158 @@ class _Frames(object):
         return {'version': VERSION, 'interval': INTERVAL, 'frames': frames,
                 'rms': base64.b64encode(bytes(self.rms)).decode(), 'peak': base64.b64encode(bytes(self.peak)).decode(),
                 'bands': BANDS, 'low': LOW, 'high': HIGH, 'spectrum': base64.b64encode(bytes(self.spectrum)).decode()}
+
+
+# The levels of a song whose file may not be here (a Sonos room fetches it itself: the player hears nothing of it)
+
+SOURCE_TIMEOUT = 30     # s: where the song comes from (it may have to work them out first)
+OTHERS_TIMEOUT = 15     # s: each of the others asked
+
+_finding = {}           # path: [its lock, how many use it] (the song before it getting them ahead, and the song itself)
+_finding_lock = threading.Lock()
+
+
+def _received_path(entry):
+    """Where the levels received for a song not here are kept: by its path in this computer's cache of its library."""
+    key = hashlib.sha1(f'received\0{entry["path"]}\0{round(float(entry.get("duration") or 0))}'.encode()).hexdigest()
+    return os.path.join(util.CONFIG_DIR, 'levels', key[:2], key + '.json')
+
+
+def _ask(url, timeout):
+    """The levels (JSON bytes) at url; raises OSError or ValueError with the reason."""
+    import gzip
+    import http.client
+    import urllib.request
+    from cutemusic.sharing import _opener
+    try:
+        with _opener.open(urllib.request.Request(url, headers={'Accept-Encoding': 'gzip'}), timeout=timeout) as response:
+            data = response.read()
+            if response.headers.get('Content-Encoding') == 'gzip':
+                data = gzip.decompress(data)
+    except (http.client.HTTPException, EOFError) as e:
+        raise OSError(repr(e))
+    answer = json.loads(data)
+    if not isinstance(answer, dict) or not answer.get('frames'):
+        raise ValueError('no levels in its answer')
+    return data
+
+
+def _fetch_and_work_out(url):
+    """The song's file fetched from url into a temporary one, only to work out its levels (the room goes on fetching
+    it from there too: nothing is kept in the library's cache)."""
+    import http.client
+    import shutil
+    import tempfile
+    import urllib.request
+    from cutemusic.sharing import _opener
+    if not available():
+        raise OSError('no GStreamer to work them out')
+    handle, temporary = tempfile.mkstemp(prefix='cute-levels-')
+    try:
+        with os.fdopen(handle, 'wb') as f:
+            try:
+                with _opener.open(urllib.request.Request(url), timeout=SOURCE_TIMEOUT) as response:
+                    shutil.copyfileobj(response, f)
+            except http.client.HTTPException as e:
+                raise OSError(repr(e))
+        with _lock:
+            data = _worked_out(temporary)
+    finally:
+        os.unlink(temporary)
+    if data is None:
+        raise OSError('not decoded')
+    return data
+
+
+def find(entry, ahead=False):
+    """The levels of a song as JSON bytes, wherever they are (None: nowhere), in a thread of the caller's. entry: path
+    (its file, if here), duration, and from the window (levels_entry) copy: the same song in this computer's library;
+    levels: where the library or the player it comes from gives them; others: [(name, url)] the same song in the
+    other libraries read; players: [(name, address)] asked by ref; url: its file, fetched as the last resort (on the
+    LAN only). Always one line in the log: where they are from, else what was tried. ahead: for the next song."""
+    path = entry.get('path') or ''
+    with _finding_lock:
+        mine = _finding.setdefault(path, [threading.Lock(), 0])
+        mine[1] += 1
+    try:
+        with mine[0]:
+            return _find(entry, path, ahead)
+    finally:
+        with _finding_lock:
+            mine[1] -= 1
+            if not mine[1]:
+                _finding.pop(path, None)
+
+
+def _find(entry, path, ahead):
+    import time
+    import urllib.parse
+    from cutemusic.sharing import on_lan
+    started, tried = time.monotonic(), []
+    name = os.path.basename(path) + (' (next)' if ahead else '')
+
+    def found(where):
+        log.info(f'[levels] {name}: {where}, {time.monotonic() - started:.1f} s')
+
+    # here: the song's file, else the same song in the library
+    for what, candidate in (('its file', path), ('the copy here', entry.get('copy'))):
+        if candidate and os.path.isfile(candidate):
+            try:
+                saved = ready(candidate)
+                data = levels(candidate)
+            except OSError as e:
+                tried.append(f'{what}: {e}')
+                continue
+            if data is not None:
+                found(('saved' if saved else 'worked out here') + ('' if candidate == path else f', from {candidate}'))
+                return data
+            tried.append(f'{what}: cannot be worked out')
+    if not tried:
+        tried.append('no copy here')
+    received = _received_path(entry)
+    try:
+        with open(received, 'rb') as f:
+            data = f.read()
+        found('saved, received before')
+        return data
+    except OSError:
+        pass
+
+    def keep(data):
+        try:
+            _save(received, data)
+        except OSError as e:
+            log.warning(f'[levels] {name}: not saved: {e}')
+        return data
+
+    # around: where it comes from, the other libraries that have it, the other players
+    asked = [(urllib.parse.urlsplit(entry['levels']).netloc, entry['levels'], SOURCE_TIMEOUT)] if entry.get('levels') else []
+    asked += [(who, url, OTHERS_TIMEOUT) for who, url in entry.get('others') or []]
+    if entry.get('ref'):
+        wanted = urllib.parse.urlencode(dict(ref=json.dumps(entry['ref'])))
+        asked += [(who, f'{address.rstrip("/")}/player/levels?{wanted}', OTHERS_TIMEOUT)
+                  for who, address in entry.get('players') or []]
+    for who, url, timeout in asked:
+        try:
+            data = _ask(url, timeout)
+        except (OSError, ValueError) as e:
+            tried.append(f'{who}: {e}')
+            continue
+        found(f'from {who}')
+        return keep(data)
+    # nobody has them: worked out here from its file
+    url = entry.get('url')
+    if url and on_lan(url):
+        who = urllib.parse.urlsplit(url).netloc
+        try:
+            data = _fetch_and_work_out(url)
+        except OSError as e:
+            tried.append(f'its file from {who}: {e}')
+        else:
+            found(f'worked out here, its file fetched from {who}')
+            return keep(data)
+    log.warning(f'[levels] {name}: NONE, meters dead ({"; ".join(tried)}), {time.monotonic() - started:.1f} s')
+    return None
 
 
 def _analyze_numpy(path):

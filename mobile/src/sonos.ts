@@ -27,7 +27,7 @@ import TrackPlayer, { Event, State } from 'react-native-track-player';
 import { settings } from './settings';
 import { gain, roomLevel } from './curve';
 import { ui } from './log';
-import { refOf } from './follow';
+import { drivenBy, refOf } from './follow';
 import { deviceName } from './protocol';
 
 // Where a log line happens, to tell the network's part when something gets stuck: this phone, the room and the
@@ -48,6 +48,7 @@ const VOLUME_LOOK = 4; // every so many looks: the room's volume (changed in the
 const ADD = 5; // songs added to the room's queue at a time
 const MAX = 300; // songs a room is given at most
 const KEPT = 'sonos/session';
+const RESTORE = 4000; // ms the players are looked for before the kept room is taken up again
 
 const SERVICES: Record<string, [string, string]> = {
   AVTransport: [
@@ -383,6 +384,12 @@ export async function groupAll(coordinator: string, on: boolean) {
     await look(lastSeen);
   }
 }
+
+// Two rooms that are one, or play in one group
+export const sameRoom = (
+  a: string | null | undefined,
+  b: string | null | undefined,
+) => !!a && !!b && (a === b || !!rooms[a]?.group.includes(b));
 
 // All the rooms are one group
 export const everywhere = (found: Record<string, Room>) =>
@@ -1449,18 +1456,27 @@ export async function playHere() {
     return;
   }
   ui('sonos', 'back to this phone');
-  const position = sonosPosition();
   const playing = anchor.playing;
-  await leaveRoom(true);
+  await releaseRoom();
+  if (playing) {
+    await TrackPlayer.play().catch(() => {});
+  }
+}
+
+// The room stopped and left, the phone's player where it was, at its own volume again, paused (stop false: the room
+// left to another player, which drives it: what it plays goes on)
+export async function releaseRoom(stop = true) {
+  if (!room) {
+    return;
+  }
+  const position = sonosPosition();
+  await leaveRoom(stop);
   try {
     await TrackPlayer.setVolume(
       phoneVolume ?? gain(await settings.get('player/volume', 0.8)),
     );
     phoneVolume = null;
     await TrackPlayer.seekTo(position);
-    if (playing) {
-      await TrackPlayer.play();
-    }
   } catch {}
 }
 
@@ -1623,8 +1639,32 @@ export function startSonos(lan: boolean) {
       }
     });
   }
-  settings.get<any>(KEPT, null).then(kept => {
+  settings.get<any>(KEPT, null).then(async kept => {
     if (!kept?.room || room) {
+      return;
+    }
+    // another player may drive that room since: the players looked for a moment first (Bonjour), the room then left
+    // to it (two remotes: the other one would step aside, or pause it)
+    const until = Date.now() + RESTORE;
+    let other = await drivenBy(kept.room);
+    while (!other && !room && Date.now() < until) {
+      await new Promise<void>(resolve => setTimeout(() => resolve(), 500));
+      other = await drivenBy(kept.room);
+    }
+    if (room) {
+      return; // (a room chosen meanwhile)
+    }
+    let playing = false;
+    try {
+      playing = (await TrackPlayer.getPlaybackState()).state === State.Playing;
+    } catch {}
+    if (other || playing) {
+      console.log(
+        `[sonos] ${kept.room}: not taken up again: ${
+          other ? `${other.name} plays there` : 'this phone plays'
+        }`,
+      );
+      settings.set(KEPT, null);
       return;
     }
     // taken up again: the room plays (or played) the queue it was given, its song the phone's active one

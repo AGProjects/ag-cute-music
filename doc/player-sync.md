@@ -75,6 +75,10 @@ Hooks in the code:
   the usual bug.
 - On a remote, `Player` is idle (pipeline at NULL, nothing rendered), in line with the rule that only views on
   screen spend CPU.
+- One Sonos room, one remote: a player that starts on the room another one drives takes only the remote's part, the
+  other leaves the room to it without pausing it (`Mirror.follow`, `Renderer.release`; the phone's `follow`). A phone
+  that lost the player it follows asks it once more before taking over, waits again when the app slept meanwhile, and
+  follows whoever plays on that room already; started again, it takes its kept room up only when no player plays there.
 - Owner gone (no events for ~10 s): followers keep the last snapshot as paused. Pressing play on any of them makes
   it the owner, picking up from the anchor and resolving the tracks itself.
 - Mixer/Recorder/Blink see only the local pipeline. While playback is elsewhere the Local Library strip shows
@@ -218,8 +222,9 @@ playback:
   `/player/time`, `POST /player/command` when "Follow the LAN players" is on (it is the phone's control setting
   too): toggle, play, pause, next, previous, seek, volume and mute (the amplifier shows them), play_tracks /
   enqueue / play_now (refs resolved by library id and path among the libraries the phone has read, else by
-  fingerprint), jump / remove / reorder (`base_seq`). Output commands are refused: the phone chooses its output
-  itself. Changes are published from the track player's events (state, track, queue end, a progress report off
+  fingerprint), jump / remove / reorder (`base_seq`). Output commands: a Sonos room
+  (`Sonos: <room>`) is played on, the phone its remote, '' is back to the phone; its own outputs are refused, the
+  phone chooses them itself. Changes are published from the track player's events (state, track, queue end, a progress report off
   the anchor: a seek) and a 1 s look at the queue and the volume while followed. Refused while the phone itself
   follows another. The phone's queue items carry their library ids (`library_id` 'phone' with no path for its own
   songs: followers find them by tags only).

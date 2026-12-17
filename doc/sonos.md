@@ -41,7 +41,12 @@ is fetched here first. A song handed over by another player: that player's /queu
   cannot play).
 - Volume: the room's own (0..100), reported when chosen and when changed in the Sonos app: the slider follows it.
   No 11 (the amplifier's extra), no tone or balance (the room's own EQ applies).
-- Meters: the song's precomputed levels (levels.py) at the position the room reports. No spectrum.
+- Meters: the song's precomputed levels (levels.py) at the position the room reports. No spectrum. Looked for
+  (levels.find) in this order: worked out from the song's file here, or the same song's in the library (tags and
+  length); those received before (kept in ~/.ag-cute-music/levels/); where the song comes from (its library, the
+  player that handed it over); the same song in the library on the LAN read; the other desktops
+  (`/player/levels?ref=`); its file fetched into a temporary one and worked out here. The next song's are found
+  ahead. One `[levels]` line a song says where they are from, or "NONE, meters dead" and what was tried.
 - Another app takes the room (the Sonos app, Spotify: its transport no longer this queue): paused here, "<room>
   plays something else now". Play makes its queue again, where it was. The room unreachable: the same, paused.
 - Player sync: the rooms are shared, no computer's own. The desktops list them once, in the Sonos submenu: chosen,
@@ -97,5 +102,7 @@ background, away: iOS suspends the app's JavaScript then, the room does not need
   slider and the knob.
 - Followers of the phone (server.ts): its state is the room's (playing, position, volume, output "Sonos: <room>"),
   their toggle/play/pause/volume/mute go to the room.
+  Their `output` command puts the phone on a room, or back on itself (''). Handed over to
+  another player, the room's position and state are sent, and the room is stopped.
 - Kept between runs (settings sonos/session: the room, its queue's songs, the one playing): the app started again
   goes on as the room's remote.

@@ -1461,6 +1461,10 @@ class MainWindow(QMainWindow):
 
     def load_library(self):
         self.root = music_folder()
+        # the library last shown: whatever this computer's is (no music folder here: the more so)
+        if not getattr(self, '_library_restored', False):
+            self._library_restored = True
+            QTimer.singleShot(0, self._restore_library)
         QTimer.singleShot(0, lambda: self._scan_negatives(cached=True))       # the music folder's negatives
         if not os.path.isdir(self.root):
             self.browser.set_tracks([], self.root)
@@ -1470,23 +1474,36 @@ class MainWindow(QMainWindow):
         if cached:
             self._local_library(cached)
         self.scanner.scan(self.root)
-        if not getattr(self, '_library_restored', False):
-            self._library_restored = True
-            QTimer.singleShot(0, self._restore_library)
 
     def _restore_library(self):
         """The library on the LAN (or a public server) shown when the application last quit, read again (as its roaming
-        says); not there: this computer's stays, the reason in the status line."""
+        says); not there (its server, or this computer's network, not up yet): this computer's meanwhile, tried again
+        every RESTORE_AGAIN s, at the address Bonjour tells by then, until it is read or a library is chosen."""
         try:
             last = json.loads(util.settings().value('sharing/last', '', type=str) or 'null')
         except ValueError:
             last = None
         if not isinstance(last, dict) or not last.get('address'):
+            log.info("[sharing] no library last shown but this computer's")
             return
         last['name'] = (last.get('name') or last['address']).removesuffix(' (away)')
         last['address'] = last.get('lan') or last['address']
         log.info(f'[sharing] showing {last["name"]} again (last shown): {last["address"]}')
-        self._show_library(last)
+        self._restoring = last
+        self._show_library(last, restoring=True)
+
+    RESTORE_AGAIN = 10      # s
+    _restoring = None       # the library last shown, not read yet since the start
+
+    def _restore_again(self):
+        last = self._restoring
+        if last is None:
+            return
+        found = next((entry for entry in self.discovery.libraries.values() if last.get('id') and entry.get('id') == last['id']), None)
+        if found is not None and found['address'] != last['address']:
+            log.info(f'[sharing] {last["name"]} is at {found["address"]} now')
+            last['address'] = last['lan'] = found['address']
+        self._show_library(last, restoring=True)
 
     def _local_library(self, tracks):
         """This computer's tracks: in the tree unless a library on the LAN is shown, shared when sharing."""
@@ -1505,14 +1522,45 @@ class MainWindow(QMainWindow):
         from cutemusic.sync import ref
         return ref(track, self.root)
 
-    def resolve_ref(self, ref):
-        """The track a ref names on this computer (its library, else the library on the LAN last read), or None."""
+    def _refs(self):
         if self._resolver is None:
             from cutemusic.sync import Resolver
             self._resolver = Resolver()
             self._resolver.add(self.local_tracks, self.root)
             self._resolver.add(self.remote_tracks)
-        return self._resolver.resolve(ref)
+        return self._resolver
+
+    def resolve_ref(self, ref):
+        """The track a ref names on this computer (its library, else the library on the LAN last read), or None."""
+        return self._refs().resolve(ref)
+
+    @staticmethod
+    def _at_source(track, endpoint):
+        """The URL of endpoint (file, cover, levels) for a song, at the library or the player it comes from."""
+        from cutemusic.sharing import library_id
+        return f'{track["remote"].rstrip("/")}/{endpoint}?' + urllib.parse.urlencode(
+            dict(path=track['rel'], client=library_id(), name=os.path.basename(track['rel'])))
+
+    def levels_entry(self, track):
+        """Where the levels of track may be found (levels.find): its file; not here: the same song in this computer's
+        library, where it comes from, the same song in the library on the LAN read, the other players."""
+        entry = dict(path=track.path, duration=track.get('duration'))
+        if os.path.exists(track.path) or not track.get('remote') or not track.get('rel'):
+            return entry
+        from cutemusic.sync import reachable
+        others = []
+        for other in self._refs().copies(track):
+            if not other.get('remote'):
+                if not entry.get('copy') and os.path.exists(other['path']):
+                    entry['copy'] = other['path']
+            elif other.get('rel') and (other['remote'], other['rel']) != (track['remote'], track['rel']):
+                others.append((urllib.parse.urlsplit(other['remote']).netloc, self._at_source(other, 'levels')))
+        # (a player that handed over serves the levels of its queue's songs, as a library does)
+        entry.update(url=self._at_source(track, 'file'), levels=self._at_source(track, 'levels'), others=others,
+                     ref=self.track_ref(track),
+                     players=[(player['name'], player['address']) for player in self.player_discovery.players.values()
+                              if reachable(player['address'])])
+        return entry
 
     def organize_library(self):
         """Compilations gathered, album folders named with their year, duplicates shown (organizer.py)."""
@@ -2717,8 +2765,10 @@ class MainWindow(QMainWindow):
         address = typed_address(text)
         self._show_library({'name': text, 'id': '', 'address': address})
 
-    def _show_library(self, library):
+    def _show_library(self, library, restoring=False):
         """The tree on a library on the LAN (read in a thread), or on this computer's (None)."""
+        if not restoring:           # (one chosen: the last one no longer tried)
+            self._restoring = None
         self._web_shown = None
         if library is None:
             self.remote = None
@@ -2780,7 +2830,11 @@ class MainWindow(QMainWindow):
             if refused:     # waiting for approval (or refused): asked again until it changes (_access_look)
                 self._access_waiting = library
                 self._access_timer.start()
+            elif self._restoring is not None and library.get('id') == self._restoring.get('id'):
+                log.info(f'[sharing] {library["name"]}: tried again in {self.RESTORE_AGAIN} s')
+                QTimer.singleShot(self.RESTORE_AGAIN * 1000, self._restore_again)
             return
+        self._restoring = None
         from cutemusic.sharing import cache_root, remember_library
         self._access_waiting = None
         # the library shown: shown again at the next start (_restore_library)
@@ -4954,24 +5008,18 @@ class MainWindow(QMainWindow):
     def _room_queue(self):
         """The queue from the song playing on, as a Sonos room is given it (sonos.Renderer): a file here as it is, a
         song of a library on the LAN not fetched here with where the room fetches it (the library's /file, this
-        computer's client id: its access rules apply as to this computer), its cover and levels."""
-        from cutemusic.sharing import library_id
+        computer's client id: its access rules apply as to this computer), its cover and where its levels may be."""
         queue, entries = self.queue, []
         if queue.position < 0:
             return entries
         for index in queue.order[queue.position:queue.position + self.ROOM_QUEUE]:
             track = queue.tracks[index]
             entry = dict(path=track.path, url=None, title=track.get('title'), artist=track.get('artist'),
-                         album=track.get('album'), duration=track.get('duration'), cover=None, levels=None)
+                         album=track.get('album'), duration=track.get('duration'), cover=None)
             if track.get('remote') and track.get('rel') and not os.path.exists(track.path):
-                base = track['remote'].rstrip('/')
-
-                def at(endpoint, track=track, base=base):
-                    return f'{base}/{endpoint}?' + urllib.parse.urlencode(
-                        dict(path=track['rel'], client=library_id(), name=os.path.basename(track['rel'])))
-                entry.update(url=at('file'))
-                if '/queue/' not in base:       # (a library: its covers and levels; a player handing over: none)
-                    entry.update(cover=at('cover'), levels=at('levels'))
+                entry.update(self.levels_entry(track))
+                if '/queue/' not in track['remote']:        # (a player that handed over has no covers)
+                    entry.update(cover=self._at_source(track, 'cover'))
             elif not os.path.exists(track.path):
                 continue
             entries.append(entry)

@@ -95,6 +95,15 @@ class Resolver(object):
         return max(found, key=lambda track: (not track.get('remote'), os.path.splitext(track['path'])[1].lower() in LOSSLESS))
 
 
+    def copies(self, track):
+        """The same song as track (its tags, its length) in the libraries here, track itself aside."""
+        key, length = song_key(track), track.get('duration') or 0
+        if key is None:
+            return []
+        return [other for other in self._by_key.get(key, ()) if other['path'] != track['path']
+                and (not length or not other.get('duration') or abs(other['duration'] - length) <= 2)]
+
+
 # The player service: this instance's player state on the LAN (patch 2: read-only)
 #
 # A server of its own on PORT, never tunnelled: only peers on the LAN (private, link-local, loopback) are served.
@@ -212,7 +221,6 @@ class PlayerSync(QObject):
             tracks = [queue.tracks[index] for index in queue.order]
             self._queue_refs = [self.window.track_ref(track) for track in tracks]
             self._paths = [track.path for track in tracks]
-            self._sources = [(track.get('remote'), track.get('rel')) for track in tracks]
             self.queue_seq += 1
             return True
         return False
@@ -512,6 +520,13 @@ class PlayerSync(QObject):
         self._changed()
         return dict(ok=True, missing=len(missing))
 
+    def levels_entry(self, path):
+        """Where to find the levels of a song of the queue (levels.find)."""
+        for track in self.window.queue.tracks:
+            if track.path == path:
+                return self.window.levels_entry(track)
+        return None
+
     def queue_file(self, library, relative):
         """A file of this player's queue (a song handed over: /queue/<library>/file), else None."""
         for track in self.window.queue.tracks:
@@ -567,13 +582,6 @@ class PlayerSync(QObject):
     def path(self, index):
         paths = self._paths
         return paths[index] if 0 <= index < len(paths) else None
-
-    _sources = []
-
-    def source(self, index):
-        """(the library on the LAN it comes from, its path there) of a queue entry, (None, None) for a file here."""
-        sources = self._sources
-        return sources[index] if 0 <= index < len(sources) else (None, None)
 
     # the server
 
@@ -683,8 +691,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 self._events(sync)
             elif url.path == '/player/levels':
                 self._levels(sync, query)
-            elif url.path.startswith('/queue/') and url.path.endswith(('/file', '/extras')):
-                # a song of this queue, for a player it was handed over to (fetched as from a library)
+            elif url.path.startswith('/queue/') and url.path.endswith(('/file', '/extras', '/levels')):
+                # a song of this queue, for a player it was handed over to (fetched as from a library), or its levels
                 library = urllib.parse.unquote(url.path[len('/queue/'):].rsplit('/', 1)[0])
                 if url.path.endswith('/extras'):
                     self._json([])
@@ -692,6 +700,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 path = sync.ask(sync.queue_file, library, (query.get('path') or [''])[0])
                 if path is None:
                     self.send_error(404)
+                elif url.path.endswith('/levels'):
+                    self._send_levels(self._file_levels(path))
                 else:
                     self._file(path)
             else:
@@ -758,12 +768,17 @@ class _Handler(http.server.BaseHTTPRequestHandler):
     def _levels(self, sync, query):
         path, remote, relative = None, None, None
         if query.get('index'):
+            # a song of the queue, for a follower: looked for around too (levels.find)
+            from cutemusic.levels import find
             try:
                 path = sync.path(int(query['index'][0]))
-                remote, relative = sync.source(int(query['index'][0]))
             except ValueError:
                 pass
-        elif query.get('ref'):
+            entry = sync.ask(sync.levels_entry, path) if path else None
+            self._send_levels(find(entry) if entry else None)
+            return
+        # (by ref: another player looking around; only what is here or in its library, nobody else asked: no loops)
+        if query.get('ref'):
             try:
                 wanted = json.loads(query['ref'][0])
             except ValueError:
@@ -772,9 +787,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             path = track.path if track is not None else None
             if track is not None:
                 remote, relative = track.get('remote'), track.get('rel')
-        from cutemusic.library import AUDIO_EXTENSIONS
-        from cutemusic.levels import levels
-        data = levels(path) if path and os.path.splitext(path)[1].lower() in AUDIO_EXTENSIONS and os.path.isfile(path) else None
+        data = self._file_levels(path)
         if data is None and remote and relative:
             # a song of a library on the LAN not fetched here (played on a Sonos room: the room fetches it itself):
             # its levels from that library
@@ -784,6 +797,18 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     data = response.read()
             except OSError as e:
                 log.info(f'[sync] levels of {relative} from {remote}: {e}')
+        self._send_levels(data)
+
+    @staticmethod
+    def _file_levels(path):
+        """The precomputed levels of a song's file here, as JSON; None when there are none."""
+        from cutemusic.library import AUDIO_EXTENSIONS
+        from cutemusic.levels import levels
+        if not path or os.path.splitext(path)[1].lower() not in AUDIO_EXTENSIONS or not os.path.isfile(path):
+            return None
+        return levels(path)
+
+    def _send_levels(self, data):
         if data is None:
             self.send_error(404)
             return
@@ -1056,12 +1081,19 @@ class Mirror(QObject):
     def active(self):
         return self.entry is not None
 
-    def follow(self, entry):
+    def follow(self, entry, state=None):
+        """entry's player followed, this one's paused; state: that player's, when known: driving the Sonos room this one
+        plays on, the room is left to it and goes on (pausing here would stop its music too)."""
         self.stop(quiet=True)
         self.entry = entry
         log.info(f'[sync] following {entry["name"]} at {entry["address"]}')
         window = self.window
-        if window.player.state == 'playing':
+        from cutemusic import sonos
+        theirs = sonos.room_of(((state or {}).get('output') or {}).get('output_id'))
+        if sonos.same_room(sonos.room_of(window.player.output), theirs):
+            log.info(f'[sync] {entry["name"]} drives {theirs} too: the room left to it, not paused')
+            window.player.release_room()
+        elif window.player.state == 'playing':
             window.player.pause()
         self._stream = _Stream(entry['address'], self)
         self._stream.state.connect(self._got_state)
@@ -1243,17 +1275,26 @@ class Mirror(QObject):
         self._levels, self._levels_for = None, (state.get('queue_seq'), index)
         wanted = self._levels_for
         address = self.entry['address']
+        entry = window.levels_entry(track) if here else None        # (that player has none: looked for from here)
+        title = track.display_title
 
         def fetch():
+            levels = None
             try:
                 with _get(address, f'/player/levels?index={index}', timeout=60) as response:
                     data = response.read()
                     if response.headers.get('Content-Encoding') == 'gzip':
                         data = gzip.decompress(data)
                 levels = _decode_levels(data)
+                log.info(f'[levels] {title}: {"from" if levels else "not readable, from"} {name}')
             except Exception as e:
-                log.info(f'[sync] no levels for {index} from {address}: {e}')
-                levels = None
+                log.info(f'[levels] {title}: none from {name} ({address}): {e}')
+            if levels is None and entry is not None:
+                from cutemusic.levels import find
+                data = find(entry)
+                levels = _decode_levels(data) if data else None
+            if levels is None:
+                log.warning(f'[levels] {title}: NONE, meters dead (following {name})')
             util.call_in_gui_thread(self._got_levels, wanted, levels)
         threading.Thread(target=fetch, name='levels followed', daemon=True).start()
 
@@ -1351,9 +1392,10 @@ class AutoFollow(QObject):
         if not control_allowed() or dev not in self._watched:
             return
         entry = self._watched[dev][1]
-        log.info(f'[sync] {entry["name"]} started playing: followed' +
-                 (' (this one paused)' if player.state == 'playing' else ''))
-        mirror.follow(entry)
+        log.info(f'[sync] {entry["name"]} started playing on '
+                 f'{(state.get("output") or {}).get("output_id") or "its own output"}: followed' +
+                 (' (this one no longer)' if player.state == 'playing' else ''))
+        mirror.follow(entry, state)
 
 
 

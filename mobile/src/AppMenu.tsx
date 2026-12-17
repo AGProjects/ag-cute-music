@@ -6,7 +6,8 @@
 // About panel themselves: CuteMenu.tsx, the same file in AG CutePhotos.
 // Context aware: on the player, the song's own actions (App.tsx: useSongMenu: share, show in the library,
 // save to this phone, delete a recording...), under its title, Play on…, and the player's volume knob (Settings…' own
-// switch, on or off from here too); in the browser, the app's menu alone.
+// switch, on or off from here too), then Check for updates and About… as in the app's; in the browser, the app's
+// menu alone.
 
 import React, { useEffect, useState } from 'react';
 import { NativeModules, Platform, ViewStyle } from 'react-native';
@@ -67,7 +68,29 @@ export function MenuButton({
         },
       ]
     : [];
-  // a song's menu: its own actions, then Play on…, then the volume knob under the VU meter alone (Docked.tsx)
+  // last in both menus, the app's and a song's
+  const about: MenuItem[] = [
+    ...(updatesAvailable()
+      ? [
+          {
+            text: 'Check for updates',
+            onPress: () => {
+              ui('check for updates');
+              checkForUpdates(true);
+            },
+          },
+        ]
+      : []),
+    {
+      text: 'About…',
+      onPress: () => {
+        ui('about');
+        showAbout?.();
+      },
+    },
+  ];
+  // a song's menu: its own actions, then Play on…, then the volume knob under the VU meter alone (Docked.tsx),
+  // then the updates and About
   const song: MenuItem[] = songMenu
     ? [
         ...songMenu.items.map((item, i) =>
@@ -83,6 +106,7 @@ export function MenuButton({
             setAmpKnob(!ampKnob);
           },
         },
+        ...about.map((item, i) => ({ ...item, separator: i === 0 })),
       ]
     : [];
   const app: MenuItem[] = [
@@ -131,26 +155,9 @@ export function MenuButton({
           },
         ]
       : []),
-    ...(updatesAvailable()
-      ? [
-          {
-            text: 'Check for updates',
-            onPress: () => {
-              ui('check for updates');
-              checkForUpdates(true);
-            },
-          },
-        ]
-      : []),
-    {
-      text: 'About…',
-      onPress: () => {
-        ui('about');
-        showAbout?.();
-      },
-    },
+    ...about,
   ];
-  // context aware: a song selected, its actions alone (the app's general ones: with no song, the browser)
+  // context aware: a song selected, its actions, the updates and About (the app's other ones: with no song, the browser)
   const items: MenuItem[] = song.length ? song : app;
   return (
     <CuteMenuButton

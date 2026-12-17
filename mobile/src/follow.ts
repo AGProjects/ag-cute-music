@@ -271,10 +271,42 @@ export function refOf(shown: Library | undefined, track: Track): Ref {
 // The player followed gone (not reached for GONE ms, or a command that cannot reach it): taken over by this phone
 // (server.ts takeOver: its queue here; on a Sonos room, the room's remote)
 const GONE = 10000;
+const ASLEEP = 3000; // ms a timer may be late: more, the app slept meanwhile (its timers did not run)
+const PROBE = 2500; // ms a player is given to tell its state
 let takeOverHandler: ((f: Followed) => Promise<void>) | null = null;
 let takingOver = false;
 export const setTakeOver = (handler: (f: Followed) => Promise<void>) =>
   (takeOverHandler = handler);
+
+// A player's /player/state, null when it does not answer
+async function stateOf(player: Player): Promise<any | null> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), PROBE);
+  try {
+    const response = await fetch(`${player.address}/player/state`, {
+      signal: controller.signal,
+    });
+    return response.ok ? await response.json() : null;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// The player that plays on a Sonos room now (its own music, not one it follows), asked of them all; null: none
+export async function drivenBy(room: string): Promise<Player | null> {
+  const { roomOf, sameRoom } = require('./sonos');
+  const list = players_();
+  const states = await Promise.all(list.map(stateOf));
+  const at = states.findIndex(
+    (state, i) =>
+      state?.state === 'playing' &&
+      (!state.owner || state.owner === list[i].dev) &&
+      sameRoom(roomOf(state.output?.output_id), room),
+  );
+  return at < 0 ? null : list[at];
+}
 
 async function takeOver(why: string) {
   const f = followed();
@@ -282,8 +314,28 @@ async function takeOver(why: string) {
     return;
   }
   takingOver = true;
-  console.log(`[follow] ${f.player.name} gone (${why}): taken over here`);
   try {
+    // asked once more first (a stream lost, this phone asleep meanwhile: it may be there, playing)
+    if (await stateOf(f.player)) {
+      console.log(
+        `[follow] ${f.player.name} not reached (${why}), but it answers: not taken over`,
+      );
+      return;
+    }
+    // its Sonos room driven by another one already: that one followed
+    const room = require('./sonos').roomOf(f.state?.output?.output_id);
+    const other = room ? await drivenBy(room) : null;
+    if (followed()?.player.dev !== f.player.dev) {
+      return; // (another followed meanwhile, or none)
+    }
+    if (other) {
+      console.log(
+        `[follow] ${f.player.name} gone (${why}): ${other.name} plays on ${room}, followed`,
+      );
+      await follow(other);
+      return;
+    }
+    console.log(`[follow] ${f.player.name} gone (${why}): taken over here`);
     await takeOverHandler(f);
   } catch (e: any) {
     console.warn(`[follow] taking over: ${e?.message || e}`);
@@ -497,6 +549,20 @@ export async function follow(player: Player) {
   followedDev = player.dev;
   followedPlayer = player;
   watch(player);
+  // this phone on a Sonos room: left, going on when that player drives it (or what it plays on is not known yet)
+  const { releaseRoom, roomOf, sameRoom, sonosRoom } = require('./sonos');
+  const mine = sonosRoom();
+  if (mine) {
+    const state = seen[player.dev]?.state;
+    const theirs = roomOf(state?.output?.output_id);
+    const shared = !state || sameRoom(mine, theirs);
+    console.log(
+      `[follow] ${mine} ${
+        shared ? `left to ${player.name}, going on` : 'stopped'
+      }`,
+    );
+    await releaseRoom(!shared);
+  }
   try {
     if ((await TrackPlayer.getPlaybackState()).state === State.Playing) {
       await TrackPlayer.pause();
@@ -611,19 +677,31 @@ function watch(player: Player) {
     reached: false,
   });
   let gone: ReturnType<typeof setTimeout> | null = null;
+  // the player followed not reached again for a while: taken over
+  const waitForIt = () => {
+    const due = Date.now() + GONE;
+    gone = setTimeout(() => {
+      gone = null;
+      if (stopped || s.reached || player.dev !== followedDev) {
+        return;
+      }
+      if (Date.now() - due > ASLEEP) {
+        console.log(
+          `[follow] ${player.name} not reached, but this app slept: waited for again`,
+        );
+        waitForIt(); // (just awake, the network too: it is given its time)
+        return;
+      }
+      takeOver('not reached');
+    }, GONE);
+  };
   const lost = () => {
     if (s.reached) {
       s.reached = false;
       notify();
     }
-    // the player followed not reached again for a while: taken over
     if (player.dev === followedDev && !gone) {
-      gone = setTimeout(() => {
-        gone = null;
-        if (!s.reached && player.dev === followedDev) {
-          takeOver('not reached');
-        }
-      }, GONE);
+      waitForIt();
     }
   };
   const again = () => {
@@ -822,6 +900,16 @@ async function startedPlaying(player: Player, firstSeen: boolean) {
     if (followedDev) {
       console.log(
         `[follow] ${player.name} was playing when found: not followed (following another)`,
+      );
+      return;
+    }
+    const { roomOf, sameRoom, sonosPlaying, sonosRoom } = require('./sonos');
+    const theirs = roomOf(seen[player.dev]?.state?.output?.output_id);
+    if (sonosPlaying() && !sameRoom(sonosRoom(), theirs)) {
+      console.log(
+        `[follow] ${
+          player.name
+        } was playing when found: not followed (this device plays on ${sonosRoom()})`,
       );
       return;
     }

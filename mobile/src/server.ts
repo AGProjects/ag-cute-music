@@ -9,8 +9,9 @@
 //   GET /queue/<library>/file?path=  a song of this queue, for the player it is handed over to (the phone's own,
 //                         a saved one: streamed from here by the native side; a LAN library's: from that library)
 //   POST /player/command  with "Follow the LAN players" on (this phone in the group): play/pause, next, previous,
-//                         seek, volume, mute, songs played or queued (refs), the queue's edits
-// The phone chooses its output itself (Android's switcher, AirPlay): output commands are refused.
+//                         seek, volume, mute, songs played or queued (refs), the queue's edits, output: a Sonos
+//                         room ("Sonos: <room>", the phone its remote) or '' (back to the phone)
+// The phone chooses its own outputs itself (Android's switcher, AirPlay): those are refused.
 
 import { AppState, NativeEventEmitter, NativeModules } from 'react-native';
 import NetInfo from '@react-native-community/netinfo';
@@ -80,6 +81,7 @@ import {
   groupRoom,
   playHere,
   playOnRoom,
+  releaseRoom,
   roomOf,
   setOwnAddress,
   sonosDuration,
@@ -292,9 +294,15 @@ export async function handoff(target: Player, output: string) {
   }
   const queue = kept.list;
   const index = kept.index ?? 0;
-  const position = kept.moved ? 0 : (await TrackPlayer.getProgress()).position;
-  const playing =
-    (await TrackPlayer.getPlaybackState()).state === State.Playing;
+  // (on a Sonos room: the room's, the phone's own player is paused)
+  const room = sonosRoom();
+  const here = room
+    ? sonosPosition()
+    : (await TrackPlayer.getProgress()).position;
+  const position = kept.moved ? 0 : here;
+  const playing = room
+    ? sonosPlaying()
+    : (await TrackPlayer.getPlaybackState()).state === State.Playing;
   const source = await ownAddress();
   if (!source) {
     console.warn('[server] handoff: no address on the LAN');
@@ -338,6 +346,7 @@ export async function handoff(target: Player, output: string) {
       return;
     }
     console.log(`[server] handed over to ${target.name}`);
+    await releaseRoom(); // (the room stopped: the music is there now)
     await TrackPlayer.pause();
     follow(target);
   } catch (e: any) {
@@ -621,11 +630,43 @@ async function command(body: any, who: string): Promise<[number, any]> {
         volumeListeners.forEach(listener => listener(v, !!body.muted));
         break;
       }
-      case 'output':
-        return [
-          400,
-          { ok: false, error: `${deviceName()} chooses its output itself` },
-        ];
+      case 'output': {
+        const name = String(body.output || '');
+        const wanted = roomOf(name);
+        if (wanted) {
+          const rooms = sonosRooms()[wanted]
+            ? sonosRooms()
+            : await freshRooms();
+          if (!rooms[wanted]) {
+            return [
+              400,
+              {
+                ok: false,
+                error: `${deviceName()} does not find the Sonos room ${wanted}`,
+              },
+            ];
+          }
+          const now = sonosRoom();
+          // (its group played on already, through whichever of its rooms: nothing to do)
+          if (!now || !rooms[now]?.group.includes(wanted)) {
+            // (answered at once, the room takes its time: followers see it in the state)
+            playOnRoom(wanted)
+              .catch((e: any) =>
+                console.warn(`[server] ${name}: ${e?.message || e}`),
+              )
+              .then(publish);
+          }
+          break;
+        }
+        if (name) {
+          return [
+            400,
+            { ok: false, error: `${deviceName()} chooses its output itself` },
+          ];
+        }
+        await playHere(); // ('': from the Sonos room, where it was; not on one: nothing)
+        break;
+      }
       case 'handoff': {
         const target = foundPlayers().find(p => p.dev === body.target);
         if (!target) {
