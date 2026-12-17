@@ -2,7 +2,9 @@ package com.agprojects.cutemusic
 
 // The player's server on the LAN (src/server.ts): a small HTTP/1.1 server on a port of its own. Each request goes
 // to JavaScript (PlayerServerRequest: id, method, path, body, remote) and is answered from there (respond), or
-// kept open as an event stream (openStream, then send); a stream closed by the other side: PlayerServerClosed.
+// kept open as an event stream (openStream, then send); a stream closed by the other side: PlayerServerClosed. Each
+// stream written by a thread of its own (one gone to sleep does not hold up the others), and kept alive from here:
+// JavaScript's timers stop with the app in the background, the followers then heard nothing and gave it up.
 // A file (a song of the queue handed over to another player): respondFile streams it from here, a content:// URI
 // (the phone's own music) or a file, with its Range.
 // keepAwake: the Wi-Fi and the CPU held with the screen off, while this phone plays for the others on the LAN.
@@ -29,6 +31,9 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
 
@@ -38,10 +43,51 @@ class PlayerServerModule(context: ReactApplicationContext) : ReactContextBaseJav
 
     private var server: ServerSocket? = null
     private val pending = ConcurrentHashMap<Int, Socket>()
-    private val streams = ConcurrentHashMap<Int, Socket>()
+    private val streams = ConcurrentHashMap<Int, EventStream>()
     private val ranges = ConcurrentHashMap<Int, String>()
     private val ids = AtomicInteger(1)
-    private val writer = Executors.newSingleThreadExecutor()
+    private val alive = Executors.newSingleThreadScheduledExecutor()
+
+    init {
+        alive.scheduleWithFixedDelay({ for (stream in streams.values) stream.keepAlive() }, 10, 10, TimeUnit.SECONDS)
+    }
+
+    // A follower's events, in order
+    private inner class EventStream(val key: Int, val client: Socket) {
+        private val writer = Executors.newSingleThreadExecutor()
+        private val waiting = AtomicBoolean(false)      // a keepalive not written yet
+
+        fun write(text: String, done: () -> Unit = {}) {
+            try {
+                writer.execute {
+                    try {
+                        client.getOutputStream().apply {
+                            write(text.toByteArray(Charsets.UTF_8))
+                            flush()
+                        }
+                        done()
+                    } catch (_: IOException) {
+                        closed(key)
+                    }
+                }
+            } catch (_: RejectedExecutionException) {
+                // (closed meanwhile)
+            }
+        }
+
+        fun keepAlive() {
+            if (waiting.getAndSet(true)) {
+                closed(key)         // the last one still not taken: the other side is gone
+            } else {
+                write(": keepalive\n\n") { waiting.set(false) }
+            }
+        }
+
+        fun close() {
+            writer.shutdownNow()
+            try { client.close() } catch (_: IOException) {}
+        }
+    }
 
     private fun emit(name: String, params: com.facebook.react.bridge.WritableMap) {
         reactApplicationContext
@@ -289,18 +335,9 @@ class PlayerServerModule(context: ReactApplicationContext) : ReactContextBaseJav
     fun openStream(id: Double) {
         val key = id.toInt()
         val client = pending.remove(key) ?: return
-        streams[key] = client
-        writer.execute {
-            try {
-                client.getOutputStream().apply {
-                    write(("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\n" +
-                        "Connection: close\r\n\r\n").toByteArray(Charsets.ISO_8859_1))
-                    flush()
-                }
-            } catch (_: IOException) {
-                closed(key)
-            }
-        }
+        val stream = EventStream(key, client)
+        stream.write("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n")
+        streams[key] = stream
         // the other side gone: seen when its input ends
         thread(name = "player stream") {
             try {
@@ -315,23 +352,12 @@ class PlayerServerModule(context: ReactApplicationContext) : ReactContextBaseJav
 
     @ReactMethod
     fun send(id: Double, text: String) {
-        val key = id.toInt()
-        val client = streams[key] ?: return
-        writer.execute {
-            try {
-                client.getOutputStream().apply {
-                    write(text.toByteArray(Charsets.UTF_8))
-                    flush()
-                }
-            } catch (_: IOException) {
-                closed(key)
-            }
-        }
+        streams[id.toInt()]?.write(text)
     }
 
     private fun closed(key: Int) {
-        val client = streams.remove(key) ?: return
-        try { client.close() } catch (_: IOException) {}
+        val stream = streams.remove(key) ?: return
+        stream.close()
         emit("PlayerServerClosed", Arguments.createMap().apply { putInt("id", key) })
     }
 
@@ -346,6 +372,7 @@ class PlayerServerModule(context: ReactApplicationContext) : ReactContextBaseJav
 
     override fun invalidate() {
         stop()
+        alive.shutdownNow()
         keepAwake(0.0)
         super.invalidate()
     }

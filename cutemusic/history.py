@@ -10,7 +10,7 @@ from PyQt6.QtGui import QFont
 from PyQt6.QtWidgets import QAbstractItemView, QMenu, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget
 
 from cutemusic import util
-from cutemusic.library import Track
+from cutemusic.library import Track, song_key
 from cutemusic.util import log
 
 
@@ -59,7 +59,7 @@ def _when(stamp):
 
 
 class History(object):
-    """The plays: [{'time': seconds, 'track': {...}}], newest first."""
+    """The plays: [{'time': seconds, 'track': {...}, 'on': the player followed it played on}], newest first."""
 
     def __init__(self):
         self.path = os.path.join(util.CONFIG_DIR, 'history.json')
@@ -70,12 +70,20 @@ class History(object):
         except (OSError, ValueError):
             pass
 
-    def add(self, track):
-        if self.plays and self.plays[0]['track'].get('path') == track.path and time.time() - self.plays[0]['time'] < 60:
-            return      # the same one again at once (Previous to its start)
-        self.plays.insert(0, {'time': time.time(), 'track': dict(track)})
+    def add(self, track, on=None, position=0.0):
+        """on: the player it plays on, when not this one (followed); position: where it is (s). False: not added, the
+        same song going on (paused and resumed, moved to another player, followed in its middle again)."""
+        if self.plays and (on is not None or self.plays[0].get('on')):
+            last, key = Track(self.plays[0]['track']), song_key(track)
+            same = last.path == track.path or key is not None and song_key(last) == key
+            if same and (position > 5 or time.time() - self.plays[0]['time'] < 60):
+                return False
+        elif self.plays and self.plays[0]['track'].get('path') == track.path and time.time() - self.plays[0]['time'] < 60:
+            return False    # the same one again at once (Previous to its start)
+        self.plays.insert(0, dict({'time': time.time(), 'track': dict(track)}, **({'on': on} if on else {})))
         del self.plays[KEEP:]
         self.save()
+        return True
 
     def clear(self):
         self.plays = []
@@ -225,7 +233,8 @@ class HistoryView(QWidget):
                 seen.add(key)
                 albums.append((play['time'], track))
         for title, rows, album in (('Albums', albums, True),
-                                   ('Tracks', [(play['time'], Track(play['track'])) for play in self.history.plays[:TRACKS]], False)):
+                                   ('Tracks', [(play['time'], Track(play['track'], _on=play.get('on'))) for play in self.history.plays[:TRACKS]],
+                                    False)):
             section = QTreeWidgetItem(self.tree, [title, ''])
             font = QFont(self.tree.font())
             font.setBold(True)
@@ -240,6 +249,9 @@ class HistoryView(QWidget):
                     text = f'{track["album"]} – {track.album_artist}'
                 else:
                     text = f'{track.display_title} – {track.get("artist") or track.album_artist}'
+                    on = track.pop('_on', None)
+                    if on:
+                        text += f'  \u00b7 on {on}'
                     left = self.positions.get(track) if self.positions is not None else 0
                     if left:
                         text += f'  \u00b7 left at {_length(left)}'

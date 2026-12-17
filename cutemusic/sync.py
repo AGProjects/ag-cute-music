@@ -112,6 +112,7 @@ class Resolver(object):
 #   GET /player/events       SSE: 'state' (all but the queue) and 'queue' ({seq, queue_seq, queue, index}) events,
 #                            both at once first; a comment every KEEPALIVE s
 #   GET /player/levels       ?index=<n> (into the queue's play order) or ?ref=<json>: the precomputed levels (levels.py)
+#   GET /player/position     {state, song: [library id, path there], pos}: for those playing along (together.py)
 #   GET /player/time         {now}: for the followers' clock offset (NTP-style ping/pong)
 # Announced as _agcuteplayer._tcp (TXT: dev, name, control, version).
 
@@ -258,7 +259,8 @@ class PlayerSync(QObject):
         from cutemusic import sonos
         rooms = [sonos.output_name(head) for head, members in sonos.groups(sonos.rooms())]    # (Sonos: a group once, last)
         kinds.update((name, 'speaker') for name in rooms)
-        return dict(outputs=sorted(devices, key=str.lower) + rooms,
+        together = getattr(self.window, 'together', None)
+        return dict(outputs=sorted(devices, key=str.lower) + rooms, together=together.state() if together is not None else None,
                     kinds={('' if name is None else name): kind for name, kind in kinds.items()})
 
     def _changed(self):
@@ -335,6 +337,13 @@ class PlayerSync(QObject):
             self._changed()
             return dict(ok=True)
         window, player = self.window, self.window.player
+        if op == 'together':                # (its panel: together.py)
+            try:
+                answer = window.together.command(command, who)
+            except (TypeError, ValueError) as e:
+                return dict(ok=False, error=f'together: {e}')
+            self._changed()
+            return answer
         if op == 'volume':
             try:
                 value = max(0.0, min(1.0, float(command.get('value'))))
@@ -679,7 +688,16 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         url = urllib.parse.urlsplit(self.path)
         query = urllib.parse.parse_qs(url.query)
         try:
-            if url.path == '/player/time':
+            if url.path == '/player/position':      # for those playing along (together.py): at once, in one write
+                from cutemusic.together import leader_position
+                body = json.dumps(leader_position(sync.window)).encode('utf-8')
+                self.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                self.send_response(200)
+                self.send_header('Content-Type', 'application/json')
+                self.send_header('Content-Length', str(len(body)))
+                self._headers_buffer.append(b'\r\n' + body)
+                self.flush_headers()
+            elif url.path == '/player/time':
                 self._json(dict(now=time.time()))
             elif url.path == '/player/state':
                 state = sync.ask(sync.state, True)
@@ -833,6 +851,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         subscriber = sync.subscribe()
         who = self.client_address[0]
         log.info(f'[sync] {who} follows the player')
+        util.call_in_gui_thread(lambda: sync.window.auto_follow.heard_of(who))
         self.close_connection = True
         try:
             self.send_response(200)
@@ -887,7 +906,8 @@ from PyQt6.QtCore import pyqtSignal
 
 from cutemusic.library import Track
 
-RETRY = 3               # s between attempts to reach the player followed
+RETRY = 3               # s between attempts to reach a player
+RETRY_MOST = 30         # s at most: the wait doubles while it does not answer (a phone asleep, gone)
 SILENT = 35             # s without anything from it (a keepalive comes every KEEPALIVE s): gone, shown paused
 TICK = 40               # ms: the meters while it plays
 
@@ -989,18 +1009,27 @@ class _Stream(QObject):
     queue = pyqtSignal(dict)
     reached = pyqtSignal(bool)
 
-    def __init__(self, address, parent=None):
+    def __init__(self, address, parent=None, name=None):
         super().__init__(parent)
         self.address = address
+        self.name = name or address
         self.offset = 0.0
         self._stop = threading.Event()
+        self._wake = threading.Event()
         threading.Thread(target=self._run, name='player followed', daemon=True).start()
 
     def stop(self):
         self._stop.set()
+        self._wake.set()
+
+    def again(self):
+        """Tried at once (it was heard of), not after the wait."""
+        self._wake.set()
 
     def _run(self):
+        wait, gone = RETRY, None        # gone: since when it does not answer (told once, then when it is back)
         while not self._stop.is_set():
+            heard = False
             try:
                 self.offset = clock_offset(self.address)
                 with _get(self.address, '/player/events', timeout=SILENT) as response:
@@ -1009,6 +1038,11 @@ class _Stream(QObject):
                     for raw in response:
                         if self._stop.is_set():
                             return
+                        if not heard:
+                            heard, wait = True, RETRY
+                            if gone is not None:
+                                log.info(f'[sync] {self.name} answers again, after {time.monotonic() - gone:.0f} s')
+                                gone = None
                         line = raw.decode('utf-8').rstrip('\r\n')
                         if line.startswith('event:'):
                             kind = line[6:].strip()
@@ -1025,9 +1059,16 @@ class _Stream(QObject):
             except Exception as e:
                 if self._stop.is_set():
                     return
-                log.info(f'[sync] {self.address}: {e}')
+                if gone is None:
+                    gone = time.monotonic()
+                    log.info(f'[sync] {self.name} ({self.address}) ' +
+                             (f'silent for {SILENT} s' if heard else f'not answering ({e})') +
+                             ': tried again, less and less often')
             util.call_in_gui_thread(self._emit, 'reached', False)
-            self._stop.wait(RETRY)
+            self._wake.wait(wait)
+            self._wake.clear()
+            if not heard:
+                wait = min(RETRY_MOST, wait * 2)
 
     def _emit(self, name, value):
         """(in the GUI thread) the signal name emitted, unless stopped: the thread never touches the Qt object,
@@ -1088,7 +1129,7 @@ class Mirror(QObject):
     def follow(self, entry, state=None):
         """entry's player followed, this one's paused; state: that player's, when known: driving the Sonos room this one
         plays on, the room is left to it and goes on (pausing here would stop its music too)."""
-        self.stop(quiet=True)
+        self.stop(quiet=True, again=True)
         self.entry = entry
         log.info(f'[sync] following {entry["name"]} at {entry["address"]}')
         window = self.window
@@ -1099,16 +1140,20 @@ class Mirror(QObject):
             window.player.release_room()
         elif window.player.state == 'playing':
             window.player.pause()
-        self._stream = _Stream(entry['address'], self)
+        self._stream = _Stream(entry['address'], self, entry['name'])
         self._stream.state.connect(self._got_state)
         self._stream.queue.connect(self._got_queue)
         self._stream.reached.connect(self._reached)
         window.now_playing.setText(f'Following {entry["name"]}...')
+        window.together.leader_changed()        # (playing along: with this one from now on)
         self.following.emit(entry['name'])
 
-    def stop(self, quiet=False):
+    def stop(self, quiet=False, again=False):
+        """again: another one is followed at once."""
         if self.entry is None:
             return
+        if not again:
+            self.window.together.stop()
         log.info(f'[sync] no longer following {self.entry["name"]}')
         self._stream.stop()
         self._stream.deleteLater()
@@ -1177,6 +1222,7 @@ class Mirror(QObject):
         self._queue = message.get('queue') or []
         self._queue_seq = message.get('queue_seq')
         self.window._refresh_queue_view()
+        self.window.together.news()
         if self._state:         # the track shown resolved again against this queue
             self._shown = None
             self._apply()
@@ -1195,6 +1241,7 @@ class Mirror(QObject):
                 self.follow(entry)
                 return
         self._state = state
+        self.window.together.news()
         self._apply()
 
     def _log_state(self, state):
@@ -1232,6 +1279,7 @@ class Mirror(QObject):
             self._shown = shown
             self._show_track(index)
             window._refresh_queue_view()
+        self._note_played(index)
         window._state_changed(state.get('state') or 'stopped')
         window.show_followed_volume(float(state.get('volume') or 0), bool(state.get('muted')))
         output = (state.get('output') or {}).get('output_id') or None
@@ -1244,6 +1292,27 @@ class Mirror(QObject):
         else:
             self._timer.stop()
             window.player.levels.emit([], [])
+
+    _noted = None       # (the player, the song, its place) last put in the history
+
+    def _note_played(self, index):
+        """The song the followed player plays put in this one's history, once as it starts playing."""
+        if self._state.get('state') != 'playing' or self._queue_seq is None or self._state.get('queue_seq') != self._queue_seq:
+            return
+        key = self._levels_key(index)
+        if key is None:
+            return
+        position, noted = self._position(), (self.entry['dev'], key)
+        if noted == self._noted and not (position < 5 and self._noted_at > 30):
+            self._noted_at = max(self._noted_at, position)
+            return              # (the same one going on; not one started again: repeated, gone back to its start)
+        self._noted, self._noted_at = noted, position
+        try:
+            self.window.followed_played(self._queue[index], self.entry, position)
+        except Exception as e:
+            log.warning(f'[history] {key[2]}: {e!r}')
+
+    _noted_at = 0.0
 
     def _read_outputs(self):
         """The followed player's outputs read (in a thread), then shown: the output label, the amplifier."""
@@ -1409,6 +1478,7 @@ class Mirror(QObject):
             self._show_position()
         if self._ticks % 50 == 0:
             self._look_ahead_again()
+            self._note_played(self._state.get('index', -1))
         # (docked: the window hidden, the dock's meter shown)
         if not window.dock.isVisible() and (window.isMinimized() or not window.isVisible()):
             return
@@ -1457,9 +1527,18 @@ class AutoFollow(QObject):
         for dev, entry in wanted.items():
             if dev not in self._watched:
                 log.info(f'[sync] {entry["name"]} watched: followed when it plays')
-                stream = _Stream(entry['address'], self)
+                stream = _Stream(entry['address'], self, entry['name'])
                 stream.state.connect(lambda state, dev=dev: self._state(dev, state))
                 self._watched[dev] = (stream, entry)
+
+    def heard_of(self, address):
+        """The player at this IP address asked something here: it is awake, tried again at once."""
+        streams = [stream for stream, _ in self._watched.values()]
+        if self.window.mirror.active:
+            streams.append(self.window.mirror._stream)
+        for stream in streams:
+            if urllib.parse.urlsplit(stream.address).hostname == address:
+                stream.again()
 
     def stop(self):
         for stream, _ in self._watched.values():
@@ -1509,11 +1588,14 @@ def remote_state(address, timeout=2):
             data = response.read()
             if response.headers.get('Content-Encoding') == 'gzip':
                 data = gzip.decompress(data)
-            _unreachable.discard(address)
+            if address in _unreachable:
+                _unreachable.discard(address)
+                log.info(f'[sync] {address} answers again')
             return json.loads(data)
     except Exception as e:
-        log.info(f'[sync] {address}: {e}')
-        _unreachable.add(address)
+        if address not in _unreachable:         # (told once, then when it is back)
+            _unreachable.add(address)
+            log.info(f'[sync] {address} not answering: {e}')
         return None
 
 

@@ -1,3 +1,21 @@
+ag-cute-music (2.2.20) unstable; urgency=medium
+
+  * Players stay connected with the app in the backgroundb
+
+ -- AG Projects <support@ag-projects.com>  Thu, 17 Dec 2026 19:18:36 -0300
+
+ag-cute-music (2.2.19) unstable; urgency=medium
+
+  * The i at the VU meter's right edge
+
+ -- AG Projects <support@ag-projects.com>  Thu, 17 Dec 2026 17:53:01 -0300
+
+ag-cute-music (2.2.18) unstable; urgency=medium
+
+  * History keeps the songs played on the other devices too
+
+ -- AG Projects <support@ag-projects.com>  Thu, 17 Dec 2026 17:45:59 -0300
+
 ag-cute-music (2.2.17) unstable; urgency=medium
 
   * VU levels of the next songs found ahead, an i tells where they come from

@@ -706,25 +706,37 @@ class Player(QObject):
         if self._ticks % 10 == 0:
             self.position.emit(position, renderer.duration)
 
-    def _local_output(self, name, playing=None):
-        """The output named name, None the default; playing: (position, state, uri) played on a Sonos room until
-        now, to go on with here."""
-        if not self.available or os.environ.get('CUTEMUSIC_AUDIO_SINK'):
-            return
+    def _sink_of(self, name):
+        """(a new sink playing on the output named name, that name); the default's (None) when there is no such output."""
         sink = None
         if name:
             device = self.output_devices().get(name)
             if device is None:
                 log.warning(f'[player] no output {name!r}: the default one')
-                name = None
             else:
                 sink = device.create_element(None)
                 if sink is not None and sink.get_factory().get_name() == 'pipewiresink':
                     sink = _pulse_sink(device) or sink       # pipewiresink hangs on the resume's seek (_is_pipewire)
                 log.info(f'[player] {name}: {sink.get_factory().get_name() if sink is not None else "no sink"}')
         if sink is None:
-            name = None
-            sink = _audio_sink()
+            return _audio_sink(), None
+        return sink, name
+
+    def make_sink(self, name):
+        """A sink of its own on an output here, for the music played along with another player (together.py)."""
+        return self._sink_of(name if not os.environ.get('CUTEMUSIC_AUDIO_SINK') else None)[0]
+
+    @property
+    def starting(self):
+        """A song being started at a point of it (its seek not done): no position to go by yet."""
+        return self._start is not None or self._seeking
+
+    def _local_output(self, name, playing=None):
+        """The output named name, None the default; playing: (position, state, uri) played on a Sonos room until
+        now, to go on with here."""
+        if not self.available or os.environ.get('CUTEMUSIC_AUDIO_SINK'):
+            return
+        sink, name = self._sink_of(name)
         if sink is None:
             return
         sink = self._shared(sink)

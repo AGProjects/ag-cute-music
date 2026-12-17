@@ -125,10 +125,30 @@ reach the library. Since every instance can fetch over HTTP, "play it there" is 
 playback and sample-rate switching on the target.
 
 
-## 3. Later: multi-room
+## 3. Multi-room
 
-The owner runs a `GstNetTimeProvider`; members slave to it with `GstNetClientClock`, all with the same
-`base_time` plus a fixed latency (~500 ms) and a per-device delay trim. `output` becomes a list.
+Several devices playing the same music at the same moment. The music plays either on a group of our devices or on
+Sonos (its rooms are grouped there), never on both.
+
+Step 1, the computers (done: cutemusic/together.py; Play, or the output menu, "Play together..."):
+
+- One leads: the player that has the queue. Its playback is not touched by those joining or leaving. Those playing
+  along follow it (Mirror) and play each song themselves: their clock steered after its position, no network clock
+  (GstNetClientClock would have the leader restart its pipeline on it).
+- `GET /player/position`: {state, song: [library id, path there], pos (s)}, sonos: true on a room. Asked 4 times a
+  second and at once after a `state` event; the looks with the shortest round trips count, their median.
+- Command `together`: {on, leader: {dev, name, address}}, {volume: 0..1}, {delay: ms}, {output: name}. `/player/state`
+  tells `together`: {on, status, off_by (ms), delay, volume, can}; a player without it cannot play along.
+- The file is the leader's own (the same library and path, or a copy of the same name here), else fetched from it.
+- delay: per output, kept (`together/delays`), -500..500 ms, + later. The leader's moves the others the other way.
+- Volume per device; the leader's mute mutes all. The music handed to one playing along: that one leads, the others
+  go on with it, the one that had it stops.
+- Not applied where a computer plays along: tone, balance, vocal cut.
+- Measured with two instances on one machine (two sinks of one sound card, recorded): within 1 ms, 5 ms for some
+  seconds after a gapless change; 8 ms of random network delay each way: within 3 ms.
+
+Step 2: the phones (Android: its own timing). Step 3: the devices list on phones and desktop, groups remembered, a
+volume for all together.
 
 
 ## Order
@@ -138,7 +158,7 @@ The owner runs a `GstNetTimeProvider`; members slave to it with `GstNetClientClo
 3. Transfer/handoff and the remote output menu.
 4. (Headless as a player: dropped, the NAS has no audio card.)
 5. Mobile app as remote and owner.
-6. Multi-room.
+6. Multi-room (the computers done).
 
 Starting slice -- read-only first (a mirror), proving discovery, track resolution and clock sync without touching
 playback:
@@ -259,6 +279,9 @@ playback:
   playTracks). Following a player, it goes to that player's queue: songs only on the phone sent with `source` (the
   phone's player address) and offered there (`/queue/<phone id>/file`, follow.ts `offer`); the desktop's
   play_tracks / enqueue / play_now fetch them from it as in a handoff.
+- A player not answering is tried again after 3 s, then less and less often (30 s at most), at once when it asks
+  something here; the log says it once, and when it is back. On Android the events' keepalive comes from the native
+  side: JavaScript's timers stop with the app in the background.
 - The phone with its screen off (Android): its Wi-Fi and CPU are held while it plays (or drives a Sonos room) with
   control from the LAN on, and 10 minutes after a pause (PlayerServer.kt `keepAwake`); before, its Wi-Fi slept and
   the followers got no levels.

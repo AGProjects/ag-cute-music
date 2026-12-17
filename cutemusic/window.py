@@ -330,6 +330,8 @@ class MainWindow(QMainWindow):
         self.player_sync = PlayerSync(self)     # this player's state on the LAN (sync.py, doc/player-sync.md)
         self.player_discovery = PlayerDiscovery(self)       # the other players on the LAN
         self.mirror = Mirror(self)              # another one followed (Play -> Follow)
+        from cutemusic.together import Together
+        self.together = Together(self)          # this computer playing along with the one followed (Play together...)
         from cutemusic.sync import AutoFollow
         self.auto_follow = AutoFollow(self)     # with control from the LAN allowed: the one playing last followed
         self.downloader = Downloader(self)
@@ -1283,6 +1285,7 @@ class MainWindow(QMainWindow):
         menu.addSeparator()
         self.output_menu = menu.addMenu('Output device')
         self.output_menu.aboutToShow.connect(self._fill_output_menu)
+        menu.addAction('Play together...', self._show_together)         # several computers in sync (together.py)
         action = menu.addAction('Play on a new output when plugged in')
         action.setCheckable(True)
         action.setChecked(util.settings().value('player/auto_switch_outputs', True, type=bool))
@@ -2592,14 +2595,29 @@ class MainWindow(QMainWindow):
         if start:
             self._position_seconds = start
         self._prepare_next()
-        self._played(track)
+        self._played(track, start)
 
-    def _played(self, track):
+    def _played(self, track, start=0.0):
         from cutemusic.history import log_play
-        log_play(track)
-        self.history.add(track)
+        if self.history.add(track, position=start):     # (not the one the player followed played, going on here)
+            log_play(track)
         self.history_view.refresh()
         self._save_queue()
+
+    def followed_played(self, ref, player, position):
+        """A song the followed player (its entry) plays: in this one's history too, as a song played again from here: in
+        its library, on the LAN, from that player while it has it queued; else its tags alone."""
+        from cutemusic.history import log_play
+        from cutemusic.sharing import cache_root
+        track = next(iter(self.player_sync.tracks([ref], player['address'])[0]), None)
+        if track is None:
+            tags, rel = ref.get('tags') or {}, ref.get('rel') or ''
+            track = Track(path=os.path.join(cache_root(ref.get('library_id') or '-'), *(rel or tags.get('title') or '-').split('/')),
+                          title='', artist='', albumartist='', album='', genres=[], year=0, track=0, disc=0, duration=0.0, colors=[])
+            track.update(tags)
+        if self.history.add(track, on=player['name'], position=position):
+            log_play(track)
+            self.history_view.refresh()
 
     def _prepare_next(self):
         # called after every change of the queue: the next track for the gapless start, and the Queue tab
@@ -2962,6 +2980,8 @@ class MainWindow(QMainWindow):
             self._fetching.discard(path)
             if ok:
                 self._prepare_next()
+        elif kind == 'together':
+            self.together.fetched(path, track, ok)
         elif kind == 'copy':
             self.browser.status.setText(f'Copying to this computer: {self.downloader.pending} to go...'
                                         if self.downloader.pending else self.browser.status.text())
@@ -3141,6 +3161,19 @@ class MainWindow(QMainWindow):
                 here.addAction(name or 'System default',
                                lambda name=name: self._following('handoff', target=self._own_dev(), output=name or ''))
         self._add_remote_outputs(menu)
+        if self.player_discovery.players:
+            menu.addSeparator()
+            menu.addAction('Play together...', self._show_together)
+
+    _together_panel = None
+
+    def _show_together(self):
+        """The computers playing the same music in sync: which ones, their outputs, volumes, delays (together.py)."""
+        if self._together_panel is None:
+            from cutemusic.together import TogetherPanel
+            self._together_panel = TogetherPanel(self)
+        self._together_panel.show()
+        util.bring_to_front(self._together_panel, self)
 
     @staticmethod
     def _own_dev():
@@ -3354,6 +3387,10 @@ class MainWindow(QMainWindow):
     def _set_output(self, name):
         if self._following('output', output=name or '', quiet=True):        # the followed player's output
             return
+        self._set_own_output(name)
+
+    def _set_own_output(self, name):
+        """This computer's output, also while another player is followed (playing along with it: together.py)."""
         from cutemusic import sonos
         value = self._output_volumes().get(name or '')
         if isinstance(value, int) and not self.player.muted and sonos.room_of(name) is None:
@@ -3367,6 +3404,7 @@ class MainWindow(QMainWindow):
         self.call_audio.set_output(self.player.local_output)
         self.app_audio.set_output(self.player.local_output)
         self._restore_output_volume()
+        self.together.output_changed()
 
     def _output_changed(self, name, why):
         """The player moved to another output by itself (plugged in, or gone): shown, and kept for the next start."""
@@ -3379,6 +3417,7 @@ class MainWindow(QMainWindow):
         self.call_audio.set_output(self.player.local_output)
         self.app_audio.set_output(self.player.local_output)
         self._restore_output_volume()
+        self.together.output_changed()
         self.next_up.setText(_html(why))          # where "Next: ..." is, for a few seconds
         from PyQt6.QtCore import QTimer
         QTimer.singleShot(8000, lambda: self._show_next_up(self.queue.peek(1)))

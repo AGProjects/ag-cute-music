@@ -583,6 +583,33 @@ async function resolve(
   return { found, kept };
 }
 
+// A song played on another player (the history's), to play again: on the player followed, as it named it; here, from
+// where this phone gets it (its library, its own copy)
+export async function playPlayed(
+  ref: Ref,
+  on: string,
+  how: 'play' | 'next' | 'end',
+) {
+  if (followed()) {
+    await (how === 'play'
+      ? toFollowed('play_tracks', { refs: [ref], index: 0 })
+      : toFollowed('enqueue', { refs: [ref], next_up: how === 'next' }));
+    return;
+  }
+  const { found } = await resolve([ref]);
+  if (!found.length) {
+    showActions(
+      ref.tags?.title || 'This song',
+      [{ text: 'OK', onPress: () => {} }],
+      `Played on ${on}: not found on this phone nor in a library on the LAN`,
+    );
+    return;
+  }
+  await (how === 'play'
+    ? playItems(found)
+    : enqueueItems(found, how === 'next'));
+}
+
 // transfer: another player's queue played here from where it was (the songs not here streamed from it); this
 // phone no longer following (the music is here now)
 async function transfer(body: any, who: string): Promise<[number, any]> {

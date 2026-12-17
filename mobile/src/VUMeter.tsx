@@ -414,7 +414,7 @@ export function VUMeter({
   compact?: boolean; // the amplifier's window: bars as a row of LEDs
   caption?: string; // a discreet line right under the meters (the file's codec, sample rate...)
   caption2?: string; // a second one under it (where the song comes from)
-  captionEnd?: React.ReactNode; // right after the second one (LevelsInfo)
+  captionEnd?: React.ReactNode; // on the second one's line, at the meters' right edge (LevelsInfo)
   captionColor?: string;
   floor?: number; // the bars' lowest level (dB): the music's FLOOR, the Recorder's lower
 }) {
@@ -424,6 +424,9 @@ export function VUMeter({
   const room = captions * CAPTION; // the captions' lines, taken from the meters
   const w = width - 2 * frame;
   const h = height - 2 * frame - room;
+  // the meters' own width: the line's end at their right edge
+  const meters =
+    style === 'needles' ? needlesBox(width, height - room).w : Math.max(0, w);
   const line = captions ? (
     <>
       {caption !== undefined && (
@@ -435,7 +438,7 @@ export function VUMeter({
         </Text>
       )}
       {(!!caption2 || !!captionEnd) && (
-        <View style={[styles.captionRow, { width, paddingHorizontal: 12 }]}>
+        <View style={[styles.captionRow, { width: meters }]}>
           <Text
             numberOfLines={1}
             ellipsizeMode="middle"
@@ -447,7 +450,7 @@ export function VUMeter({
           >
             {caption2}
           </Text>
-          {captionEnd}
+          {!!captionEnd && <View style={styles.captionEnd}>{captionEnd}</View>}
         </View>
       )}
     </>
@@ -602,6 +605,8 @@ export function LevelsInfo({
             color: red ? '#ffffff' : color,
             fontSize: size * 0.7,
             lineHeight: size * 0.9,
+            includeFontPadding: false,
+            textAlign: 'center',
             fontWeight: '700',
           }}
         >
@@ -655,13 +660,20 @@ const CAPTION = 16;
 const styles = StyleSheet.create({
   centre: { flex: 1, alignItems: 'center', justifyContent: 'center' },
   column: { flex: 1 },
-  captionRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    height: CAPTION,
+  captionRow: { height: CAPTION, alignSelf: 'center' },
+  // (the text centred under the meters, clear of the line's end)
+  captionText: {
+    paddingHorizontal: 22,
+    includeFontPadding: false,
+    textAlignVertical: 'center',
   },
-  captionText: { flexShrink: 1, paddingHorizontal: 0 },
+  captionEnd: {
+    position: 'absolute',
+    right: 0,
+    top: 0,
+    bottom: 0,
+    justifyContent: 'center',
+  },
   info: {
     borderWidth: 1,
     marginLeft: 6,

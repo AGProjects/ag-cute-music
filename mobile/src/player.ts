@@ -13,7 +13,7 @@ import TrackPlayer, {
 import { useEffect, useState } from 'react';
 import { AppState, NativeModules } from 'react-native';
 
-import { isLocal, localCopy, localCover } from './local';
+import { isLocal, localCopy, localCover, sameSong } from './local';
 
 import {
   Library,
@@ -31,15 +31,19 @@ import { settings } from './settings';
 import { ui } from './log';
 import { sonosPosition, sonosRoom, sonosSeek, sonosToggle } from './sonos';
 import {
+  Ref,
   command as toFollowed,
   followed,
+  followedPosition,
   followedName,
   musicAppOnly,
   offer,
   reachable,
   rememberLibrary,
   sendTracks,
+  useFollowed,
 } from './follow';
+import { useNowPlaying, useNowTrack } from './now';
 
 // Following a player on the LAN (follow.ts): what is played or queued here goes to its queue, the transport to it
 const following = () => !!followed();
@@ -562,7 +566,13 @@ export async function enqueueItems(items: QueuedTrack[], next: boolean) {
 }
 
 // What was played: newest first, HISTORY_SIZE kept (settings: player/history)
-export type Played = { at: number; track: QueuedTrack };
+// (ref, on: a song of the player followed, as it names it, and that player's name)
+export type Played = {
+  at: number;
+  track: QueuedTrack;
+  ref?: Ref;
+  on?: string;
+};
 const HISTORY_SIZE = 500;
 let history: Played[] | null = null;
 const historyListeners = new Set<(items: Played[]) => void>();
@@ -574,12 +584,26 @@ export async function loadHistory(): Promise<Played[]> {
   return history;
 }
 
-async function remember(track: QueuedTrack) {
+async function remember(
+  track: QueuedTrack,
+  position: number,
+  elsewhere?: { ref: Ref; on: string },
+) {
   const items = await loadHistory();
-  if (items[0]?.track.id === track.id && Date.now() - items[0].at < 60000) {
-    return; // the same one again at once (a skip back to its start)
+  const last = items[0];
+  const same =
+    !!last &&
+    (last.track.id === track.id ||
+      (!!last.track.source &&
+        !!track.source &&
+        sameSong(last.track.source, track.source)));
+  if (same && (position > 5 || Date.now() - last.at < 60000)) {
+    return; // the same one going on (resumed, moved to another player), or again at once (back to its start)
   }
-  history = [{ at: Date.now(), track }, ...items].slice(0, HISTORY_SIZE);
+  history = [{ at: Date.now(), track, ...elsewhere }, ...items].slice(
+    0,
+    HISTORY_SIZE,
+  );
   settings.set('player/history', history);
   historyListeners.forEach(listener => listener(history!));
 }
@@ -731,14 +755,35 @@ export async function restoreQueue() {
   await setupPlayer();
 }
 
-// In the app: the history and the queue kept as songs start, every 5 s while playing, and when the app goes to
+// In the app: the history (whatever plays: here, on a Sonos room, on the player followed) and the queue kept as songs start, every 5 s while playing, and when the app goes to
 // the background
 export function useKeepPlayback() {
   const track = useActiveTrack() as QueuedTrack | undefined;
   const { playing } = useIsPlaying();
+  const shown = useNowTrack();
+  const { playing: heard } = useNowPlaying();
+  const follow = useFollowed();
+  const ref = follow?.queue[follow.index];
+  const on = follow?.player.name;
+  // (its queue there: a song known by its tags alone for a moment is not it yet)
+  const known = !!shown && (!follow || !!ref);
+  useEffect(() => {
+    if (!heard || !known || !shown) {
+      return; // (put in the player paused, a queue restored at start: not played)
+    }
+    (async () => {
+      const position = followed()
+        ? followedPosition()
+        : sonosRoom()
+        ? sonosPosition()
+        : (await TrackPlayer.getProgress()).position;
+      await remember(shown, position, ref && on ? { ref, on } : undefined);
+    })().catch(() => {});
+    // (the song and whether it plays: not each state of the player followed)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [shown, heard, known]);
   useEffect(() => {
     if (track) {
-      remember(track);
       saveQueue();
     }
   }, [track]);

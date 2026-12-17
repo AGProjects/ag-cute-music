@@ -5,7 +5,14 @@ import React from 'react';
 import { FlatList, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { ui } from './log';
-import { enqueueItems, forgetPlayed, playItems, useHistory } from './player';
+import {
+  Played,
+  enqueueItems,
+  forgetPlayed,
+  playItems,
+  useHistory,
+} from './player';
+import { playPlayed } from './server';
 import { usePalette } from './theme';
 import { showActions } from './ActionSheet';
 
@@ -30,6 +37,14 @@ function when(at: number) {
   })} ${time}`;
 }
 
+// (a song of another player's, followed then: found again first)
+const play = (item: Played, how: 'play' | 'next' | 'end') =>
+  item.ref
+    ? playPlayed(item.ref, item.on || 'another player', how)
+    : how === 'play'
+    ? playItems([item.track])
+    : enqueueItems([item.track], how === 'next');
+
 export function HistoryView() {
   const p = usePalette();
   const items = useHistory();
@@ -45,7 +60,7 @@ export function HistoryView() {
         <Pressable
           onPress={() => {
             ui('history play', item.track.title);
-            playItems([item.track]);
+            play(item, 'play');
           }}
           onLongPress={() =>
             showActions(
@@ -53,11 +68,11 @@ export function HistoryView() {
               [
                 {
                   text: 'Play next',
-                  onPress: () => enqueueItems([item.track], true),
+                  onPress: () => play(item, 'next'),
                 },
                 {
                   text: 'Add to queue',
-                  onPress: () => enqueueItems([item.track], false),
+                  onPress: () => play(item, 'end'),
                 },
                 {
                   text: 'Remove from the history',
@@ -88,7 +103,7 @@ export function HistoryView() {
               {item.track.title}
             </Text>
             <Text numberOfLines={1} style={[styles.subtitle, { color: p.dim }]}>
-              {[item.track.artist, item.track.album]
+              {[item.track.artist, item.track.album, item.on && `on ${item.on}`]
                 .filter(Boolean)
                 .join(' — ')}
             </Text>
