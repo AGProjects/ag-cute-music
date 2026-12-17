@@ -268,6 +268,7 @@ class _Frames(object):
 # The levels of a song whose file may not be here (a Sonos room fetches it itself: the player hears nothing of it)
 
 SOURCE_TIMEOUT = 30     # s: where the song comes from (it may have to work them out first)
+NEAR_TIMEOUT = 5        # s: a library, when the player followed can be asked too
 OTHERS_TIMEOUT = 15     # s: each of the others asked
 
 _finding = {}           # path: [its lock, how many use it] (the song before it getting them ahead, and the song itself)
@@ -326,19 +327,20 @@ def _fetch_and_work_out(url):
     return data
 
 
-def find(entry, ahead=False):
+def find(entry, ahead=False, near=False):
     """The levels of a song as JSON bytes, wherever they are (None: nowhere), in a thread of the caller's. entry: path
     (its file, if here), duration, and from the window (levels_entry) copy: the same song in this computer's library;
     levels: where the library or the player it comes from gives them; others: [(name, url)] the same song in the
-    other libraries read; players: [(name, address)] asked by ref; url: its file, fetched as the last resort (on the
-    LAN only). Always one line in the log: where they are from, else what was tried. ahead: for the next song."""
+    other libraries read; libraries: [(name, address)] those on the LAN, asked by ref; players: [(name, address)] asked by ref; url: its file, fetched as the last resort (on the
+    LAN only). Always one line in the log: where they are from, else what was tried. ahead: for the next song.
+    near: only where it is quick (here, its library, the other libraries), nothing logged when not found."""
     path = entry.get('path') or ''
     with _finding_lock:
         mine = _finding.setdefault(path, [threading.Lock(), 0])
         mine[1] += 1
     try:
         with mine[0]:
-            return _find(entry, path, ahead)
+            return _find(entry, path, ahead, near)
     finally:
         with _finding_lock:
             mine[1] -= 1
@@ -346,7 +348,7 @@ def find(entry, ahead=False):
                 _finding.pop(path, None)
 
 
-def _find(entry, path, ahead):
+def _find(entry, path, ahead, near):
     import time
     import urllib.parse
     from cutemusic.sharing import on_lan
@@ -387,10 +389,18 @@ def _find(entry, path, ahead):
             log.warning(f'[levels] {name}: not saved: {e}')
         return data
 
-    # around: where it comes from, the other libraries that have it, the other players
+    # around: where it comes from, the other libraries (always on, levels worked out ahead), the other players
     asked = [(urllib.parse.urlsplit(entry['levels']).netloc, entry['levels'], SOURCE_TIMEOUT)] if entry.get('levels') else []
     asked += [(who, url, OTHERS_TIMEOUT) for who, url in entry.get('others') or []]
-    if entry.get('ref'):
+    ref = entry.get('ref') or {}
+    ref = {key: ref.get(key) for key in ('library_id', 'rel', 'fp')}
+    if ref['fp'] or ref['rel']:         # the libraries on the LAN, by its tags (an older one: 404 at once)
+        from cutemusic.sharing import library_id
+        wanted = urllib.parse.urlencode(dict(ref=json.dumps(ref), client=library_id()))
+        asked += [(who, f'{address.rstrip("/")}/levels?{wanted}', OTHERS_TIMEOUT) for who, address in entry.get('libraries') or []]
+    if near:
+        asked = [(who, url, NEAR_TIMEOUT) for who, url, _ in asked]
+    elif entry.get('ref'):
         wanted = urllib.parse.urlencode(dict(ref=json.dumps(entry['ref'])))
         asked += [(who, f'{address.rstrip("/")}/player/levels?{wanted}', OTHERS_TIMEOUT)
                   for who, address in entry.get('players') or []]
@@ -402,6 +412,8 @@ def _find(entry, path, ahead):
             continue
         found(f'from {who}')
         return keep(data)
+    if near:
+        return None
     # nobody has them: worked out here from its file
     url = entry.get('url')
     if url and on_lan(url):
@@ -413,7 +425,7 @@ def _find(entry, path, ahead):
         else:
             found(f'worked out here, its file fetched from {who}')
             return keep(data)
-    log.warning(f'[levels] {name}: NONE, meters dead ({"; ".join(tried)}), {time.monotonic() - started:.1f} s')
+    (log.info if ahead else log.warning)(f'[levels] {name}: {"none yet" if ahead else "NONE, meters dead"} ({"; ".join(tried)}), {time.monotonic() - started:.1f} s')
     return None
 
 

@@ -13,6 +13,11 @@ export type Found = {
   version?: string;
 };
 
+// The libraries found, by id: their addresses, for what is not a view (server.ts: songs sent by another player)
+const addresses = new Map<string, Found>();
+export const foundLibrary = (id: string) => addresses.get(id);
+export const foundLibraries = () => [...addresses.values()];
+
 // Every address announced, IPv4 first (link-local IPv6 last): a computer has some the phone cannot reach (a
 // container's bridge, a VPN), and an older AG CuteMusic announces them all
 function candidates(service: Service): string[] {
@@ -51,6 +56,7 @@ export function useDiscovery(lan = true): {
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     if (!lan) {
+      addresses.clear();
       setFound({});
       setError(null);
       return;
@@ -71,24 +77,28 @@ export function useDiscovery(lan = true): {
       const txt = service.txt || {};
       // announced as "<name> (<id>)": the name alone shown
       const name = txt.name || service.name.replace(/\s*\([0-9a-f]+\)$/i, '');
-      setFound(previous => ({
-        ...previous,
-        [service.name]: {
-          key: service.name,
-          id: txt.id || service.name,
-          name,
-          address: where,
-          version: txt.version,
-        },
-      }));
+      const entry: Found = {
+        key: service.name,
+        id: txt.id || service.name,
+        name,
+        address: where,
+        version: txt.version,
+      };
+      addresses.set(entry.id, entry);
+      setFound(previous => ({ ...previous, [service.name]: entry }));
     });
-    zeroconf.on('remove', name =>
+    zeroconf.on('remove', name => {
+      for (const [id, entry] of addresses) {
+        if (entry.key === name) {
+          addresses.delete(id);
+        }
+      }
       setFound(previous => {
         const rest = { ...previous };
         delete rest[name];
         return rest;
-      }),
-    );
+      });
+    });
     zeroconf.on('error', e => setError(String(e?.message || e)));
     zeroconf.scan({ type: SERVICE_TYPE, protocol: 'tcp', domain: 'local.' });
     return () => {

@@ -40,7 +40,7 @@ import { formatDuration } from './protocol';
 import { LyricsStrip } from './LyricsStrip';
 import { settings } from './settings';
 import { usePalette } from './theme';
-import { VUMeter } from './VUMeter';
+import { LevelsInfo, VUMeter } from './VUMeter';
 import { recordingAt } from './recorder';
 import { ui } from './log';
 import { useDigitalMeters } from './settings';
@@ -959,6 +959,10 @@ export function Amp({
                   {outputName}
                 </Text>
               )}
+              {/* where the meters' levels come from; red: none */}
+              <View style={styles.levelsInfo}>
+                <LevelsInfo track={track} color={p.visualDim} size={15} />
+              </View>
               <OutputButton
                 size={Math.max(18, row * 0.36)}
                 color={p.visualDim}
@@ -983,7 +987,8 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     maxWidth: '30%',
   },
-  outputName: { marginRight: 4, flexShrink: 1 },
+  outputName: { flexShrink: 1 },
+  levelsInfo: { marginRight: 8 },
   view: { flex: 1 },
   centre: { flex: 1, alignItems: 'center', justifyContent: 'center' },
   window: {

@@ -75,7 +75,7 @@ export function useMeter(
     last: Date.now() / 1000,
   });
   const [foreground, setForeground] = useState(
-    AppState.currentState === 'active',
+    AppState.currentState !== 'background', // (not told yet at start: taken as shown)
   );
   useEffect(() => {
     const sub = AppState.addEventListener('change', value =>

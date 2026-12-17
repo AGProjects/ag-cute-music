@@ -5,7 +5,13 @@ package com.agprojects.cutemusic
 // kept open as an event stream (openStream, then send); a stream closed by the other side: PlayerServerClosed.
 // A file (a song of the queue handed over to another player): respondFile streams it from here, a content:// URI
 // (the phone's own music) or a file, with its Range.
+// keepAwake: the Wi-Fi and the CPU held with the screen off, while this phone plays for the others on the LAN.
 
+import android.content.Context
+import android.net.wifi.WifiManager
+import android.os.Handler
+import android.os.Looper
+import android.os.PowerManager
 import com.facebook.react.ReactPackage
 import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.NativeModule
@@ -41,6 +47,56 @@ class PlayerServerModule(context: ReactApplicationContext) : ReactContextBaseJav
         reactApplicationContext
             .getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter::class.java)
             .emit(name, params)
+    }
+
+    // The phone reachable with its screen off: without these its Wi-Fi sleeps, and it answers late or not at all
+    private val handler = Handler(Looper.getMainLooper())
+    private val letSleep = Runnable { release() }
+    private var wifi: WifiManager.WifiLock? = null
+    private var cpu: PowerManager.WakeLock? = null
+
+    // seconds: how long from now; below 0: until told otherwise; 0: no more
+    @ReactMethod
+    fun keepAwake(seconds: Double) {
+        handler.post {
+            handler.removeCallbacks(letSleep)
+            if (seconds == 0.0) {
+                release()
+            } else {
+                hold()
+                if (seconds > 0) handler.postDelayed(letSleep, (seconds * 1000).toLong())
+            }
+        }
+    }
+
+    private fun hold() {
+        try {
+            val app = reactApplicationContext.applicationContext
+            if (wifi == null) {
+                @Suppress("DEPRECATION")
+                wifi = (app.getSystemService(Context.WIFI_SERVICE) as WifiManager)
+                    .createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "AGCuteMusic:player")
+                    .apply { setReferenceCounted(false) }
+            }
+            if (cpu == null) {
+                cpu = (app.getSystemService(Context.POWER_SERVICE) as PowerManager)
+                    .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "AGCuteMusic:player")
+                    .apply { setReferenceCounted(false) }
+            }
+            wifi?.acquire()
+            cpu?.acquire()
+        } catch (e: Exception) {
+            android.util.Log.w("CuteMusic", "not kept awake", e)
+        }
+    }
+
+    private fun release() {
+        try {
+            if (wifi?.isHeld == true) wifi?.release()
+            if (cpu?.isHeld == true) cpu?.release()
+        } catch (e: Exception) {
+            android.util.Log.w("CuteMusic", "kept awake", e)
+        }
     }
 
     @ReactMethod
@@ -212,7 +268,8 @@ class PlayerServerModule(context: ReactApplicationContext) : ReactContextBaseJav
     fun respond(id: Double, status: Double, type: String, body: String) {
         ranges.remove(id.toInt())
         val client = pending.remove(id.toInt()) ?: return
-        writer.execute {
+        // (a thread each: a follower gone to sleep in the middle of a song's levels does not hold up the others)
+        thread(name = "player answer") {
             try {
                 val bytes = body.toByteArray(Charsets.UTF_8)
                 val head = "HTTP/1.1 ${status.toInt()} ${reason(status.toInt())}\r\nContent-Type: $type\r\n" +
@@ -289,6 +346,7 @@ class PlayerServerModule(context: ReactApplicationContext) : ReactContextBaseJav
 
     override fun invalidate() {
         stop()
+        keepAwake(0.0)
         super.invalidate()
     }
 }

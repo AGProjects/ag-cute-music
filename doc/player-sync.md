@@ -259,6 +259,22 @@ playback:
   playTracks). Following a player, it goes to that player's queue: songs only on the phone sent with `source` (the
   phone's player address) and offered there (`/queue/<phone id>/file`, follow.ts `offer`); the desktop's
   play_tracks / enqueue / play_now fetch them from it as in a handoff.
+- The phone with its screen off (Android): its Wi-Fi and CPU are held while it plays (or drives a Sonos room) with
+  control from the LAN on, and 10 minutes after a pause (PlayerServer.kt `keepAwake`); before, its Wi-Fi slept and
+  the followers got no levels.
+- A library the phone has not read since it started (a queue kept from before; another library shown): its songs
+  sent by another player are played all the same, from the address Bonjour or the sender (`libraries: {id: address}`)
+  tells, else from the phone's own copy (by tags). Their levels are asked at that address too (levels.ts).
+- The phone's meters (levels.ts `find`): the levels looked for where the song comes from, in the other libraries read, then
+  all at once at the libraries on the LAN by the song's tags (`/levels?ref=`, sharing.py `find_song`: ag-ubuntu1 is
+  always on and has them ahead), the players (`/player/levels?ref=`, phones answer it too) and the one followed, and
+  worked out on the phone when none is quick. The desktops ask the libraries the same way (levels.py `find`).
+  On Android the levels being worked out are used as they come (MediaLibrary.kt `levelsSoFar`). A desktop following
+  looks here and in the song's library first, then asks the player followed.
+  The next two songs' levels are found while one plays, following or not, and looked for once more 45 s before its
+  end (levels.ts `findAhead`, sync.py `Mirror._find_ahead`), so the meters move from a song's first second.
+  A small "i" after the line under the meters (the Amp: after the output's name) shows where they come from; a red
+  circle when there are none: where they were looked for and why not, with Try again.
 - Chains (done): a player that follows another one publishes `owner` = the one it follows (desktop and phone).
   A follower that sees its player's owner is another one follows that one instead (the music's own player); one
   that sees itself as the owner stops following (a loop broken); a follower's "playing" never starts the

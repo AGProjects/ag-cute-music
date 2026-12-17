@@ -35,6 +35,11 @@ const native = NativeModules.MediaLibrary as
       lyrics(id: number | string): Promise<string | null>;
       levels(id: number | string, modified: number): Promise<string>;
       // Android only
+      levelsSoFar?(
+        id: number | string,
+        modified: number,
+        from: number,
+      ): Promise<string | null>;
       share?(uri: string, mime: string, title: string): Promise<boolean>;
       // iOS only
       authorization?(ask: boolean): Promise<string>;
@@ -485,18 +490,40 @@ export async function localLyrics(track: Track): Promise<string | null> {
     : null;
 }
 
-export async function localLevels(track: Track): Promise<any | null> {
+// (throws why they could not be worked out: levels.ts tells it). soFar: given the frames worked out since the last
+// time, every SO_FAR ms while it goes on (Android): the meters start with the first ones
+const SO_FAR = 400;
+export async function localLevels(
+  track: Track,
+  soFar?: (part: any) => void,
+): Promise<any> {
   if (!native || !track.mediaId) {
-    return null;
+    throw new Error('no file of this phone');
+  }
+  const { mediaId, modified = 0 } = track;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let done = false;
+  let from = 0;
+  const look = async () => {
+    try {
+      const text = await native.levelsSoFar!(mediaId, modified, from);
+      const part = text ? JSON.parse(text) : null;
+      if (!done && part?.frames) {
+        from += part.frames;
+        soFar!(part);
+      }
+    } catch {}
+    if (!done) {
+      timer = setTimeout(look, SO_FAR);
+    }
+  };
+  if (soFar && native.levelsSoFar) {
+    timer = setTimeout(look, SO_FAR);
   }
   try {
-    return JSON.parse(await native.levels(track.mediaId, track.modified || 0));
-  } catch (e: any) {
-    console.warn(
-      `[levels] ${track.title}: not worked out on the phone: ${
-        e?.message || e
-      }`,
-    );
-    return null;
+    return JSON.parse(await native.levels(mediaId, modified));
+  } finally {
+    done = true;
+    clearTimeout(timer);
   }
 }

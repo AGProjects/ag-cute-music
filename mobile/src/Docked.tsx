@@ -33,7 +33,7 @@ import { KnobApplet } from './KnobApplet';
 import { usePalette } from './theme';
 import { Transport } from './Transport';
 import { RevealWhat } from './NowPlayingMenu';
-import { VUMeter, VUStyle, VU_STYLES } from './VUMeter';
+import { LevelsInfo, VUMeter, VUStyle, VU_STYLES } from './VUMeter';
 import { recordingAt } from './recorder';
 import { ui } from './log';
 
@@ -265,6 +265,11 @@ export function Docked({
             onPress={rotate}
             caption={info}
             caption2={sourceOf(track)}
+            captionEnd={
+              track ? (
+                <LevelsInfo track={track} color={p.visualDim} />
+              ) : undefined
+            }
             captionColor={p.visualDim}
           />
           {/* its style: the next one (the digital meters enabled) */}

@@ -16,6 +16,7 @@ artists, albums or songs into their own music folder.
     GET /cover?path=<relative>  a song's cover as the player shows it (in the file, next to it, online, else the
                                 artist's picture): the image; 404 when none (for the mobile app, which has no tags)
     GET /lyrics?path=<relative> a song's lyrics as the player reads them (.lrc/.txt, in the tags, online): text/plain
+    GET /levels?ref=<JSON> the same for a song asked by its tags (sync.ref: library_id, rel, fp), whoever plays it
     GET /levels?path=<relative> a song's levels and spectrum, worked out ahead (levels.py): the app's VU meter
     GET /scan?libraries=a,b     its libraries read again now (all: none named); this computer only, as /clients;
                                 {ok, libraries, message} (ag-cute-music --scan)
@@ -193,6 +194,11 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 self._json(library.extras(path))
             elif url.path == '/levels':
                 path = self._local(relative)
+                if path is None and query.get('ref'):       # (asked by its tags: a song from elsewhere)
+                    try:
+                        path = library.find_song(json.loads(query['ref'][0]))
+                    except (ValueError, TypeError, AttributeError):
+                        path = None
                 from cutemusic.levels import levels
                 data = levels(path) if path is not None and os.path.splitext(path)[1].lower() in AUDIO_EXTENSIONS else None
                 if data is None:
@@ -515,6 +521,7 @@ class LibraryServer(object):
         self._lock = threading.Lock()
         self._shared = None
         self._by_path = None
+        self._by_key = None         # find_song's
         self._clients = {}
         self._clients_lock = threading.Lock()
         self._state = dict(headless=False)
@@ -539,15 +546,40 @@ class LibraryServer(object):
                 self.libraries = {}
                 name = os.path.basename(root.rstrip(os.sep)) or 'Music'
             self.libraries[name] = (root, list(tracks))
-            self._shared, self._by_path = None, None
+            self._shared, self._by_path, self._by_key = None, None, None
         self._write_status()
 
     def set_libraries(self, names):
         """Only these libraries (the others dropped)."""
         with self._lock:
             self.libraries = {name: self.libraries.get(name, (folder, [])) for name, folder in names}
-            self._shared, self._by_path = None, None
+            self._shared, self._by_path, self._by_key = None, None, None
         self._write_status()
+
+    def find_song(self, ref):
+        """The file here of the song a ref names (sync.ref: {library_id, rel, fp}): by its path when it is of this
+        library, else the same song by its tags, its length within 2 s; None."""
+        if ref.get('library_id') == self.id and ref.get('rel'):
+            for root, rest in self.resolve(ref['rel']):
+                path = os.path.realpath(os.path.join(root, rest)) if root and rest else ''
+                if path.startswith(os.path.realpath(root or '') + os.sep) and os.path.isfile(path):
+                    return path
+        fp = ref.get('fp')
+        if not isinstance(fp, list) or len(fp) != 6:
+            return None
+        from cutemusic.library import song_key
+        with self._lock:
+            by_key = self._by_key
+            if by_key is None:
+                by_key = {}
+                for track in self.tracks:
+                    key = song_key(track)
+                    if key is not None:
+                        by_key.setdefault(key, []).append((track['path'], float(track.get('duration') or 0)))
+                self._by_key = by_key
+        length = float(fp[5] or 0)
+        return next((path for path, duration in by_key.get(tuple(fp[:5]), ())
+                     if (not length or not duration or abs(duration - length) <= 2) and os.path.isfile(path)), None)
 
     @property
     def tracks(self):
@@ -714,7 +746,7 @@ class LibraryServer(object):
                         if not track.get('duration'):
                             track['duration'] = known.get('duration') or 0.0
                         tracks[index] = track
-                        self._shared, self._by_path = None, None
+                        self._shared, self._by_path, self._by_key = None, None, None
                         several = len(self.libraries) > 1
                         prefix = folder.rstrip(os.sep) + os.sep
                         told = dict(track, path=(f'{name}/' if several else '') + track.path[len(prefix):], library=name)
@@ -843,7 +875,7 @@ class LibraryServer(object):
                         told = dict(track, path=(f'{name}/' if len(self.libraries) > 1 else '') + rest.replace(os.sep, '/'),
                                     library=name)
                         break
-                self._shared, self._by_path = None, None
+                self._shared, self._by_path, self._by_key = None, None, None
             self._write_status()
         if self.on_changed is not None:
             util.call_in_gui_thread(self.on_changed, [target])
@@ -878,7 +910,7 @@ class LibraryServer(object):
                                             told(old_prefix + known.path[len(prefix):]),
                                             track=dict(track, path=told(new_path), library=library)))
                         break
-            self._shared, self._by_path = None, None
+            self._shared, self._by_path, self._by_key = None, None, None
         self._write_status()
         if self.on_changed is not None:
             util.call_in_gui_thread(self.on_changed, [folder, target])
@@ -898,7 +930,7 @@ class LibraryServer(object):
                 kept = [track for track in tracks if track.path != path and os.path.realpath(track.path) != path]
                 if len(kept) != len(tracks):
                     self.libraries[name] = (root, kept)
-            self._shared, self._by_path = None, None
+            self._shared, self._by_path, self._by_key = None, None, None
         self._write_status()
         if self.on_changed is not None:
             util.call_in_gui_thread(self.on_changed, [path])

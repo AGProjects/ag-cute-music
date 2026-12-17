@@ -32,6 +32,7 @@ import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
 import java.nio.ByteOrder
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import kotlin.math.PI
 import kotlin.math.ceil
@@ -50,8 +51,9 @@ class MediaLibraryModule(private val context: ReactApplicationContext) : ReactCo
 
     override fun getName() = "MediaLibrary"
 
-    // one song analysed at a time; the queries and covers beside it
-    private val analyser = Executors.newSingleThreadExecutor()
+    // two songs analysed at a time (one skipped to does not wait for the one before); the queries and covers beside
+    private val analyser = Executors.newFixedThreadPool(2)
+    private val analysing = ConcurrentHashMap<String, Levels>()     // by song: told while it goes on (levelsSoFar)
     private val worker = Executors.newFixedThreadPool(2)
 
     private data class Row(
@@ -390,22 +392,42 @@ class MediaLibraryModule(private val context: ReactApplicationContext) : ReactCo
     // A song's levels (JSON, as GET /levels): worked out once, then from the cache
     @ReactMethod
     fun levels(id: Double, modified: Double, promise: Promise) {
+        val key = "${id.toLong()}-${modified.toLong()}"
         analyser.execute {
             try {
-                val file = File(context.cacheDir, "levels/${id.toLong()}-${modified.toLong()}.json")
+                val file = File(context.cacheDir, "levels/$key.json")
                 if (file.exists()) {
                     promise.resolve(file.readText())
                     return@execute
                 }
-                file.parentFile?.mkdirs()
-                val json = Levels(context, uri(id.toLong())).analyse().toString()
-                File(file.path + ".part").apply { writeText(json); renameTo(file) }
-                promise.resolve(json)
+                val mine = Levels(context, uri(id.toLong()))
+                val levels = analysing.putIfAbsent(key, mine) ?: mine
+                synchronized(levels) {          // (asked twice: the second waits, then reads the file)
+                    if (!file.exists()) {
+                        if (levels !== mine) throw IllegalStateException("not worked out the first time")
+                        file.parentFile?.mkdirs()
+                        try {
+                            val json = levels.analyse().toString()
+                            File(file.path + ".part").apply { writeText(json); renameTo(file) }
+                        } finally {
+                            analysing.remove(key, levels)
+                        }
+                    }
+                }
+                analysing.remove(key, levels)
+                promise.resolve(file.readText())
             } catch (e: Exception) {
                 android.util.Log.w("CuteMusic", "levels of ${id.toLong()} failed", e)
                 promise.reject("levels", e.message ?: e.javaClass.simpleName, e)
             }
         }
+    }
+
+    // What is worked out so far of a song's levels being worked out, from frame from on (JSON, as levels); null: none
+    // being worked out
+    @ReactMethod
+    fun levelsSoFar(id: Double, modified: Double, from: Double, promise: Promise) {
+        promise.resolve(analysing["${id.toLong()}-${modified.toLong()}"]?.soFar(from.toInt())?.toString())
     }
 
     override fun invalidate() {
@@ -482,18 +504,19 @@ private class Levels(private val context: ReactApplicationContext, private val u
         try {
             while (!outputDone) {
                 if (Thread.currentThread().isInterrupted) throw InterruptedException()
-                if (!inputDone) {
-                    val input = codec.dequeueInputBuffer(10000)
-                    if (input >= 0) {
-                        val buffer = codec.getInputBuffer(input)!!
-                        val size = extractor.readSampleData(buffer, 0)
-                        if (size < 0) {
-                            codec.queueInputBuffer(input, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
-                            inputDone = true
-                        } else {
-                            codec.queueInputBuffer(input, 0, size, extractor.sampleTime, 0)
-                            extractor.advance()
-                        }
+                // every buffer the codec has free filled, so it decodes on while the samples are worked out (one at a
+                // time, it waited for each: many times slower)
+                while (!inputDone) {
+                    val input = codec.dequeueInputBuffer(0)
+                    if (input < 0) break
+                    val buffer = codec.getInputBuffer(input)!!
+                    val size = extractor.readSampleData(buffer, 0)
+                    if (size < 0) {
+                        codec.queueInputBuffer(input, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                        inputDone = true
+                    } else {
+                        codec.queueInputBuffer(input, 0, size, extractor.sampleTime, 0)
+                        extractor.advance()
                     }
                 }
                 val output = codec.dequeueOutputBuffer(info, 10000)
@@ -522,16 +545,25 @@ private class Levels(private val context: ReactApplicationContext, private val u
             codec.release()
             extractor.release()
         }
+        return soFar(0)
+    }
+
+    // The frames worked out so far, from frame from on (also from another thread, while it goes on: a frame's spectrum
+    // is written last, so the frames it has are whole)
+    fun soFar(from: Int): JSONObject {
+        val frames = max(0, spectrum.size() / BANDS - from)
+        fun part(bytes: java.io.ByteArrayOutputStream, width: Int) =
+            Base64.encodeToString(bytes.toByteArray(), from * width, frames * width, Base64.NO_WRAP)
         return JSONObject().apply {
             put("version", 1)
             put("interval", INTERVAL)
-            put("frames", rms.size() / 2)
-            put("rms", Base64.encodeToString(rms.toByteArray(), Base64.NO_WRAP))
-            put("peak", Base64.encodeToString(peak.toByteArray(), Base64.NO_WRAP))
+            put("frames", frames)
+            put("rms", if (frames > 0) part(rms, 2) else "")
+            put("peak", if (frames > 0) part(peak, 2) else "")
             put("bands", BANDS)
             put("low", LOW)
             put("high", HIGH)
-            put("spectrum", Base64.encodeToString(spectrum.toByteArray(), Base64.NO_WRAP))
+            put("spectrum", if (frames > 0) part(spectrum, BANDS) else "")
         }
     }
 

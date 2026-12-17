@@ -1070,6 +1070,10 @@ class Mirror(QObject):
         self._shown = None          # (queue_seq, index) of the track shown
         self._levels = None
         self._levels_for = None
+        self._levels_known = {}     # _levels_key: the levels found, the next songs' ahead
+        self._levels_lock = threading.Lock()
+        self._levels_locks = {}     # _levels_key: looked for once at a time
+        self._ahead_again = False
         self._timer = QTimer(self, interval=TICK)
         self._timer.timeout.connect(self._tick)
         self._ticks = 0
@@ -1125,6 +1129,11 @@ class Mirror(QObject):
         window._update_track(window.queue.current)          # this computer's own again, where it was left
         window._state_changed(window.player.state)
         self.following.emit('')
+
+    @property
+    def state(self):
+        """The followed player's: playing, paused, stopped (also before its first state)."""
+        return self._state.get('state') or 'stopped'
 
     # what it tells
 
@@ -1272,31 +1281,114 @@ class Mirror(QObject):
         window.next_up.setText('')
         name = self.entry['name']
         window.browser.status.setText(f'Following {name}' + ('' if here else f': {track.display_title} is not available here'))
-        self._levels, self._levels_for = None, (state.get('queue_seq'), index)
-        wanted = self._levels_for
-        address = self.entry['address']
-        entry = window.levels_entry(track) if here else None        # (that player has none: looked for from here)
-        title = track.display_title
+        self._levels_for = wanted = (state.get('queue_seq'), index)
+        key = self._levels_key(index)
+        self._levels = self._levels_known.get(key)      # (found ahead: there from its first second)
+        self._ahead_again = False
+        job = None if self._levels is not None else self._levels_job(index, track, here, ref_)
+        ahead = self._jobs_ahead(index)
 
         def fetch():
-            levels = None
-            try:
-                with _get(address, f'/player/levels?index={index}', timeout=60) as response:
-                    data = response.read()
-                    if response.headers.get('Content-Encoding') == 'gzip':
-                        data = gzip.decompress(data)
-                levels = _decode_levels(data)
-                log.info(f'[levels] {title}: {"from" if levels else "not readable, from"} {name}')
-            except Exception as e:
-                log.info(f'[levels] {title}: none from {name} ({address}): {e}')
-            if levels is None and entry is not None:
-                from cutemusic.levels import find
-                data = find(entry)
-                levels = _decode_levels(data) if data else None
-            if levels is None:
-                log.warning(f'[levels] {title}: NONE, meters dead (following {name})')
-            util.call_in_gui_thread(self._got_levels, wanted, levels)
+            if job is not None:
+                levels = self._find_levels(*job)
+                if levels is None and wanted == self._levels_for:
+                    log.warning(f'[levels] {job[1]}: NONE, meters dead (following {name})')
+                util.call_in_gui_thread(self._got_levels, wanted, levels)
+            self._find_ahead(ahead, wanted)
         threading.Thread(target=fetch, name='levels followed', daemon=True).start()
+
+    # The levels of the followed queue's songs, the next ones' found while one plays
+
+    AHEAD = 2               # songs
+    AHEAD_AGAIN = 45        # s before the end of a song: those ahead not found yet looked for once more
+    LEVELS_KEPT = 12        # songs
+
+    def _levels_key(self, index):
+        """A song of the followed queue, whatever its place in it (the queue edited: the same)."""
+        item = self._queue[index] if 0 <= index < len(self._queue) else None
+        if not isinstance(item, dict):
+            return None
+        return (item.get('library_id'), item.get('rel'), (item.get('tags') or {}).get('title'))
+
+    def _levels_job(self, index, track, here, ref_):
+        """What _find_levels takes, made in the GUI thread."""
+        entry = (self.window.levels_entry(track) if here else
+                 self.window.levels_entry_of(ref_) if isinstance(ref_, dict) else None)
+        return self._levels_key(index), track.display_title, entry, self.entry['name'], self.entry['address'], index
+
+    def _jobs_ahead(self, index):
+        """The jobs of the songs after index not known yet (the first ones again, when the queue repeats)."""
+        count, jobs = len(self._queue), []
+        for step in range(1, self.AHEAD + 1):
+            following = index + step
+            if following >= count and self._state.get('repeat') and count:
+                following %= count
+            item = self._queue[following] if 0 <= following < count and following != index else None
+            if not isinstance(item, dict) or self._levels_key(following) in self._levels_known:
+                continue
+            track = self.window.resolve_ref(item)
+            here = track is not None
+            if track is None:
+                tags = item.get('tags') or {}
+                track = Track(path='', title=tags.get('title') or item.get('rel') or '', artist='', albumartist='', album='',
+                              genres=[], year=0, track=0, disc=0, duration=0.0, colors=[])
+            jobs.append(self._levels_job(following, track, here, item))
+        return jobs
+
+    def _find_ahead(self, jobs, wanted):
+        """In a thread: the jobs one after the other, until another song plays (that one looks ahead itself)."""
+        for job in jobs:
+            if wanted != self._levels_for:
+                return
+            self._find_levels(*job, ahead=True)
+
+    def _find_levels(self, key, title, entry, name, address, index, ahead=False):
+        """In a thread: a followed song's levels, kept; None: nobody has them. Looked for once at a time (the song
+        starting while it is looked for ahead waits for that)."""
+        from cutemusic.levels import find
+        with self._levels_lock:
+            lock = self._levels_locks.setdefault(key, threading.Lock())
+        with lock:
+            levels = self._levels_known.get(key)
+            if levels is not None:
+                return levels
+            # here or in a library on the LAN first: at once, where a phone may take half a minute to work them out
+            data = find(entry, ahead=ahead, near=True) if entry is not None else None
+            levels = _decode_levels(data) if data else None
+            # the player followed, by the song's place in its queue (the same one still there)
+            if levels is None and self.entry is not None and self.entry['address'] == address and self._levels_key(index) == key:
+                said, started = title + (' (next)' if ahead else ''), time.time()
+                try:
+                    with _get(address, f'/player/levels?index={index}', timeout=60) as response:
+                        data = response.read()
+                        if response.headers.get('Content-Encoding') == 'gzip':
+                            data = gzip.decompress(data)
+                    levels = _decode_levels(data)
+                    log.info(f'[levels] {said}: {"from" if levels else "not readable, from"} {name}, '
+                             f'{time.time() - started:.1f} s')
+                except Exception as e:
+                    log.info(f'[levels] {said}: none from {name} ({address}): {e}')
+            if levels is None and entry is not None:
+                data = find(entry, ahead=ahead)
+                levels = _decode_levels(data) if data else None
+            if levels is not None and key is not None:
+                with self._levels_lock:
+                    self._levels_known[key] = levels
+                    while len(self._levels_known) > self.LEVELS_KEPT:
+                        oldest = next(iter(self._levels_known))
+                        del self._levels_known[oldest]
+                        self._levels_locks.pop(oldest, None)
+            return levels
+
+    def _look_ahead_again(self):
+        """Near the end of a song: the next ones' levels not found when it started, once more."""
+        duration = float(self._state.get('duration') or 0)
+        if self._ahead_again or not duration or self._levels_for is None or duration - self._position() > self.AHEAD_AGAIN:
+            return
+        self._ahead_again = True
+        jobs = self._jobs_ahead(self._levels_for[1])
+        if jobs:
+            threading.Thread(target=self._find_ahead, args=(jobs, self._levels_for), name='levels ahead', daemon=True).start()
 
     def _got_levels(self, wanted, levels):
         if wanted == self._levels_for:
@@ -1315,7 +1407,10 @@ class Mirror(QObject):
         self._ticks += 1
         if self._ticks % 6 == 0:            # the play bar, lyrics: a few times a second
             self._show_position()
-        if window.isMinimized() or not window.isVisible():
+        if self._ticks % 50 == 0:
+            self._look_ahead_again()
+        # (docked: the window hidden, the dock's meter shown)
+        if not window.dock.isVisible() and (window.isMinimized() or not window.isVisible()):
             return
         levels = self._levels
         if levels is None:

@@ -1006,13 +1006,19 @@ class MainWindow(QMainWindow):
             self._library_auto = False
             self._apply_library()
 
+    @property
+    def track_shown(self):
+        """The song the views show: the followed player's while following one, else this one's queue's."""
+        return getattr(self, '_now_playing_shown', (None, False))[0] if self.mirror.active else self.queue.current
+
     def dock_right(self):
         if self.full_screen:
             self.toggle_full_screen()
         if self.dock.isVisible():
             return
-        self.dock.show_track(self.queue.current)
-        self.dock.set_state(self.player.state)
+        # what the window shows: the player followed, when one is (not this one's own queue)
+        self.dock.show_track(self.track_shown)
+        self.dock.set_state(self.mirror.state if self.mirror.active else self.player.state)
         self.dock.set_position(self._position_seconds, self._duration)
         self.hide()
         self.dock.dock('right')
@@ -1547,7 +1553,6 @@ class MainWindow(QMainWindow):
         entry = dict(path=track.path, duration=track.get('duration'))
         if os.path.exists(track.path) or not track.get('remote') or not track.get('rel'):
             return entry
-        from cutemusic.sync import reachable
         others = []
         for other in self._refs().copies(track):
             if not other.get('remote'):
@@ -1556,11 +1561,21 @@ class MainWindow(QMainWindow):
             elif other.get('rel') and (other['remote'], other['rel']) != (track['remote'], track['rel']):
                 others.append((urllib.parse.urlsplit(other['remote']).netloc, self._at_source(other, 'levels')))
         # (a player that handed over serves the levels of its queue's songs, as a library does)
-        entry.update(url=self._at_source(track, 'file'), levels=self._at_source(track, 'levels'), others=others,
-                     ref=self.track_ref(track),
-                     players=[(player['name'], player['address']) for player in self.player_discovery.players.values()
-                              if reachable(player['address'])])
+        entry.update(self._levels_around(), url=self._at_source(track, 'file'), levels=self._at_source(track, 'levels'),
+                     others=others, ref=self.track_ref(track))
         return entry
+
+    def _levels_around(self):
+        """Who may have a song's levels, asked by its tags: the libraries on the LAN, the other players."""
+        from cutemusic.sync import reachable
+        return dict(libraries=[(library['name'], library['address']) for library in self.discovery.libraries.values()],
+                    players=[(player['name'], player['address']) for player in self.player_discovery.players.values()
+                             if reachable(player['address'])])
+
+    def levels_entry_of(self, ref):
+        """levels_entry for a followed player's song not known here: by its ref alone."""
+        return dict(self._levels_around(), path=f'{ref.get("library_id")}/{ref.get("rel")}', ref=ref,
+                    duration=(ref.get('tags') or {}).get('duration'))
 
     def organize_library(self):
         """Compilations gathered, album folders named with their year, duplicates shown (organizer.py)."""
@@ -1789,9 +1804,10 @@ class MainWindow(QMainWindow):
     def _transcribed(self, track):
         """One saved: its lyrics (its transcript) shown, when it plays."""
         self.browser.status.setText(f'Transcribed: {track.display_title}')
-        if self.queue.current is not None and self.queue.current.path == track.path:
-            self.visuals.show_track(self.queue.current)
-            self.dock.show_track(self.queue.current)
+        shown = self.track_shown
+        if shown is not None and shown.path == track.path:
+            self.visuals.show_track(shown)
+            self.dock.show_track(shown)
 
     def _export_transcript(self, track):
         """Lyrics -> Export transcript...: the memo's transcript saved where asked, as text with times, plain text or
@@ -3568,6 +3584,9 @@ class MainWindow(QMainWindow):
             return False
         entry = self.mirror.entry
         refs = [self.track_ref(track) for track in tracks]
+        # where their libraries are: that player may not have read them (a phone's queue kept from before)
+        args['libraries'] = {track['library']: track['remote'] for track in tracks
+                             if track.get('library') and track.get('remote') and '/queue/' not in track['remote']}
         import threading
         from cutemusic.sync import send_command
         log.info(f'[sync] {op} {len(refs)} tracks sent to {entry["name"]}')
@@ -5084,7 +5103,7 @@ class MainWindow(QMainWindow):
 
     def _forget_lyrics(self):
         from cutemusic import online
-        track = self.queue.current
+        track = self.track_shown
         if track is None:
             return
         online.forget_lyrics(track)
@@ -5092,7 +5111,7 @@ class MainWindow(QMainWindow):
         self.dock.show_track(track)
 
     def _online_found(self, path):
-        track = self.queue.current
+        track = self.track_shown
         if track is None or track.path != path:
             return
         self.visuals.show_track(track)

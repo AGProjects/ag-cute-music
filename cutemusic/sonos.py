@@ -978,10 +978,22 @@ class Renderer(QObject):
                 if self.path != path:
                     return
                 self.levels = decoded
-            following = self._entries[self._index + 1:self._index + 2]
-            if following:
-                find(following[0], ahead=True)
+            self._levels_ahead()
         threading.Thread(target=work, name='sonos levels', daemon=True).start()
+
+    AHEAD = 2           # songs whose levels are found while one plays
+    AHEAD_AGAIN = 45    # s before the end of a song: those ahead not found looked for once more
+    _ahead_missing = False
+
+    def _levels_ahead(self):
+        """In a thread: the next songs' levels found (kept: there at once when they play)."""
+        from cutemusic.levels import find
+        self._ahead_missing, path = False, self.path
+        for entry in self._entries[self._index + 1:self._index + 1 + self.AHEAD]:
+            if self.path != path:
+                return          # (another song: it looks ahead itself)
+            if find(entry, ahead=True) is None:
+                self._ahead_missing = True
 
     # looking at the room
 
@@ -1049,6 +1061,9 @@ class Renderer(QObject):
                 self._played = True
                 self.playing.emit(self.path or '')
             self._follow(position, now)
+            if self._ahead_missing and self.duration and self.duration - position < self.AHEAD_AGAIN:
+                self._ahead_missing = False
+                threading.Thread(target=self._levels_ahead, name='sonos levels ahead', daemon=True).start()
         elif transport == 'PAUSED_PLAYBACK':
             self._last_rel = None
             self._set_anchor(False, position if abs(self.position_now() - position) > 1.2 else None)

@@ -4,7 +4,8 @@
 // only, announced as _agcuteplayer._tcp:
 //   GET /player/state     the state: what plays, where (anchor), the queue as refs, the volume
 //   GET /player/events    SSE: 'state' on each change, 'queue' when the queue changed, both at once first
-//   GET /player/levels    ?index=: the precomputed levels of a queued song (its library's /levels, or the phone's)
+//   GET /player/levels    ?index=: the precomputed levels of a queued song (looked for around: levels.ts);
+//                         ?ref=: of a song of this phone's own or saved here
 //   GET /player/time      {now}: the followers' clock offset
 //   GET /queue/<library>/file?path=  a song of this queue, for the player it is handed over to (the phone's own,
 //                         a saved one: streamed from here by the native side; a LAN library's: from that library)
@@ -42,7 +43,9 @@ import { Action, showActions, updateActions } from './ActionSheet';
 import { localOutputActions, showOutputPicker } from './output';
 import { IconName } from './icons';
 import { ui } from './log';
-import { rawLevels } from './levels';
+import { foundLibrary } from './discovery';
+import { isLocal, localCopy } from './local';
+import { hereLevels, rawLevels } from './levels';
 import {
   QueuedTrack,
   enqueueItems,
@@ -232,8 +235,51 @@ async function snapshot(outputs = false) {
 const event = (kind: string, data: any) =>
   `event: ${kind}\ndata: ${JSON.stringify(data)}\n\n`;
 
+// Kept reachable with the screen off (Android: PlayerServer.kt keepAwake, the Wi-Fi and the CPU): while this phone
+// plays, or drives a Sonos room, with control from the LAN on; and a while after a pause, to be resumed from there
+const PAUSED_AWAKE = 600; // s
+let awake: 'no' | 'playing' | 'paused' = 'no';
+async function stayReachable() {
+  if (!native?.keepAwake) {
+    return;
+  }
+  let playing = false;
+  try {
+    playing = sonosRoom()
+      ? sonosPlaying()
+      : (await TrackPlayer.getPlaybackState()).state === State.Playing;
+  } catch {
+    // (not set up)
+  }
+  const wanted =
+    !running || !control
+      ? 'no'
+      : playing
+      ? 'playing'
+      : awake === 'no'
+      ? 'no'
+      : 'paused';
+  if (wanted === awake) {
+    return;
+  }
+  awake = wanted;
+  native.keepAwake(
+    wanted === 'playing' ? -1 : wanted === 'paused' ? PAUSED_AWAKE : 0,
+  );
+  console.log(
+    `[server] ${
+      wanted === 'playing'
+        ? 'kept reachable with the screen off while playing'
+        : wanted === 'paused'
+        ? `paused: kept reachable ${PAUSED_AWAKE / 60} minutes more`
+        : 'no longer kept reachable with the screen off'
+    }`,
+  );
+}
+
 // Something changed: seq raised, the followers told (the queue when it changed)
 async function publish() {
+  stayReachable();
   seq += 1;
   if (!streams.size) {
     return;
@@ -361,6 +407,48 @@ function reply(id: number, status: number, data: any) {
   native.respond(id, status, 'application/json', JSON.stringify(data));
 }
 
+// A song as its ref's tags tell it
+function trackOfRef(item: Ref): Track {
+  const t: any = item.tags || {};
+  return {
+    rel: item.rel || '',
+    title: t.title || '',
+    artist: t.artist || '',
+    albumartist: t.albumartist || '',
+    album: t.album || '',
+    genres: t.genres || [],
+    year: t.year || 0,
+    track: t.track || 0,
+    disc: t.disc || 0,
+    duration: t.duration || 0,
+    colors: [],
+  };
+}
+
+// A library on the LAN this phone has not read since it started: enough of it to play its songs (their files,
+// covers and levels), until it is read; undefined: not known where it is
+function unread(id: string, told?: string): Library | undefined {
+  const found = foundLibrary(id);
+  const known = libraryById(id);
+  const address = known?.address || found?.address || told || '';
+  const host = address.match(/^https?:\/\/(\[[^\]]+\]|[^/:]+)/)?.[1] || '';
+  if (
+    (known && known.kind && known.kind !== 'remote') ||
+    (!known && !onLan(host.replace(/^\[|\]$/g, '')))
+  ) {
+    return undefined;
+  }
+  return (
+    known || {
+      name: found?.name || host,
+      id,
+      address,
+      endpoints: ['file', 'file/', 'cover', 'levels', 'extras', 'lyrics'],
+      tracks: [],
+    }
+  );
+}
+
 // Songs sent by a follower (refs): this phone's, by their library and path, else the same song by its tags
 // A song only on the player that sent it (a handoff's source): streamed from its player port, as its tags tell it
 function streamed(item: Ref, source: string): QueuedTrack {
@@ -424,11 +512,14 @@ function shownOnly(item: Ref): QueuedTrack {
   };
 }
 
-function resolve(
+// own: only this phone's songs wanted (levels.ts hereLevels). addresses: where the sender's libraries are, by id
+async function resolve(
   items: Ref[],
   source?: string,
   shown = false,
-): { found: QueuedTrack[]; kept: boolean[] } {
+  own = false,
+  addresses: Record<string, string> = {},
+): Promise<{ found: QueuedTrack[]; kept: boolean[] }> {
   const found: QueuedTrack[] = [];
   const kept: boolean[] = [];
   const fold = (text: any) =>
@@ -461,6 +552,21 @@ function resolve(
         }
       }
     }
+    if (own && library && !isLocal(library)) {
+      library = track = undefined; // (this phone's copy wanted, when it has one)
+    }
+    // a library not loaded in this run: its song played from it all the same, at the address Bonjour or the sender
+    // tells (this phone's own copy then, when it has one: player.ts fromHere); else this phone's own copy
+    if (!(track && library) && item?.library_id && item.rel && !own) {
+      library = unread(item.library_id, addresses[item.library_id]);
+      track = library ? trackOfRef(item) : undefined;
+    }
+    if (!(track && library) && item && !shown) {
+      const copy = await localCopy(trackOfRef(item)).catch(() => null);
+      if (copy) {
+        ({ library, track } = copy);
+      }
+    }
     if (track && library) {
       kept.push(true);
       found.push(queuedOf(library, track));
@@ -485,7 +591,13 @@ async function transfer(body: any, who: string): Promise<[number, any]> {
   if (!refs.length || index < 0 || index >= refs.length) {
     return [400, { ok: false, error: 'nothing to play' }];
   }
-  const { found, kept } = resolve(refs, body.source || undefined, !!body.shown);
+  const { found, kept } = await resolve(
+    refs,
+    body.source || undefined,
+    !!body.shown,
+    false,
+    body.libraries,
+  );
   if (!kept[index]) {
     const title = refs[index]?.tags?.title || 'the song playing';
     return [400, { ok: false, error: `${deviceName()} cannot get ${title}` }];
@@ -681,7 +793,13 @@ async function command(body: any, who: string): Promise<[number, any]> {
       case 'play_tracks':
       case 'enqueue':
       case 'play_now': {
-        const { found, kept } = resolve(body.refs, body.source || undefined);
+        const { found, kept } = await resolve(
+          body.refs,
+          body.source || undefined,
+          false,
+          false,
+          body.libraries,
+        );
         const missing = kept.filter(k => !k).length;
         if (!found.length) {
           return [
@@ -881,7 +999,16 @@ async function request(r: {
       const queue = (await TrackPlayer.getQueue()) as QueuedTrack[];
       const index = Number(args.index);
       const item = Number.isInteger(index) ? queue[index] : undefined;
-      const data = item ? await rawLevels(item) : null;
+      // (ref: another player looking for a song's levels around: this phone's own, or saved here)
+      const asked = args.ref
+        ? (await resolve([JSON.parse(args.ref)], undefined, false, true))
+            .found[0]
+        : null;
+      const data = asked
+        ? await hereLevels(asked)
+        : item
+        ? await rawLevels(item)
+        : null;
       if (data) {
         native.respond(r.id, 200, 'application/json', JSON.stringify(data));
       } else {
@@ -1027,10 +1154,11 @@ export async function startServer(lan: boolean) {
       },
     ),
   );
-  keepalive = setInterval(
-    () => streams.forEach(id => native.send(id, ': keepalive\n\n')),
-    KEEPALIVE,
-  );
+  stayReachable();
+  keepalive = setInterval(() => {
+    streams.forEach(id => native.send(id, ': keepalive\n\n'));
+    stayReachable(); // (a Sonos room started or paused from elsewhere)
+  }, KEEPALIVE);
   if (!switchHooked) {
     switchHooked = true;
     onSwitch('sync/follow', on => {
@@ -1097,6 +1225,7 @@ export function stopServer() {
   published = '';
   zeroconf = null;
   native.stop();
+  stayReachable();
   console.log('[server] player service stopped');
 }
 

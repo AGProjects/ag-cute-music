@@ -1,3 +1,15 @@
+ag-cute-music (2.2.17) unstable; urgency=medium
+
+  * VU levels of the next songs found ahead, an i tells where they come from
+
+ -- AG Projects <support@ag-projects.com>  Thu, 17 Dec 2026 17:39:25 -0300
+
+ag-cute-music (2.2.16) unstable; urgency=medium
+
+  * VU meters work on all devices, also with the player's screen off
+
+ -- AG Projects <support@ag-projects.com>  Thu, 17 Dec 2026 17:15:13 -0300
+
 ag-cute-music (2.2.15) unstable; urgency=medium
 
   * Check for updates and About in the song's menu too

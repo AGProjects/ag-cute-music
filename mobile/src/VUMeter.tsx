@@ -1,8 +1,15 @@
 // The VU meter (visuals.VUMeter) in its styles: Bars, Needles, LEDs, Spectrum; its style chosen by the pills over
 // it (the dock's) or a tap on it.
 
-import React from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import React, { useState } from 'react';
+import {
+  Modal,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
 import Svg, {
   Defs,
   G,
@@ -14,8 +21,13 @@ import Svg, {
 } from 'react-native-svg';
 
 import { AnalogMeter } from './AnalogFaces';
-import { FLOOR } from './levels';
+import { useFollowed } from './follow';
+import { FLOOR, retryLevels, useLevelsInfo } from './levels';
+import { ui } from './log';
+import { useNowPlaying } from './now';
+import type { QueuedTrack } from './player';
 import { DB_HIGH, DB_LOW, MeterState } from './meter';
+import { useSonos } from './sonos';
 import { usePalette } from './theme';
 
 export type VUStyle = 'bars' | 'needles' | 'leds' | 'spectrum';
@@ -390,6 +402,7 @@ export function VUMeter({
   compact = false,
   caption,
   caption2,
+  captionEnd,
   captionColor,
   floor = FLOOR,
 }: {
@@ -401,11 +414,13 @@ export function VUMeter({
   compact?: boolean; // the amplifier's window: bars as a row of LEDs
   caption?: string; // a discreet line right under the meters (the file's codec, sample rate...)
   caption2?: string; // a second one under it (where the song comes from)
+  captionEnd?: React.ReactNode; // right after the second one (LevelsInfo)
   captionColor?: string;
   floor?: number; // the bars' lowest level (dB): the music's FLOOR, the Recorder's lower
 }) {
   const frame = compact ? 0 : Math.max(10, width * 0.04);
-  const captions = (caption !== undefined ? 1 : 0) + (caption2 ? 1 : 0);
+  const captions =
+    (caption !== undefined ? 1 : 0) + (caption2 || captionEnd ? 1 : 0);
   const room = captions * CAPTION; // the captions' lines, taken from the meters
   const w = width - 2 * frame;
   const h = height - 2 * frame - room;
@@ -419,14 +434,21 @@ export function VUMeter({
           {caption}
         </Text>
       )}
-      {!!caption2 && (
-        <Text
-          numberOfLines={1}
-          ellipsizeMode="middle"
-          style={[styles.caption, { color: captionColor, width }]}
-        >
-          {caption2}
-        </Text>
+      {(!!caption2 || !!captionEnd) && (
+        <View style={[styles.captionRow, { width, paddingHorizontal: 12 }]}>
+          <Text
+            numberOfLines={1}
+            ellipsizeMode="middle"
+            style={[
+              styles.caption,
+              styles.captionText,
+              { color: captionColor },
+            ]}
+          >
+            {caption2}
+          </Text>
+          {captionEnd}
+        </View>
       )}
     </>
   ) : null;
@@ -475,11 +497,208 @@ export function VUMeter({
   );
 }
 
+const clock = (s: number) =>
+  `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
+
+// The meters' "i", after the line under them (where the song comes from): a red circle while a song plays and they
+// have no levels to show. A tap: where the levels come from, or where they were looked for and why not (levels.ts)
+export function LevelsInfo({
+  track,
+  color,
+  size = 13,
+}: {
+  track?: QueuedTrack;
+  color?: string;
+  size?: number;
+}) {
+  const p = usePalette();
+  const { playing } = useNowPlaying();
+  const follow = useFollowed();
+  const sonos = useSonos();
+  const { search, dead } = useLevelsInfo(track);
+  const [open, setOpen] = useState(false);
+  if (!track) {
+    return null;
+  }
+  const close = () => setOpen(false);
+  const red = dead && !!playing;
+  const works = !!search?.found && !search.ended;
+  const button = (text: string, onPress: () => void) => (
+    <Pressable
+      onPress={onPress}
+      style={({ pressed }) => [
+        styles.infoButton,
+        { backgroundColor: p.highlight, opacity: pressed ? 0.6 : 1 },
+      ]}
+    >
+      <Text style={[styles.infoButtonText, { color: p.text }]}>{text}</Text>
+    </Pressable>
+  );
+  const where = follow
+    ? follow.player.name
+    : sonos.room
+    ? `Sonos ${sonos.room}`
+    : 'this phone';
+  const title = search?.ended
+    ? 'The levels are too short'
+    : works
+    ? 'The VU meter works'
+    : search?.moving
+    ? 'Working out the levels…'
+    : search?.done
+    ? 'No levels for the VU meter'
+    : 'Looking for the levels…';
+  const lines: string[] = [];
+  if (search?.ended) {
+    lines.push(search.ended);
+  }
+  if (search?.found) {
+    lines.push(`Levels from: ${search.from}`);
+    lines.push(`Found in: ${search.took!.toFixed(1)} s`);
+    lines.push(
+      `They cover: ${clock(search.length || 0)}${
+        track.duration ? ` of ${clock(track.duration)}` : ''
+      }`,
+    );
+  } else if (search?.moving) {
+    lines.push('Worked out on this phone while it plays');
+  } else if (search?.done) {
+    lines.push('Looked for in:', ...search.tried.map(line => `•  ${line}`));
+  } else if (search) {
+    lines.push(
+      `For ${Math.round((Date.now() - search.started) / 1000)} s now. Asking: ${
+        search.now || '…'
+      }`,
+    );
+  }
+  lines.push(`${playing ? 'Playing' : 'Paused'} on: ${where}`);
+  return (
+    <>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={
+          red ? 'Why the VU meter does not move' : 'About the VU meter'
+        }
+        hitSlop={14}
+        onPress={() => {
+          ui('levels info', `${track.title}: ${title}`);
+          setOpen(true);
+        }}
+        style={[
+          styles.info,
+          {
+            width: size,
+            height: size,
+            borderRadius: size / 2,
+            borderColor: red ? RED : color,
+            backgroundColor: red ? RED : 'transparent',
+            opacity: red ? 1 : 0.7,
+          },
+        ]}
+      >
+        <Text
+          allowFontScaling={false}
+          style={{
+            color: red ? '#ffffff' : color,
+            fontSize: size * 0.7,
+            lineHeight: size * 0.9,
+            fontWeight: '700',
+          }}
+        >
+          i
+        </Text>
+      </Pressable>
+      <Modal
+        visible={open}
+        transparent
+        animationType="fade"
+        onRequestClose={close}
+        statusBarTranslucent
+        supportedOrientations={['portrait', 'landscape']}
+      >
+        <View style={styles.infoBack}>
+          <Pressable style={StyleSheet.absoluteFill} onPress={close} />
+          <View
+            style={[
+              styles.infoPanel,
+              { backgroundColor: p.base, borderColor: p.line },
+            ]}
+          >
+            <Text style={[styles.infoTitle, { color: p.text }]}>{title}</Text>
+            <Text style={[styles.infoSong, { color: p.dim }]}>
+              {track.title}
+            </Text>
+            <ScrollView style={styles.infoList}>
+              <Text selectable style={[styles.infoText, { color: p.text }]}>
+                {lines.join('\n')}
+              </Text>
+            </ScrollView>
+            <View style={styles.infoButtons}>
+              {dead &&
+                button('Try again', () => {
+                  ui('levels: try again', track.title);
+                  retryLevels(track);
+                  close();
+                })}
+              {button('Close', close)}
+            </View>
+          </View>
+        </View>
+      </Modal>
+    </>
+  );
+}
+
+const RED = '#e0312b';
 const CAPTION = 16;
 
 const styles = StyleSheet.create({
   centre: { flex: 1, alignItems: 'center', justifyContent: 'center' },
   column: { flex: 1 },
+  captionRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    height: CAPTION,
+  },
+  captionText: { flexShrink: 1, paddingHorizontal: 0 },
+  info: {
+    borderWidth: 1,
+    marginLeft: 6,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  infoBack: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: 20,
+    backgroundColor: 'rgba(0,0,0,0.55)',
+  },
+  infoPanel: {
+    width: '100%',
+    maxWidth: 460,
+    maxHeight: '85%',
+    borderRadius: 14,
+    borderWidth: StyleSheet.hairlineWidth,
+    padding: 18,
+  },
+  infoTitle: { fontSize: 18, fontWeight: '700' },
+  infoSong: { fontSize: 14, marginTop: 3, marginBottom: 12 },
+  infoList: { flexGrow: 0, flexShrink: 1 },
+  infoText: { fontSize: 14, lineHeight: 21 },
+  infoButtons: {
+    flexDirection: 'row',
+    justifyContent: 'flex-end',
+    marginTop: 16,
+  },
+  infoButton: {
+    borderRadius: 8,
+    paddingHorizontal: 16,
+    paddingVertical: 9,
+    marginLeft: 10,
+  },
+  infoButtonText: { fontSize: 15, fontWeight: '600' },
   caption: {
     height: CAPTION,
     fontSize: 10,

@@ -524,22 +524,6 @@ export async function followedOutputs(): Promise<{
   }
 }
 
-// The levels of the followed song (cutemusic/sync.py: GET /player/levels?index=), as /levels' JSON, or null
-export async function followedLevelsJson(index: number): Promise<any | null> {
-  const f = followed();
-  if (!f || index < 0) {
-    return null;
-  }
-  try {
-    const response = await fetch(
-      `${f.player.address}/player/levels?index=${index}`,
-    );
-    return response.ok ? await response.json() : null;
-  } catch {
-    return null;
-  }
-}
-
 // Following (by hand: Players…, or the rule): the phone's own player paused
 export async function follow(player: Player) {
   if (followedDev === player.dev) {
