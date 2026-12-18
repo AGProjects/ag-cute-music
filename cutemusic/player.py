@@ -608,11 +608,16 @@ class Player(QObject):
             self.link = sender
             self.set_output(self.output)
 
-    QUEUE_TIME = 150        # ms: the shared sink's queues at most (MUTE and the fader heard after about that)
+    QUEUE_TIME = 20        # ms: the shared sink's queues at most (MUTE and the fader heard after about that)
+
+    # the branches' queues: room for more than any output takes before its clock starts (its own buffer, 200 ms and more on
+    # macOS). They are clocked: they let nothing go until then, and once one is full the tee gives the output nothing more
+    # either: it never starts. Only room: what is in them is what the output's path has taken, no more
+    BRANCH_TIME = 3000
 
     @classmethod
-    def _short_queue(cls, queue):
-        queue.set_property('max-size-time', cls.QUEUE_TIME * Gst.MSECOND)
+    def _short_queue(cls, queue, time=None):
+        queue.set_property('max-size-time', (time or cls.QUEUE_TIME) * Gst.MSECOND)
         queue.set_property('max-size-buffers', 0)
         queue.set_property('max-size-bytes', 0)
 
@@ -657,7 +662,7 @@ class Player(QObject):
             left.link(right)
         for extra, where in extras:
             queue = Gst.ElementFactory.make('queue', None)
-            self._short_queue(queue)
+            self._short_queue(queue, self.BRANCH_TIME)
             both.add(queue)
             both.add(extra)
             tee.link(queue)
