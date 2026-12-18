@@ -21,6 +21,8 @@ import {
 import { onSwitch, readSwitch } from './settings';
 import { showActions } from './ActionSheet';
 import { ui } from './log';
+import { PODCASTS, isPodcast, secure } from './episodes';
+import { EpisodeRef, episodeOfRef, episodeRef } from './podcastRefs';
 import type { QueuedTrack } from './player';
 
 export const PLAYER_TYPE = 'agcuteplayer'; // _agcuteplayer._tcp
@@ -42,6 +44,7 @@ export type Ref = {
   rel: string | null;
   fp: any[] | null;
   tags?: Record<string, any>;
+  podcast?: EpisodeRef; // an episode (podcastRefs.ts)
 };
 
 type Seen = {
@@ -159,6 +162,21 @@ export function followedTrack(
     return undefined;
   }
   const library = item ? librariesById.get(item.library_id) : undefined;
+  const episode = episodeOfRef(item); // (a podcast's: as this phone knows it, its cover and its feed)
+  if (episode) {
+    return {
+      id: `follow|${index}|${item!.library_id}|${item!.rel}`,
+      url: '',
+      title: displayTitle(episode),
+      artist: episode.artist || episode.albumartist,
+      album: episode.album,
+      duration: episode.duration || undefined,
+      artwork: episode.image ? secure(episode.image) : undefined,
+      rel: episode.rel,
+      library: PODCASTS,
+      source: episode,
+    } as QueuedTrack;
+  }
   const rel = item?.rel || '';
   const source: Track = {
     rel,
@@ -202,6 +220,11 @@ export function useFollowedTrack(): QueuedTrack | undefined {
   if (key !== shownKey) {
     shownKey = key;
     shown = followedTrack(item, f.index, f.state.track);
+    if (shown?.source?.stream) {
+      console.log(
+        `[follow] ${f.player.name}: ${shown.title}, streamed there from ${shown.source.stream}`,
+      );
+    }
   }
   return shown;
 }
@@ -250,8 +273,12 @@ export function refOf(shown: Library | undefined, track: Track): Ref {
   // (the phone's own songs: its id and their path in its music, fetched from this phone when handed over: server.ts)
   const local = !library || library.kind === 'local';
   return {
-    library_id: local ? phoneId() : id,
-    rel: local ? track.rel || null : track.rel,
+    ...(track.podcast && track.stream
+      ? episodeRef(track)
+      : {
+          library_id: local ? phoneId() : id,
+          rel: local ? track.rel || null : track.rel,
+        }),
     fp:
       album && title
         ? [
@@ -457,7 +484,14 @@ export async function sendTracks(
   if (args.index !== undefined) {
     args = { ...args, index: sent.index };
   }
-  return command(op, { ...args, ...(await offer(library, sent.list)) });
+  const answer = await command(op, {
+    ...args,
+    ...(await offer(library, sent.list)),
+  });
+  if (isPodcast(library)) {
+    tellPodcast(answer);
+  }
+  return answer;
 }
 
 // Nothing another player can fetch (iOS: the Music app's songs have no file)
@@ -470,16 +504,16 @@ export function musicAppOnly() {
   );
 }
 
-// A podcast's episode: no library another player knows it by
-export function podcastsHereOnly() {
-  ui('podcasts here only', followedName());
-  showActions(
-    'Not on the other player',
-    [{ text: 'OK', onPress: () => {} }],
-    `Podcasts play on this phone only, for now: stop following ${
-      followedName() || 'the other player'
-    } to play them here`,
-  );
+// An episode the followed player could not play (a version without podcasts): told, not only logged
+export function tellPodcast(answer: any) {
+  const name = followedName();
+  if (name && answer && !answer.ok) {
+    showActions(
+      `Not played on ${name}`,
+      [{ text: 'OK', onPress: () => {} }],
+      String(answer.error || 'no answer'),
+    );
+  }
 }
 
 // refs, and the source when some are this phone's own (the followed player fetches them from here)

@@ -56,6 +56,7 @@ jest.mock('../src/protocol', () => ({
   formatDuration: (s: number) => `${Math.floor(s / 60)} min`,
 }));
 jest.mock('../src/icons', () => ({ Icon: () => null }));
+jest.mock('../src/LanPodcasts', () => ({ LanPodcasts: () => null })); // (lanPodcasts.test.tsx)
 
 import { episodeUrl, isDownloaded } from '../src/episodes';
 import * as podcasts from '../src/podcasts';

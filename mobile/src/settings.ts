@@ -91,6 +91,11 @@ export const useAlwaysMemos = () => useSwitch('recorder/always_memos', true);
 export const setFollowLan = (on: boolean) => setSwitch('sync/follow', on);
 export const useFollowLan = () => useSwitch('sync/follow', false);
 
+// the podcasts subscribed to here readable by the other devices on the LAN (server.ts /player/podcasts); off by default
+export const setSharePodcasts = (on: boolean) =>
+  setSwitch('podcasts/share', on);
+export const useSharePodcasts = () => useSwitch('podcasts/share', false);
+
 // A switch read outside a view, and followed when it changes (follow.ts)
 export async function readSwitch(
   key: string,

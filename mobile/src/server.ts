@@ -7,6 +7,9 @@
 //   GET /player/levels    ?index=: the precomputed levels of a queued song (looked for around: levels.ts);
 //                         ?ref=: of a song of this phone's own or saved here
 //   GET /player/time      {now}: the followers' clock offset
+//   GET /player/podcasts  {dev, name, shows}: the podcasts subscribed to here, for another device to pick from
+//                         (LanPodcasts.tsx); 403 unless shared (Settings…: Share my podcasts on the LAN)
+//   GET /player/info      {sections}: what plays, in detail, for a follower's Info (playingInfo.ts)
 //   GET /queue/<library>/file?path=  a song of this queue, for the player it is handed over to (the phone's own,
 //                         a saved one: streamed from here by the native side; a LAN library's: from that library)
 //   POST /player/command  with "Follow the LAN players" on (this phone in the group): play/pause, next, previous,
@@ -46,10 +49,15 @@ import { ui } from './log';
 import { foundLibrary } from './discovery';
 import { isLocal, localCopy } from './local';
 import { hereLevels, rawLevels } from './levels';
+import { isPodcast, podcastLibrary } from './episodes';
+import { episodeOfRef } from './podcastRefs';
+import { leaveAt, loadPodcasts, sharedShows } from './podcasts';
+import { toldSections } from './playingInfo';
 import {
   QueuedTrack,
   enqueueItems,
   libraryAt,
+  libraryOf,
   next,
   original,
   playItems,
@@ -370,7 +378,7 @@ export async function handoff(target: Player, output: string) {
     'handoff',
     `${target.name} ${output || 'default output'}: ${
       queue.length
-    } songs at ${Math.round(position)}s`,
+    } songs at ${Math.round(position)}s, ${queue[index].url}`,
   );
   try {
     command.pos = position + (playing ? (Date.now() - sent) / 1000 : 0);
@@ -528,7 +536,16 @@ async function resolve(
       .split(/\s+/)
       .filter(Boolean)
       .join(' ');
+  if ((items || []).some(item => item?.podcast)) {
+    await loadPodcasts();
+  }
   for (const item of items || []) {
+    const episode = episodeOfRef(item);
+    if (episode) {
+      kept.push(true); // (a podcast's: streamed from its own address, or its download here)
+      found.push(queuedOf(podcastLibrary, episode));
+      continue;
+    }
     let library: Library | undefined = item?.library_id
       ? libraryById(item.library_id)
       : undefined;
@@ -634,8 +651,11 @@ async function transfer(body: any, who: string): Promise<[number, any]> {
   console.log(
     `[server] ${body.from_name || who} hands over ${found.length} songs, from ${
       body.source || 'nowhere'
-    }, at ${Math.round(position)}s`,
+    }, at ${Math.round(position)}s: ${found[start].title}, ${found[start].url}`,
   );
+  if (isPodcast(libraryOf(found[start]))) {
+    leaveAt(found[start].rel, position); // (else it would go on from where this phone left it)
+  }
   unfollow();
   try {
     await setupPlayer();
@@ -1000,6 +1020,19 @@ async function request(r: {
         );
         reply(r.id, 404, { error: 'not here' });
       }
+    } else if (path === '/player/podcasts') {
+      if (await readSwitch('podcasts/share', false)) {
+        console.log(`[server] ${r.remote} reads this phone's podcasts`);
+        reply(r.id, 200, {
+          dev: phoneId(),
+          name: deviceName(),
+          shows: await sharedShows(),
+        });
+      } else {
+        reply(r.id, 403, { error: 'podcasts not shared' });
+      }
+    } else if (path === '/player/info') {
+      reply(r.id, 200, { sections: await toldSections() });
     } else if (path === '/player/time') {
       reply(r.id, 200, { now: Date.now() / 1000 });
     } else if (path === '/player/state') {

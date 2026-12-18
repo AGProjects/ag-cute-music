@@ -39,7 +39,7 @@ import {
   followedName,
   musicAppOnly,
   offer,
-  podcastsHereOnly,
+  tellPodcast,
   reachable,
   rememberLibrary,
   sendTracks,
@@ -262,10 +262,6 @@ export async function playTracks(
   index = 0,
   shuffled = shuffle,
 ) {
-  if (following() && isPodcast(library)) {
-    podcastsHereOnly();
-    return;
-  }
   if (following()) {
     ui('play', `${tracks.length} songs on the player followed`);
     await sendTracks('play_tracks', library, tracks, { index });
@@ -309,10 +305,6 @@ export async function enqueue(
   next: boolean,
 ) {
   ui(next ? 'play next' : 'add to queue', `${tracks.length} songs`);
-  if (following() && isPodcast(library)) {
-    podcastsHereOnly();
-    return;
-  }
   if (following()) {
     await sendTracks('enqueue', library, tracks, { next_up: next });
     return;
@@ -554,12 +546,11 @@ export function registerLibrary(library: Library) {
 
 // Songs as they were queued (the history's, the queue kept), played: from index on
 export async function playItems(items: QueuedTrack[], index = 0) {
-  if (following() && items[index]?.library === PODCASTS) {
-    podcastsHereOnly();
-    return;
-  }
   if (following()) {
-    await sendItems('play_tracks', items, { index });
+    const answer = await sendItems('play_tracks', items, { index });
+    if (items[index]?.library === PODCASTS) {
+      tellPodcast(answer);
+    }
     return;
   }
   try {
@@ -583,10 +574,6 @@ export async function playItems(items: QueuedTrack[], index = 0) {
 
 export async function enqueueItems(items: QueuedTrack[], next: boolean) {
   ui(next ? 'play next' : 'add to queue', `${items.length} songs`);
-  if (following() && items.some(item => item.library === PODCASTS)) {
-    podcastsHereOnly();
-    return;
-  }
   if (following()) {
     await sendItems('enqueue', items, { next_up: next });
     return;

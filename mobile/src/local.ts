@@ -370,6 +370,14 @@ export const isLocal = (library: Library | undefined | null) =>
 // one) as its title and artist
 export async function shareTrack(library: Library | undefined, track: Track) {
   const title = displayTitle(track);
+  if (track.podcast) {
+    // an episode: its page, else its sound's address (the sheet's Copy has it too)
+    const link = track.link || track.stream || track.podcast;
+    return Share.share({
+      message: `${title} — ${track.album}\n${link}`,
+      title,
+    });
+  }
   const text = [title, albumArtist(track), track.album]
     .filter(Boolean)
     .join(' — ');

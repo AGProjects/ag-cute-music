@@ -273,6 +273,7 @@ function episode(
     duration: e.duration,
     colors: [],
     podcast: show.feed,
+    guid: e.guid === e.url ? '' : e.guid,
     stream: e.url,
     image: e.image || show.image,
     published: e.published,
@@ -703,6 +704,10 @@ export function loadPodcasts(): Promise<void> {
           );
           episodesBy.set(show.feed, list);
           keepEpisodes(list);
+          if (list.some((t: Track) => t.guid === undefined)) {
+            // (kept by a version before: read whole again, for the ids the other devices know them by)
+            show.etag = show.modified = undefined;
+          }
         } catch {
           // (read again by refresh: its etag forgotten)
           show.etag = show.modified = undefined;
@@ -724,6 +729,60 @@ export const myShows = () =>
       a.title.localeCompare(b.title),
   );
 export const episodesOf = (feed: string) => episodesBy.get(feed);
+
+// For the other devices on the LAN (server.ts /player/podcasts; the desktop's: cutemusic/sync.py): which shows, not
+// what was played or starred; not those whose address has a password in it
+export type SharedShow = Pick<Show, 'feed' | 'title' | 'author' | 'image'>;
+export async function sharedShows(): Promise<SharedShow[]> {
+  await loadPodcasts();
+  return state.shows
+    .filter(show => !/^https?:\/\/[^/?#]*@/i.test(show.feed))
+    .map(({ feed, title, author, image }) => ({
+      feed,
+      title,
+      author: author || '',
+      image: image || '',
+    }));
+}
+
+// The shows a device shares; null: it does not share them, or is of a version that cannot. Throws when not reached
+export async function showsOf(address: string): Promise<SharedShow[] | null> {
+  const abort = new AbortController();
+  const timer = setTimeout(() => abort.abort(), 4000);
+  try {
+    const response = await fetch(`${address}/player/podcasts`, {
+      signal: abort.signal,
+    });
+    if (response.status === 403 || response.status === 404) {
+      return null;
+    }
+    if (!response.ok) {
+      throw new Error(`HTTP ${response.status}`);
+    }
+    const { shows } = await response.json();
+    const found = new Map<string, SharedShow>();
+    for (const show of Array.isArray(shows) ? shows : []) {
+      const feed = web(show?.feed);
+      if (feed && !found.has(feed)) {
+        found.set(feed, {
+          feed,
+          title: String(show.title || feed),
+          author: String(show.author || ''),
+          image: web(show.image),
+        });
+      }
+    }
+    return [...found.values()];
+  } finally {
+    clearTimeout(timer);
+  }
+}
+// The same feed with http or https, or a slash at its end
+export const sameFeed = (feed: string) =>
+  feed
+    .trim()
+    .replace(/^https?:\/\//i, '')
+    .replace(/\/+$/, '');
 
 // Read and kept in this run: a show's episodes, not subscribed to it
 export function preview(read: ReadShow) {
@@ -791,6 +850,16 @@ export function setPlayed(tracks: Track[], on: boolean) {
 
 // Where an episode was left (s), to go on from there
 export const leftAt = (rel: string) => state.positions[rel]?.at || 0;
+
+// An episode moved here from another player, at (s): where it is now, whatever was kept here of it (goOn)
+export function leaveAt(rel: string, at: number) {
+  if (at >= EDGE) {
+    state.positions[rel] = { at: Math.round(at), time: Date.now() };
+  } else {
+    delete state.positions[rel];
+  }
+  save();
+}
 
 // Where the episode playing is (service.ts, every second): kept, or near its end: played, from the start next time
 export function notePosition(rel: string, at: number, duration: number) {

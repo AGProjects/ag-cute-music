@@ -91,6 +91,7 @@ export type Track = {
   origin?: Library;
   // a podcast's episode (podcasts.ts): its show's feed, its address, its picture, when it came out (ms), its notes
   podcast?: string;
+  guid?: string; // its id in its feed ('': its address)
   stream?: string;
   image?: string;
   published?: number;

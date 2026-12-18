@@ -41,6 +41,7 @@ import { startShared } from './src/shared';
 import { Amp } from './src/Amp';
 import { Browser } from './src/Browser';
 import { Docked } from './src/Docked';
+import { InfoView } from './src/InfoView';
 import { useDiscovery } from './src/discovery';
 import { Libraries } from './src/Libraries';
 import { MiniBar } from './src/MiniBar';
@@ -117,7 +118,9 @@ import {
   setLyricsLine,
   setAmpKnob,
   setFollowLan,
+  setSharePodcasts,
   useFollowLan,
+  useSharePodcasts,
   settings,
   useAlwaysMemos,
   useDigitalMeters,
@@ -272,6 +275,8 @@ function Main() {
   const [reveal, setReveal] = useState<Reveal | undefined>(); // the play bar's Artist / Album / Year / Song
   const [episode, setEpisode] = useState<ShowEpisode | undefined>(); // the song menu's Show in Podcasts
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [infoOpen, setInfoOpen] = useState(false); // Info… (the song's menu)
+  const sharePodcasts = useSharePodcasts();
   const [recorderOpen, setRecorderOpen] = useState(false); // the menu's Recorder…
   const [myName, setMyName] = useState(''); // Settings…: the recordings' artist
   // Settings…: the phone in Do Not Disturb while recording (Android), and whether the app has that access yet (looked
@@ -560,6 +565,20 @@ function Main() {
   }, [settingsOpen]);
 
   useEffect(() => {
+    if (!infoOpen) {
+      return;
+    }
+    const subscription = BackHandler.addEventListener(
+      'hardwareBackPress',
+      () => {
+        setInfoOpen(false);
+        return true;
+      },
+    );
+    return () => subscription.remove();
+  }, [infoOpen]);
+
+  useEffect(() => {
     if (!picking) {
       return;
     }
@@ -594,6 +613,8 @@ function Main() {
     ? 'recorder'
     : picking
     ? 'libraries'
+    : infoOpen
+    ? 'info'
     : settingsOpen
     ? 'settings'
     : view === 'player'
@@ -895,6 +916,13 @@ function Main() {
   const songItems: MenuItem[] = [];
   if (song && view === 'player') {
     songItems.push({
+      text: 'Info…',
+      onPress: () => {
+        ui('info', song.rel);
+        setInfoOpen(true);
+      },
+    });
+    songItems.push({
       text: 'Share…',
       onPress: () => {
         ui('share', song.rel);
@@ -1158,7 +1186,7 @@ function Main() {
         style={{
           flex: 1,
           backgroundColor:
-            player && !picking && !settingsOpen && !recorderOpen
+            player && !picking && !settingsOpen && !recorderOpen && !infoOpen
               ? palette.visual
               : palette.window,
         }}
@@ -1222,6 +1250,14 @@ function Main() {
               setView('browser');
             }}
           />
+        ) : infoOpen ? (
+          // Info…: what plays, in detail
+          <InfoView
+            onClose={() => {
+              ui('info', 'closed');
+              setInfoOpen(false);
+            }}
+          />
         ) : settingsOpen ? (
           // Settings…: a view of its own, as Libraries
           <SettingsView
@@ -1252,6 +1288,17 @@ function Main() {
               onChange={on => {
                 ui('follow the LAN players', on ? 'on' : 'off');
                 setFollowLan(on);
+              }}
+            />
+            <Section p={palette} title="Podcasts" />
+            <SwitchRow
+              p={palette}
+              label="Share my podcasts on the LAN"
+              detail="Anyone on this Wi-Fi can see the list"
+              value={sharePodcasts}
+              onChange={on => {
+                ui('share podcasts', on ? 'on' : 'off');
+                setSharePodcasts(on);
               }}
             />
             <Section p={palette} title="Recorder" />

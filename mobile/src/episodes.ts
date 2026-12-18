@@ -29,6 +29,9 @@ const known = new Map<string, Track>(); // by rel
 export const keepEpisodes = (episodes: Track[]) =>
   episodes.forEach(episode => known.set(episode.rel, episode));
 export const episodeOf = (rel: string) => known.get(rel);
+// a show's, in this run
+export const episodesKnown = (feed: string) =>
+  [...known.values()].filter(episode => episode.podcast === feed);
 
 // The episodes downloaded: in a hidden folder (iOS: the app's folder in Files is a music source, its hidden files
 // left out of it)

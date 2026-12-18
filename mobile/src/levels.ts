@@ -168,6 +168,20 @@ export function useLevelsInfo(track?: QueuedTrack): {
   };
 }
 
+// Where the levels of track come from, in a line (Info: playingInfo.ts)
+export function levelsTold(track: QueuedTrack): string {
+  const search = searches.get(String(track.id));
+  return !search
+    ? 'Not looked for (no meter shown yet)'
+    : search.found
+    ? `${search.from || 'Found'}${search.ended ? `: ${search.ended}` : ''}`
+    : search.moving
+    ? 'Worked out on this phone as it plays'
+    : search.done
+    ? `None: ${search.tried.join('; ')}`
+    : `Looked for: ${search.now || '…'}`;
+}
+
 // Looked for again now (the meters' poll, within a second)
 export function retryLevels(track: QueuedTrack) {
   cache.delete(String(track.id));
@@ -342,6 +356,12 @@ async function find(
     ];
     // this phone's: its own song, or its copy of it
     const here = async () => {
+      if (isPodcast(library)) {
+        // (an episode the followed player streams: read here too, for its levels)
+        return attempt('worked out on this phone', () =>
+          podcastLevels(track.source, part => grown(String(track.id), part)),
+        );
+      }
       const copy =
         own || (!library && !f && track.source?.mediaId)
           ? track.source
@@ -431,6 +451,11 @@ export async function hereLevels(track: QueuedTrack): Promise<any | null> {
   }
   if (isLocal(library)) {
     return localLevels(track.source).catch(() => null);
+  }
+  if (isPodcast(library)) {
+    return isDownloaded(track.rel)
+      ? podcastLevels(track.source, () => {}).catch(() => null)
+      : null;
   }
   return savedLevels(
     library.kind === 'saved' ? library.savedFrom! : library.id,

@@ -3,7 +3,7 @@
 // those played; or, after a search, the shows and the episodes found. The field takes words, or a link: Spotify's,
 // Apple Podcasts' or a feed's address. A tap plays an episode; a long press: its other actions, a show's too.
 
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   BackHandler,
@@ -13,6 +13,7 @@ import {
   Platform,
   Pressable,
   RefreshControl,
+  Share,
   StyleSheet,
   Text,
   TextInput,
@@ -22,6 +23,7 @@ import {
 import { showActions } from './ActionSheet';
 import { isDownloaded, podcastLibrary, secure } from './episodes';
 import { Icon } from './icons';
+import { LanPodcasts } from './LanPodcasts';
 import { ui } from './log';
 import { enqueue, playTracks } from './player';
 import {
@@ -89,6 +91,7 @@ export function PodcastsView({
   const [open, setOpen] = useState<Set<string>>(new Set());
   const [busy, setBusy] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
+  const [lan, setLan] = useState(false); // Find on my LAN…
   const [status, setStatus] = useState<{ text: string; link?: string } | null>(
     null,
   );
@@ -103,6 +106,8 @@ export function PodcastsView({
     setText('');
     setStatus(null);
   };
+
+  const closeLan = useCallback(() => setLan(false), []);
 
   // Android's back: from what was found to the shows subscribed to
   useEffect(() => {
@@ -126,6 +131,7 @@ export function PodcastsView({
       return;
     }
     revealed.current = reveal.seq;
+    setLan(false);
     if (subscribed(feed)) {
       mine();
     } else {
@@ -239,6 +245,15 @@ export function PodcastsView({
       e => setStatus({ text: `Cannot read ${show.title}: ${e?.message || e}` }),
     );
 
+  // an address sent or copied: the system's sheet has both
+  const shareLink = (title: string, link: string) => ({
+    text: 'Share the link…',
+    onPress: () => {
+      ui('podcast share', link);
+      Share.share({ message: link, title }).catch(() => {});
+    },
+  });
+
   const showMenu = (show: Show) => {
     const kept = subscribed(show.feed);
     const episodes = episodesOf(show.feed);
@@ -269,6 +284,7 @@ export function PodcastsView({
               onPress: () => unsubscribe(show.feed),
             }
           : { text: 'Subscribe', onPress: () => subscribeTo(show) },
+        shareLink(show.title, show.feed),
       ],
       [show.author, show.description.slice(0, 300)].filter(Boolean).join('\n'),
     );
@@ -306,6 +322,7 @@ export function PodcastsView({
             setPlayed([track], !played);
           },
         },
+        shareLink(track.title, track.link || track.stream || ''),
       ],
       [track.album, track.description?.slice(0, 300)]
         .filter(Boolean)
@@ -379,6 +396,10 @@ export function PodcastsView({
     }, 150);
     return () => clearTimeout(timer);
   }, [at]);
+
+  if (lan) {
+    return <LanPodcasts onClose={closeLan} />;
+  }
 
   const anyOpen = rows.some(r => r.kind === 'show' && r.open);
   const mineCount = myShows().length;
@@ -665,6 +686,24 @@ export function PodcastsView({
           )
         }
       />
+      {!found && (
+        <View style={[styles.foot, { borderTopColor: p.line }]}>
+          <Text style={[styles.flex, { color: p.dim, fontSize: 13 }]}>
+            {mineCount ? `${mineCount} show${mineCount === 1 ? '' : 's'}` : ''}
+          </Text>
+          <Pressable
+            onPress={() => {
+              ui('podcasts', 'find on the LAN');
+              setLan(true);
+            }}
+            hitSlop={6}
+            style={[styles.button, { backgroundColor: p.button }]}
+            accessibilityRole="button"
+          >
+            <Text style={{ color: p.text, fontSize: 13 }}>Find on my LAN…</Text>
+          </Pressable>
+        </View>
+      )}
     </View>
   );
 }
@@ -703,6 +742,13 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     paddingHorizontal: 12,
     paddingBottom: 8,
+  },
+  foot: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderTopWidth: StyleSheet.hairlineWidth,
   },
   section: {
     fontSize: 11,
