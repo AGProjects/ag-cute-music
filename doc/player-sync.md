@@ -135,8 +135,11 @@ Step 1, the computers (done: cutemusic/together.py; Play, or the output menu, "P
 - One leads: the player that has the queue. Its playback is not touched by those joining or leaving. Those playing
   along follow it (Mirror) and play each song themselves: their clock steered after its position, no network clock
   (GstNetClientClock would have the leader restart its pipeline on it).
-- `GET /player/position`: {state, song: [library id, path there], pos (s)}, sonos: true on a room. Asked 4 times a
-  second and at once after a `state` event; the looks with the shortest round trips count, their median.
+- `GET /player/position`: {state, song: [library id, path there], pos (s), mono: the leader's monotonic clock at it, by:
+  its output's delay (ms)}, sonos: true on a room. Asked 4 times a second and at once after a `state` event. The two
+  computers' clocks are compared as NTP does (the shortest round trips of the last minute count: a network busy with a
+  song being fetched does not move it), the position is taken on the leader's own clock.
+- A jump (a seek, play after a pause): the song is opened again there. A clock of GStreamer's is never set back.
 - Command `together`: {on, leader: {dev, name, address}}, {volume: 0..1}, {delay: ms}, {output: name}. `/player/state`
   tells `together`: {on, status, off_by (ms), delay, volume, can}; a player without it cannot play along.
 - The file is the leader's own (the same library and path, or a copy of the same name here), else fetched from it.
@@ -144,8 +147,17 @@ Step 1, the computers (done: cutemusic/together.py; Play, or the output menu, "P
 - Volume per device; the leader's mute mutes all. The music handed to one playing along: that one leads, the others
   go on with it, the one that had it stops.
 - Not applied where a computer plays along: tone, balance, vocal cut.
-- Measured with two instances on one machine (two sinks of one sound card, recorded): within 1 ms, 5 ms for some
-  seconds after a gapless change; 8 ms of random network delay each way: within 3 ms.
+- What an output plays is not what its clock tells: PulseAudio's through PipeWire is right for 0.3 s after a start, 100 ms
+  behind at 4 s, settled after 12 s about 20 ms behind (a PipeWire cycle: the sound begins that much later). The same
+  at every start, so it is put right (player.py `PlayedLine`), for the leader's position and for those playing along;
+  the lag is learned per output (`together/lags`). GStreamer's own slaving chased that clock: the sound garbled. The
+  sink stays in its resample mode (each buffer stretched to where its clock's calibration tells), its calibration set
+  by us only.
+- Its volume is an element of its own (the stream's volume is one for all the app's streams). An output never set: the
+  system default's volume, else 50. An output taking no sound for 3 s is told ("no sound") and started again.
+- The output label names the group ("AG14Pro + xps"), the outputs in its tooltip; `together` is in the `state` events.
+- Measured with two instances on one machine, recorded: PulseAudio within 2 ms, also with the answers held up 60 to
+  300 ms for 12 s; PipeWire within about 5 ms, 10 to 20 ms for a moment at a start or a song's change.
 
 Step 2: the phones (Android: its own timing). Step 3: the devices list on phones and desktop, groups remembered, a
 volume for all together.

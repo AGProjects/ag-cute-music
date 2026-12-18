@@ -242,6 +242,7 @@ class PlayerSync(QObject):
                     index=queue.position, shuffle=queue.shuffle, repeat=queue.repeat,
                     volume=round(getattr(player, '_volume', 1.0), 3), muted=bool(player.muted),
                     track=_shown(current), queue_seq=self.queue_seq, queue=self._queue_refs,
+                    together=self.window.together.state(),
                     **(self._outputs() if outputs else {}))
 
     def _outputs(self):
@@ -259,8 +260,7 @@ class PlayerSync(QObject):
         from cutemusic import sonos
         rooms = [sonos.output_name(head) for head, members in sonos.groups(sonos.rooms())]    # (Sonos: a group once, last)
         kinds.update((name, 'speaker') for name in rooms)
-        together = getattr(self.window, 'together', None)
-        return dict(outputs=sorted(devices, key=str.lower) + rooms, together=together.state() if together is not None else None,
+        return dict(outputs=sorted(devices, key=str.lower) + rooms,
                     kinds={('' if name is None else name): kind for name, kind in kinds.items()})
 
     def _changed(self):
@@ -1545,6 +1545,11 @@ class AutoFollow(QObject):
             stream.stop()
         self._watched = {}
 
+    def along(self, leader):
+        """The other players playing along with the one whose id is leader: [(name, state)]."""
+        return [(self._watched[dev][1]['name'], state) for dev, state in self._states.items() if dev in self._watched
+                and state.get('owner') == leader and (state.get('together') or {}).get('on')]
+
     def _local_state(self, state):
         if state == 'playing' and not self.window.mirror.active:
             self._local = time.time()
@@ -1552,6 +1557,8 @@ class AutoFollow(QObject):
     def _state(self, dev, state):
         before = self._states.get(dev)
         self._states[dev] = state
+        if [((s or {}).get('together') or {}).get('on') and s.get('owner') for s in (before, state)] != [None, None]:
+            self.window._output_tooltip()       # (playing along, or no longer: the group named there)
         if state.get('state') != 'playing' or state.get('owner', dev) != dev:     # (a follower: not the music)
             return
         mirror, player = self.window.mirror, self.window.player

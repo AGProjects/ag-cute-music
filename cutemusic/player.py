@@ -13,6 +13,7 @@ import sys
 import threading
 import time
 from collections import deque
+from statistics import median
 
 from PyQt6.QtCore import QObject, QTimer, QUrl, pyqtSignal
 
@@ -256,6 +257,67 @@ def room_level(position):
 
 def room_position(level):
     return (max(0, min(100, level)) / 100) ** 0.5
+
+
+class PlayedLine(object):
+    """What an output really plays, from what its clock tells. An output plays evenly, so the time played is the
+    monotonic time plus a constant; its clock is off for a while after each start: PulseAudio's through PipeWire tells
+    the first 0.3 s right, is 100 ms behind at 4 s, and settles after 12 s or so about 20 ms behind (it begins that
+    much later than told), the same at every start. So: its first moments and the lag learned before for this output
+    (lags), then, settled, what it tells. A right clock: the same all along."""
+
+    EARLY = 0.3         # s after the start
+    SETTLED = 12.0
+    ENOUGH = 5.0        # s of it once settled
+    KEPT = 20.0
+    lags = {}           # output: s (kept in the settings: together.py); one not known yet: a PipeWire cycle, or none
+    LAG = -0.021 if os.path.exists(os.path.join(os.environ.get('XDG_RUNTIME_DIR') or '/', 'pipewire-0')) else 0.0
+
+    def __init__(self, output=None):
+        self.output = output or ''
+        self.reset()
+
+    def reset(self):
+        self._start, self._key, self._first, self._late, self._recent = None, None, [], deque(), deque(maxlen=50)
+        self._last = None
+
+    def add(self, now, told, key=None):
+        """told (s): its clock at the monotonic time now; key: another one, another start."""
+        if key != self._key or self._start is None:
+            self.reset()
+            self._start, self._key = now, key
+        last, self._last = self._last, (now, told)
+        if last is None:
+            return
+        if now - self._start <= self.EARLY and abs((told - last[1]) - (now - last[0])) > max(0.01, (now - last[0]) / 2):
+            # not playing yet (its clock still, then set: a slow start): its start is when it runs
+            self._start, self._first = now, []
+            self._recent.clear()
+            return
+        age, offset = now - self._start, told - now
+        self._recent.append(offset)
+        if age <= self.EARLY:
+            self._first.append(offset)
+        elif age > self.SETTLED:
+            self._late.append((now, offset))
+            while now - self._late[0][0] > self.KEPT:
+                self._late.popleft()
+            if age > self.SETTLED + 2 * self.ENOUGH and len(self._first) >= 3:
+                self.lags[self.output] = median(o for _, o in list(self._late)) - median(self._first)
+
+    @property
+    def known(self):
+        return len(self._first) >= 3 or len(self._late) > 0
+
+    @property
+    def offset(self):
+        """The time played - the monotonic time (s), None before anything is known."""
+        late, first, recent = list(self._late), list(self._first), list(self._recent)
+        if late and late[-1][0] - late[0][0] > self.ENOUGH:
+            return median(offset for _, offset in late)
+        if len(first) >= 3:
+            return median(first) + self.lags.get(self.output, self.LAG)
+        return median(recent) if len(recent) >= 3 else None
 
 
 def _local_path(uri):
@@ -1002,7 +1064,34 @@ class Player(QObject):
             return None
         return clock.get_time() - self.pipeline.get_base_time()
 
+    _line = None
+
+    def _observe(self):
+        """The output's clock looked at (played_now)."""
+        clock = self.pipeline.get_clock() if self.state == 'playing' and not self.starting else None
+        if clock is None:
+            self._line = None
+            return
+        line = self._line
+        if line is None or line.output != (self.output or ''):
+            line = PlayedLine(self.output)
+        line.add(time.monotonic(), clock.get_time() / Gst.SECOND, self.pipeline.get_base_time())
+        self._line = line
+
+    def played_now(self):
+        """(the position (s) really heard, as far as the output's clock can be put right, the monotonic time then),
+        None when not known; from any thread."""
+        ok, at = self.pipeline.query_position(Gst.Format.TIME)
+        clock, line = self.pipeline.get_clock(), self._line
+        told, now = clock.get_time() / Gst.SECOND if clock is not None else None, time.monotonic()
+        offset = line.offset if line is not None else None
+        if not ok or offset is None or told is None:
+            return None
+        return at / Gst.SECOND + (now + offset - told), now
+
     def _poll(self):
+        if self._renderer is None and self.available:
+            self._observe()
         if self._renderer is not None:
             self._levels_shown = time.monotonic()      # (a room's levels: levels.find logs them)
             self._room_tick()

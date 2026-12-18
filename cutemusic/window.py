@@ -332,6 +332,7 @@ class MainWindow(QMainWindow):
         self.mirror = Mirror(self)              # another one followed (Play -> Follow)
         from cutemusic.together import Together
         self.together = Together(self)          # this computer playing along with the one followed (Play together...)
+        self.together.changed.connect(self._together_changed)
         from cutemusic.sync import AutoFollow
         self.auto_follow = AutoFollow(self)     # with control from the LAN allowed: the one playing last followed
         self.downloader = Downloader(self)
@@ -3165,6 +3166,10 @@ class MainWindow(QMainWindow):
             menu.addSeparator()
             menu.addAction('Play together...', self._show_together)
 
+    def _together_changed(self):
+        self._output_tooltip()
+        self.player_sync._changed()             # (the others told: their label, their panel)
+
     _together_panel = None
 
     def _show_together(self):
@@ -3571,6 +3576,21 @@ class MainWindow(QMainWindow):
                            'speaker')
         return kinds
 
+    def _playing_together(self):
+        """[(name, its output)] of the computers playing the same music in sync, the one leading first."""
+        auto, mirror, together = getattr(self, 'auto_follow', None), self.mirror, self.together
+        if auto is None:
+            return []
+        from cutemusic.sync import device_id, device_name
+        own = (device_name(), self.player.output or 'System default')
+        if mirror.active:
+            leader, dev = (mirror.entry['name'], mirror.output or 'System default'), mirror.entry['dev']
+        else:
+            leader, dev = own, device_id()
+        others = [(name, (state.get('output') or {}).get('output_id') or 'System default')
+                  for name, state in auto.along(dev)]
+        return [leader] + ([own] if mirror.active and together.on else []) + sorted(others)
+
     def _output_tooltip(self):
         from cutemusic.sonos import PREFIX as SONOS
         name = self.player.output or 'System default'
@@ -3580,6 +3600,11 @@ class MainWindow(QMainWindow):
             # a Sonos room: a device of its own, named alone (not one of that player's), the player in the tooltip
             name = output if output.startswith(SONOS) else f'{self.mirror.entry["name"]}: {output}'
             tip = f'{output}, played by {self.mirror.entry["name"]}' if output.startswith(SONOS) else name
+        group = self._playing_together()
+        if len(group) > 1:              # several computers in sync (together.py): their names, the one leading first
+            name = ' + '.join(device for device, output in group) if len(group) < 4 else \
+                f'{group[0][0]} + {len(group) - 1} more'
+            tip = 'playing together: ' + ', '.join(f'{device} ({output})' for device, output in group)
         dim = self.palette().color(self.palette().ColorRole.PlaceholderText).name()
         shown = self.device_name.fontMetrics().elidedText(name, Qt.TextElideMode.ElideRight, self.device_name.width() - 4)
         self.device_name.setText(f'<a href="devices" style="color: {dim}; text-decoration: none">{_html(shown)}</a>')

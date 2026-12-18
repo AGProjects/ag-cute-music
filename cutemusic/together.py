@@ -5,11 +5,13 @@ library's, the LAN's, else fetched from it), on a clock steered after the leader
 
 - The leader tells where it is (GET /player/position: the pipeline's position and its monotonic clock at that moment,
   from the server's thread, nothing of the window asked).
-- _Where: the leader's position on this computer's clock, from many such answers: those with the shortest round trips
-  of the last seconds, their median.
+- _Where: the leader's position on this computer's clock, from many such answers: the difference of the two clocks,
+  from those with the shortest round trips of the last minute, and its position on its own clock.
 - _Voice: one song in a pipeline of its own, its clock a Gst.SystemClock calibrated so that its time is the leader's
   position (+ OFFSET): GStreamer then plays each sample when the leader does. A difference is eased in by the clock's
-  rate (SLEW at most, not heard), a large one (a seek) starts the song again there.
+  rate (SLEW at most, not heard), a large one (a seek) starts the song again there. The output's
+  clock is not observed by GStreamer (off by 100 ms after a start through PipeWire, chased: the sound garbled): its
+  calibration is set here, from player.PlayedLine.
 - The next song is ready before its start and begins by itself where this one ends: no gap at the songs' changes.
 - delay: ms this output is told to play later (below 0: earlier), per output (a Bluetooth headset, an amplifier with
   its own processing), remembered. The leader's: the others as much the other way, its own playback never touched.
@@ -33,6 +35,7 @@ from PyQt6.QtCore import QObject, QTimer, QUrl, Qt, pyqtSignal
 from PyQt6.QtWidgets import QCheckBox, QComboBox, QDialog, QGridLayout, QLabel, QSlider, QSpinBox, QVBoxLayout
 
 from cutemusic import util
+from cutemusic.player import PlayedLine
 from cutemusic.util import log
 
 try:
@@ -58,7 +61,8 @@ APART = 0.1             # s: more than this off, the song is started again where
 IN_SYNC = 0.015         # s: told as in sync
 POLL = 0.25             # s between two looks at the leader's position
 BURST = 8               # looks at once after a start, a seek, another song
-WINDOW = 12.0           # s of looks kept (after a start only the later half: its first ones can be off)
+WINDOW = 60.0           # s of looks kept
+DRIFT = 0.0002          # s a second: what two computers' clocks may drift apart
 AHEAD = 25.0            # s before a song's end the next one is made ready, STARTED its clock set going
 STARTED = 4.0
 LOST = 10.0             # s without the leader: silent (until then the music goes on)
@@ -70,111 +74,167 @@ def available():
 
 def leader_position(window):
     """This player's position for those playing along, from the server's thread: {state, song: [library id, path there],
-    pos (s)}; sonos: it plays on a room."""
+    pos (s), mono: this computer's monotonic time at it, by: ms its output is told to be later}; sonos: it plays on a
+    room. state: the player's, 'starting' while it plays but its position is not known yet."""
     player, track = window.player, window.queue.current
-    answer = dict(state=player.state, song=None, pos=0.0)
+    state = player.state
+    answer = dict(state=state, song=None, pos=0.0, mono=time.monotonic(), by=window.together.led_by)
     if track is not None:
         answer['song'] = window.together.song_of(track)
     if player.remote_output:
         return dict(answer, sonos=True)
-    if player.state != 'stopped' and player.available:
-        ok, at = player.pipeline.query_position(Gst.Format.TIME) if not player.starting else (False, 0)
-        if not ok:
+    if state == 'playing' and player.available:     # (paused: told as it is, no position looked for)
+        heard = player.played_now() if not player.starting else None
+        if heard is None:
             return dict(answer, state='starting')
-        answer['pos'] = at / Gst.SECOND + window.together.led_by / 1000.0
+        answer.update(pos=heard[0], mono=heard[1])
     return answer
 
 
 class _Where(object):
-    """The leader's position: position = this computer's monotonic time + offset."""
+    """The leader's position: position = this computer's monotonic time + offset. Two parts: the two computers' clocks
+    (their difference does not change, a seek or another song or not: from the looks with the shortest round trips of
+    the last minute, so a network busy for a while -- a song being fetched -- does not move it), and the leader's
+    position on its own clock (told exactly, the network not in it)."""
 
     def __init__(self):
-        self._looks = deque()       # (when here, offset, round trip)
-        self.clear()
+        self._looks = deque()               # (when here, the leader's clock - this one's, round trip)
+        self._places = deque(maxlen=5)      # (its position - its clock)
+        self._odd = self._strange = 0
 
     def clear(self):
-        self._looks.clear()
+        """Another song, a pause: its position anew (the clocks stay)."""
+        self._places.clear()
         self._odd = 0
-        self._since = None
 
-    def add(self, sent, back, pos):
-        """A look: asked at sent, answered at back, the position then. False: not believed yet."""
-        here = (sent + back) / 2
-        offset, trip = pos - here, back - sent
-        known = self.offset
-        if known is not None and abs(offset - known) > APART:
-            # a jump (a seek, gone back to the start): taken when the next look tells the same
-            self._odd += 1
+    def add(self, sent, back, pos, mono):
+        """A look: asked at sent, answered at back, the position at the leader's time mono. False: not believed yet."""
+        here, trip = (sent + back) / 2, back - sent
+        known = self.clocks
+        if known is not None and abs(mono - here - known[0]) > (trip + known[1]) / 2 + 0.02:
+            self._strange += 1              # not possible: a clock jumped (a computer slept)
+            if self._strange < 3:
+                return False
+            self._looks.clear()
+        self._strange = 0
+        self._looks.append((here, mono - here, trip))
+        while here - self._looks[0][0] > WINDOW:
+            self._looks.popleft()
+        place = pos - mono
+        if self._places and abs(place - statistics.median(self._places)) > APART:
+            self._odd += 1                  # a seek, gone back to the start: when the next look tells the same
             if self._odd < 2:
                 return False
-            self.clear()
+            self._places.clear()
         self._odd = 0
-        self._looks.append((here, offset, trip))
-        if self._since is None:
-            self._since = here
-        window = min(WINDOW, max(1.0, (here - self._since) / 2))
-        while here - self._looks[0][0] > window:
-            self._looks.popleft()
+        self._places.append(place)
         return True
 
-    def __len__(self):
-        return len(self._looks)
+    @property
+    def sure(self):
+        return len(self._looks) >= BURST
+
+    @property
+    def clocks(self):
+        """(the leader's clock - this one's, the shortest round trip), None before any look."""
+        if not self._looks:
+            return None
+        now = self._looks[-1][0]
+        # (the clocks drift apart a little: an old look counts as a slower one)
+        looks = [(trip + (now - here) * DRIFT, offset, trip) for here, offset, trip in self._looks]
+        best = min(looks)[0]
+        return (statistics.median(offset for score, offset, trip in looks if score <= best * 1.2 + 0.0005),
+                min(trip for score, offset, trip in looks))
 
     @property
     def offset(self):
-        if not self._looks:
+        if not self._looks or not self._places:
             return None
-        best = min(trip for _, _, trip in self._looks)
-        return statistics.median(offset for _, offset, trip in self._looks if trip <= best * 1.5 + 0.001)
+        return self.clocks[0] + statistics.median(self._places)
 
     @property
-    def spread(self):
-        """How far the looks used are from each other (s), for the log."""
-        offsets = [offset for _, offset, _ in self._looks]
-        return max(offsets) - min(offsets) if offsets else 0.0
+    def network(self):
+        """The round trip counted on (s), for the log."""
+        return self.clocks[1] if self._looks else 0.0
 
 
 class _Voice(object):
     """One song, played so that its position is the leader's. Used from the worker's thread."""
 
-    def __init__(self, song, path, sink, volume, muted):
+    def __init__(self, song, path, sink, output, volume, muted):
         self.song, self.path = song, path
         self.started = False
         self._offset = 0.0          # position = monotonic time + this, as its clock is set
-        self.clock = GObject.new(Gst.SystemClock, name='together')
+        self.line = PlayedLine(output)
         self.pipeline = Gst.ElementFactory.make('playbin', None)
         self.pipeline.set_property('flags', 0x02 | 0x10)
+        # the volume in an element of its own: the stream's, the sound server's, is one for all this app's streams
+        self._amplify = Gst.ElementFactory.make('audioamplify', None)
         if sink is not None:
-            self._slave(sink)
+            if self._amplify is not None:
+                both = Gst.Bin.new('voice')
+                both.add(self._amplify)
+                both.add(sink)
+                self._amplify.link(sink)
+                both.add_pad(Gst.GhostPad.new('sink', self._amplify.get_static_pad('sink')))
+                sink = both
             self.pipeline.set_property('audio-sink', sink)
+        self.clock = GObject.new(Gst.SystemClock, name='together')
         self.pipeline.use_clock(self.clock)
         self.pipeline.set_start_time(Gst.CLOCK_TIME_NONE)       # (the base time is ours)
+        self._sink = None
+        self._find_sink()
         self.volume(volume, muted)
         self.pipeline.set_property('uri', QUrl.fromLocalFile(path).toString(QUrl.ComponentFormattingOption.FullyEncoded))
         self.pipeline.set_state(Gst.State.PAUSED)
 
-    @staticmethod
-    def _slave(sink):
-        """The sound card's own clock held to ours by resampling, not by jumps."""
-        try:
-            if sink.find_property('slave-method') is not None:
-                Gst.util_set_object_arg(sink, 'slave-method', 'resample')
-        except Exception as e:
-            log.info(f'[together] slave-method: {e!r}')
+    def _find_sink(self):
+        """The sound card's sink (inside an autoaudiosink: once it is there), each buffer put where its
+        clock's calibration tells, stretched to it (start, steer)."""
+        top = self.pipeline.get_property('audio-sink')
+        if self._sink is not None or top is None:
+            return
+        elements = [top]
+        if isinstance(top, Gst.Bin):
+            iterator = top.iterate_recurse()
+            while True:
+                result, element = iterator.next()
+                if result != Gst.IteratorResult.OK:
+                    break
+                elements.append(element)
+        for element in elements:
+            if element.find_property('slave-method') is not None and element.find_property('alignment-threshold') is not None:
+                Gst.util_set_object_arg(element, 'slave-method', 'resample')
+                self._sink = element
+                return
 
     def ready(self, wait=0.0):
         result, current, pending = self.pipeline.get_state(int(wait * Gst.SECOND))
         if result == Gst.StateChangeReturn.FAILURE:
             raise RuntimeError('the output or the file cannot be played')
-        return result != Gst.StateChangeReturn.ASYNC and current in (Gst.State.PAUSED, Gst.State.PLAYING)
+        if result == Gst.StateChangeReturn.ASYNC or current not in (Gst.State.PAUSED, Gst.State.PLAYING):
+            return False
+        self._find_sink()
+        return True
 
     def duration(self):
         ok, value = self.pipeline.query_duration(Gst.Format.TIME)
         return value / Gst.SECOND if ok and value > 0 else None
 
     def volume(self, value, muted):
-        self.pipeline.set_property('volume', max(0.0, min(1.0, value)) ** 3)
+        value = 0.0 if muted else max(0.0, min(1.0, value)) ** 3
+        if self._amplify is not None:
+            self._amplify.set_property('amplification', value)
+            value, muted = 1.0, False
+        self.pipeline.set_property('volume', value)
         self.pipeline.set_property('mute', bool(muted))
+
+    def rendered(self):
+        """The buffers its output took so far, None when it does not tell."""
+        try:
+            return self._sink.get_property('stats').get_uint64('rendered')[1]
+        except (AttributeError, TypeError):
+            return None
 
     def _set_clock(self, offset, rate=1.0):
         """From now on the clock tells monotonic time + offset + OFFSET, at rate."""
@@ -187,25 +247,79 @@ class _Voice(object):
         return self._offset + (time.monotonic() - self._set_at) * (self._rate - 1.0)
 
     def start(self, offset):
-        """Played from where the leader is in LEAD s; before the song's start (the one before not over): from its
+        """Once only: played from where the leader is in LEAD s; before the song's start (the one before not over): from its
         beginning, when it comes."""
         at = max(0.0, time.monotonic() + offset + LEAD)
-        if self.started or at > 0:
-            self.pipeline.set_state(Gst.State.PAUSED)
+        if at > 0:
             self.pipeline.seek_simple(Gst.Format.TIME, Gst.SeekFlags.FLUSH | Gst.SeekFlags.ACCURATE, int(at * Gst.SECOND))
             self.ready(3.0)
         self._set_clock(offset)
         self.pipeline.set_base_time(int((at + OFFSET) * Gst.SECOND))
+        clock = self._sink.provide_clock() if self._sink is not None else None
+        if clock is not None:
+            clock.set_calibration(0, 0, 1, 1)
         self.pipeline.set_state(Gst.State.PLAYING)
-        self.started = True
+        self.started, self._fresh, self._model, self._tied = True, True, None, None
+        self.line.reset()
+        if at > 0 or time.monotonic() + offset > -0.5:
+            self.tie(1.5)
+
+    def tie(self, wait):
+        """The output started (at the song's start, at most wait s from now): GStreamer ties its clock to ours then,
+        from then on tied by us alone (its own observations, 10 a second, are what garbles). Its first moments, the
+        right ones, looked at (PlayedLine)."""
+        clock = self._sink.provide_clock() if self._sink is not None else None
+        if clock is None or self._model is not None:
+            return
+        until = time.monotonic() + wait
+        while time.monotonic() < until:
+            played, ours, rate, over = clock.get_calibration()
+            if ours:
+                clock.set_master(None)
+                self._model = played / Gst.SECOND - (ours / Gst.SECOND - OFFSET - self._now())
+                clock.set_calibration(played, ours, 1, 1)
+                break
+            time.sleep(0.002)
+        began = time.monotonic()
+        while self._model is not None and time.monotonic() - began < (PlayedLine.EARLY if self.line.known else 1.5):
+            self._look()
+            time.sleep(0.02)
+
+    def _look(self):
+        clock = self._sink.provide_clock()
+        self.line.add(time.monotonic(), clock.get_internal_time() / Gst.SECOND)
+        return clock
+
+    _model = None       # the time played - the monotonic time, as the output's clock is tied to ours
 
     def steer(self, offset):
         """Its difference from the leader (s), eased in."""
-        apart = offset - self._now()
+        offset_now, off = self._now(), 0.0
+        if self._model is not None:
+            clock = self._look()
+        if self._model is not None and self.line.offset is not None:
+            off = self.line.offset - self._model        # what is heard is this much further than our clock tells
+        apart = offset - offset_now - off
+        if self._fresh and self._model is not None:
+            self._fresh = False         # just begun: put right at once (not heard then), eased in only later
+            if abs(apart) < APART:
+                offset_now, apart = offset - off, 0.0
         most = HURRY[1] if abs(apart) > HURRY[0] else SLEW
         rate = 1.0 + max(-most, min(most, apart / (EASE if abs(apart) > FINE[0] else FINE[1])))
-        self._set_clock(self._now(), rate)
+        self._set_clock(offset_now, rate)
+        if self._model is not None:
+            # the output's clock tied again, where it was (the model moved with the time gone by at drift), going on so
+            # that our clock's rate and what is heard meet: GStreamer stretches the samples by it, none skipped
+            now = self._set_at
+            if self._tied is not None:
+                self._model += (now - self._tied[0]) * self._tied[1]
+            drift = max(-0.002, min(0.002, off / 20.0))
+            self._tied = (now, drift)
+            clock.set_calibration(int((now + self._model) * Gst.SECOND), int((now + offset_now + OFFSET) * Gst.SECOND),
+                                  int(rate * 1000000), int((1.0 + drift) * 1000000))
         return apart
+
+    _tied, _fresh = None, False
 
     def over(self):
         """Whether it ended, or failed."""
@@ -243,8 +357,17 @@ class Together(QObject):
         self._volume, self._muted = 0.0, False
         self._song_of = (None, None)
         self._delay = self.led_by = self.delay
+        try:
+            lags = json.loads(util.settings().value('together/lags', '{}', type=str))
+            PlayedLine.lags.update({name: float(value) for name, value in lags.items() if abs(float(value)) < 0.2})
+        except (ValueError, TypeError, AttributeError):
+            pass
         self._timer = QTimer(self, interval=300)
         self._timer.timeout.connect(self._look)
+        self._lags_kept = dict(PlayedLine.lags)
+        self._lags_timer = QTimer(self, interval=30000)         # (learned while playing: written when they changed)
+        self._lags_timer.timeout.connect(self._keep_lags)
+        self._lags_timer.start()
 
     def song_of(self, track):
         """[library id, path there] of a track (any thread; the last one kept)."""
@@ -256,6 +379,14 @@ class Together(QObject):
         return song
 
     # settings, kept per output
+
+    def _keep_lags(self):
+        lags = dict(PlayedLine.lags)
+        if any(abs(value - self._lags_kept.get(name, 0.0)) > 0.003 for name, value in lags.items()):
+            self._lags_kept = lags
+            util.settings().setValue('together/lags', json.dumps({name: round(value, 4) for name, value in lags.items()}))
+            log.info('[together] the outputs start late by ' + ', '.join(
+                f'{name or "System default"}: {-value * 1000:.0f} ms' for name, value in lags.items()))
 
     @property
     def output(self):
@@ -290,8 +421,11 @@ class Together(QObject):
     @property
     def volume(self):
         """0..1: this computer's own (the volume slider is the leader's while it plays along)."""
-        value = self.window._output_volumes().get(self.output)
-        return max(0.0, min(1.0, value / 100 if isinstance(value, (int, float)) else self.window.player._volume))
+        volumes = self.window._output_volumes()
+        # (never set on this output: the system default's, else the middle -- not the last one used, maybe a Sonos
+        # room's, on a scale of its own: nothing heard)
+        value = next((volumes[name] for name in (self.output, '') if isinstance(volumes.get(name), (int, float))), 50)
+        return max(0.0, min(1.0, value / 100))
 
     def set_volume(self, value):
         value = max(0.0, min(1.0, float(value)))
@@ -475,13 +609,15 @@ class Together(QObject):
         connection, current, upcoming = None, None, None        # (the voices: the song playing, the next one)
         ending = []                     # (voice, until): the one before, to its last sample
         song, heard, burst, said = None, time.monotonic(), BURST, None
+        starting, moved = None, 0.0
+        taken, taken_at, silent = None, 0.0, 0        # (what the output took, when it last did; times started again)
         log.info(f'[together] playing along with {name}')
 
         def tell(status, apart=0.0):
             nonlocal said
             if status != said and not stop.is_set():
                 said = status
-                log.info(f'[together] {status}' + (f' ({apart * 1000:+.0f} ms, looks within {where.spread * 1000:.0f} ms)'
+                log.info(f'[together] {status}' + (f' ({apart * 1000:+.0f} ms, network {where.network * 1000:.0f} ms)'
                                                    if status in ('in sync', 'adjusting') else ''))
             if not stop.is_set():
                 util.call_in_gui_thread(lambda: None if stop.is_set() else self._told(status, apart))
@@ -499,7 +635,7 @@ class Together(QObject):
             ending.clear()
 
         def voice(which, path):
-            return _Voice(which, path, self.window.player.make_sink(self.output or None), self._volume, self._muted)
+            return _Voice(which, path, self.window.player.make_sink(self.output or None), self.output, self._volume, self._muted)
 
         try:
             while not stop.is_set():
@@ -536,15 +672,23 @@ class Together(QObject):
                     tell(f'{name} plays on Sonos')
                     stop.wait(1.0)
                     continue
+                if 'mono' not in look:
+                    silence()
+                    tell(f'{name} needs the same version')
+                    stop.wait(5.0)
+                    continue
                 if look.get('state') != 'playing':
-                    if look.get('state') != 'starting':
+                    starting = starting or time.monotonic()
+                    # (starting: a seek, another song: what plays goes on meanwhile, not for long)
+                    if look.get('state') != 'starting' or time.monotonic() - starting > 2.0:
                         silence()
                         song = None
                         tell('paused')
                     where.clear()
-                    burst = BURST
+                    burst = 2 if where.sure else BURST
                     wait(0.2)
                     continue
+                starting = None
                 playing = tuple(look.get('song') or (None, None))
                 if playing != song:
                     if current is not None:
@@ -559,8 +703,8 @@ class Together(QObject):
                         current, upcoming = upcoming, None      # (begun by itself)
                     song = playing
                     where.clear()
-                    burst = BURST
-                believed = where.add(sent, back, float(look['pos']))
+                    burst = 2 if where.sure else BURST
+                believed = where.add(sent, back, float(look['pos']), float(look['mono']))
                 for old, until in list(ending):
                     if time.monotonic() > until:
                         old.close()
@@ -569,7 +713,7 @@ class Together(QObject):
                     burst = max(0, burst - 1)
                     stop.wait(0.02)
                     continue
-                offset = where.offset - self._delay / 1000.0
+                offset = where.offset + (float(look.get('by') or 0) - self._delay) / 1000.0
                 # the song
                 path = self._files.get(song)
                 if current is None:
@@ -585,18 +729,38 @@ class Together(QObject):
                     if not current.ready(5.0):
                         raise RuntimeError('the output does not start')
                     current.start(offset)
-                    stop.wait(LEAD)
+                    log.info(f'[together] on {self.output or "System default"}, volume {round(self._volume * 100)}'
+                             + (', muted' if self._muted else '') + (f', delay {self._delay:+d} ms' if self._delay else ''))
+                    taken, taken_at = None, time.monotonic()
+                    current.steer(offset)
                     continue
                 current.volume(self._volume, self._muted)
                 apart = current.steer(offset)
                 if abs(apart) > APART:
+                    # opened again, not moved: its clock cannot be set back (a GstClock tells its latest time until
+                    # that is reached again: a seek back, a pause, and it stayed ahead)
                     log.info(f'[together] {apart * 1000:+.0f} ms apart: started again there')
-                    current.start(offset)
                     tell('starting')
-                    stop.wait(LEAD)
+                    current.close()
+                    current = None
+                    stop.wait(0.0 if time.monotonic() - moved > 3.0 else 1.0)
+                    moved = time.monotonic()
                     continue
-                current.over()
-                tell('in sync' if abs(apart) < IN_SYNC else 'adjusting', apart)
+                ended, took = current.over(), current.rendered()
+                if took is None or took != taken or ended:
+                    taken, taken_at = took, time.monotonic()
+                if time.monotonic() - taken_at > 3.0 and where.offset + time.monotonic() > 1.0:
+                    # the clock right, the output taking nothing: told, and started again (twice, then every 10 s)
+                    silent += 1
+                    log.warning(f'[together] {self.output or "System default"} takes no sound '
+                                f'({current.pipeline.get_state(0)[1].value_nick}): started again')
+                    tell('no sound: started again')
+                    current.close()
+                    current = None
+                    stop.wait(0.2 if silent < 3 else 10.0)
+                    continue
+                status = 'in sync' if abs(apart) < IN_SYNC else 'adjusting'
+                tell('muted' if self._muted else 'volume 0' if not self._volume else status, apart)
                 # the next one, ready and begun by itself at this one's end
                 length = current.duration()
                 left = length - (time.monotonic() + where.offset) if length else None
@@ -612,6 +776,9 @@ class Together(QObject):
                         if not upcoming.started and left < STARTED:
                             upcoming.start(offset - length)
                         elif upcoming.started:
+                            upcoming.steer(offset - length)
+                        if upcoming.started and left + self._delay / 1000 < 0.5:
+                            upcoming.tie(1.0)
                             upcoming.steer(offset - length)
                 wait(POLL)
         except Exception as e:
