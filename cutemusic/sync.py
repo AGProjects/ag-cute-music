@@ -644,6 +644,14 @@ class PlayerSync(QObject):
         self._announce()
         return True
 
+    def _service(self, name, addresses):
+        """This player as announced, under name, its control setting as it is now. at: when, so that no two are the same (older
+        versions of zeroconf do not tell of a text they had a few seconds ago: on, off and on again)."""
+        return zeroconf.ServiceInfo(SERVICE, name, port=self.port, addresses=addresses,
+                                    server=f'{socket.gethostname().split(".")[0]}.local.',
+                                    properties={'dev': device_id(), 'name': device_name(), 'version': __version__,
+                                                'control': '1' if control_allowed() else '0', 'at': f'{time.time():.1f}'})
+
     def _announce(self):
         if zeroconf is None:
             log.info('[sync] no python3-zeroconf: the player not announced')
@@ -651,12 +659,7 @@ class PlayerSync(QObject):
         try:
             from cutemusic.sharing import _addresses
             addresses = _addresses()
-            own, name = device_id(), device_name()
-            self._info = zeroconf.ServiceInfo(SERVICE, f'{name} ({own}).{SERVICE}', port=self.port,
-                                              addresses=[socket.inet_aton(address) for address in addresses],
-                                              server=f'{socket.gethostname().split(".")[0]}.local.',
-                                              properties={'dev': own, 'name': name, 'version': __version__,
-                                                          'control': '1' if control_allowed() else '0'})
+            self._info = self._service(f'{device_name()} ({device_id()}).{SERVICE}', [socket.inet_aton(address) for address in addresses])
             self._zeroconf = zeroconf.Zeroconf()
             self._zeroconf.register_service(self._info, allow_name_change=True)
             log.info(f'[sync] player announced on {", ".join(addresses)}')
@@ -668,8 +671,9 @@ class PlayerSync(QObject):
         """The control setting changed: the announcement and the followers told."""
         if self._zeroconf is not None and self._info is not None:
             try:
-                self._info.properties = dict(self._info.properties, control=('1' if control_allowed() else '0'))
+                self._info = self._service(self._info.name, self._info.addresses)   # (one's properties cannot be changed)
                 self._zeroconf.update_service(self._info)
+                log.info(f'[sync] announced again: control from the LAN {"allowed" if control_allowed() else "not allowed"}')
             except Exception as e:
                 log.warning(f'[sync] cannot update the announcement: {e}')
         self._changed()
@@ -965,6 +969,19 @@ SILENT = 35             # s without anything from it (a keepalive comes every KE
 TICK = 40               # ms: the meters while it plays
 
 
+def _told_last(zc, info):
+    """The properties a service was announced with last. Announced again, zeroconf keeps the text before it for a second
+    more, and may answer with that one (a setting turned on, then off: still on): the one with the longest to live."""
+    try:
+        texts = [record for record in zc.cache.get_all_by_details(info.name, 16, 1) if getattr(record, 'text', None)]     # (TXT, IN)
+        if len(texts) > 1:
+            last = max(texts, key=lambda record: record.created + record.ttl * 1000)
+            return zeroconf.ServiceInfo(info.type, info.name, properties=last.text).properties or {}
+    except Exception as e:          # (a version of zeroconf with another cache)
+        log.info(f'[sync] announcements of {info.name}: {e!r}')
+    return info.properties or {}
+
+
 class PlayerDiscovery(QObject):
     """The players on the LAN (_agcuteplayer._tcp): changed([{name, dev, address, control}]), not this one."""
 
@@ -985,7 +1002,7 @@ class PlayerDiscovery(QObject):
                 info = zc.get_service_info(kind, name, timeout=2000)
                 if info is None:
                     return
-                properties = {key.decode(): (value or b'').decode() for key, value in (info.properties or {}).items()}
+                properties = {key.decode(): (value or b'').decode() for key, value in _told_last(zc, info).items()}
                 addresses = info.parsed_addresses()
                 if properties.get('dev') == own or not addresses:
                     return
