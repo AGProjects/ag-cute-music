@@ -101,6 +101,11 @@ def _line_path(name):
             path.moveTo(8.5, end)
             path.lineTo(12.0, tip)
             path.lineTo(15.5, end)
+    elif name == 'info':            # an i in a circle
+        path.addEllipse(QPointF(12.0, 12.0), 8.5, 8.5)
+        path.moveTo(12.0, 11.0)
+        path.lineTo(12.0, 16.2)
+        path.addEllipse(QPointF(12.0, 7.8), 0.5, 0.5)
     elif name == 'album':           # a disc
         path.addEllipse(QPointF(12.0, 12.0), 7.5, 7.5)
         path.addEllipse(QPointF(12.0, 12.0), 2.0, 2.0)

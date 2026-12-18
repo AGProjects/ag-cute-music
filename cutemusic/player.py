@@ -372,7 +372,7 @@ class Player(QObject):
             self.pipeline = None
             return
         self.pipeline.set_property('flags', 0x02 | 0x10)       # audio, soft volume: no video (a cover is not a video)
-        sink = _audio_sink()
+        sink = self._device_sink = _audio_sink()
         if sink is not None:
             self.pipeline.set_property('audio-sink', sink)
         audio_filter = self._audio_filter()
@@ -404,6 +404,13 @@ class Player(QObject):
             karaoke.set_property('mono-level', 0.0)
             self._karaoke = karaoke
             elements += [karaoke_convert, karaoke]
+        # what comes in more than 16 bits kept so, in float, through all this and to the output (else cut to 16 bits: what
+        # the branches of the output's tee prefer, _shared); a song of 16 bits as it is, not converted at all
+        self._depth = Gst.ElementFactory.make('capsfilter', 'depth')
+        depth_convert = elements[0] if elements else Gst.ElementFactory.make('audioconvert', 'depth-convert')
+        if self._depth is not None and depth_convert is not None:
+            depth_convert.get_static_pad('sink').add_probe(Gst.PadProbeType.EVENT_DOWNSTREAM, self._depth_of)
+            elements[:1] = [depth_convert, self._depth]
         convert, tone, panorama = (Gst.ElementFactory.make(name, name) for name in ('audioconvert', 'equalizer-3bands', 'audiopanorama'))
         if None in (convert, tone, panorama):
             log.info('[player] no equalizer-3bands or audiopanorama (gst-plugins-good): no tone and balance')
@@ -435,6 +442,18 @@ class Player(QObject):
         audio_filter.add_pad(Gst.GhostPad.new('sink', elements[0].get_static_pad('sink')))
         audio_filter.add_pad(Gst.GhostPad.new('src', elements[-1].get_static_pad('src')))
         return audio_filter
+
+    _depth = None
+
+    def _depth_of(self, pad, info):
+        """The streaming thread: the format of what comes next, before any of it (right before the caps filter: none of the
+        song before it in between)."""
+        event = info.get_event()
+        if event is not None and event.type == Gst.EventType.CAPS:
+            form = event.parse_caps().get_structure(0).get_string('format') or ''
+            kept = 'S16LE' if re.match(r'[SU](8|16)', form) else 'F32LE'
+            self._depth.set_property('caps', Gst.Caps.from_string(f'audio/x-raw,format={kept}'))
+        return Gst.PadProbeReturn.OK
 
     _karaoke = None
 
@@ -573,6 +592,7 @@ class Player(QObject):
 
     link = None         # a LinkSender the music is sent to too (link.py: Blink's "AG Podcast Mixer"), None: not
     recorder = None     # the mixer's Recorder (recorder.py): a branch to it always, None: not
+    _device_sink = None     # the output's own sink (what technical() looks at)
     _shared_volume = None   # the audioamplify at the head of the shared sink (before its tee): the fader and mute there
 
     def set_recorder(self, recorder):
@@ -599,7 +619,7 @@ class Player(QObject):
     def _shared(self, sink):
         """sink, and the link's and the recorder's branches: a tee to all, buffered alike (the link's branch is
         clocked: the music reaches the call as it is heard here)."""
-        extras = []
+        self._device_sink, extras = sink, []
         if self.link is not None:
             branch = self.link.branch('music', clocked=True)
             if branch is not None:
@@ -625,11 +645,16 @@ class Player(QObject):
         # take a second or two; the branches are all clocked, the decoder ahead of them, so a short one suffices
         self._short_queue(first)
         both = Gst.Bin.new('shared-sink')
-        for element in (volume, tee, first, sink):
+        for element in (volume, tee, first):
             both.add(element)
         volume.link(tee)
-        tee.link(first)
-        first.link(sink)
+        # the output's own converters, after the tee: what it cannot play as it is, the nearest it can (its 24 bits, its
+        # highest rate), whatever the branches take; nothing done to what it can
+        chain = [first] + [element for element in (Gst.ElementFactory.make('audioconvert', None),
+                                                   Gst.ElementFactory.make('audioresample', None)) if element is not None] + [sink]
+        for left, right in zip(chain, chain[1:]):
+            both.add(right)
+            left.link(right)
         for extra, where in extras:
             queue = Gst.ElementFactory.make('queue', None)
             self._short_queue(queue)
@@ -638,6 +663,9 @@ class Player(QObject):
             tee.link(queue)
             queue.link(extra)
             log.info(f'[player] the music shared {where}')
+        # the output linked after the branches: asked what it takes, the tee tells what its last pad prefers first, and the
+        # branches prefer theirs (48 kHz, 16 bit: each converts for itself): the output was given every song resampled to it
+        tee.link(first)
         both.add_pad(Gst.GhostPad.new('sink', volume.get_static_pad('sink')))
         self._shared_volume = volume
         return both
@@ -856,6 +884,84 @@ class Player(QObject):
         stream, self._stream, self._stream_url = self._stream, None, None
         if stream is not None:
             stream.close()
+
+    def technical(self):
+        """How what plays here is decoded and given to the output, as the pipeline tells it, for the Info panel (any
+        thread): {tags: {codec, container, bitrate, encoder}, encoded, decoded, given: {rate, channels, format}, decoder, sink,
+        stream: {resolved, size, position}, processing: [...]}; what is not known left out."""
+        told = dict(processing=self._processing())
+        stream = self._stream
+        if stream is not None:
+            told['stream'] = dict(resolved=stream.resolved, size=stream.size, position=stream._position)
+        pipeline = self.pipeline
+        if pipeline is None:
+            return told
+
+        def caps_of(element, name):
+            pad = element.get_static_pad(name)
+            caps = pad.get_current_caps() if pad is not None else None
+            if caps is None or not caps.get_size():
+                return None
+            structure = caps.get_structure(0)
+            (known, rate), (known2, channels) = structure.get_int('rate'), structure.get_int('channels')
+            return dict(rate=rate if known else 0, channels=channels if known2 else 0, format=structure.get_string('format') or '')
+
+        def walk(bin_):
+            found, elements = bin_.iterate_recurse(), []
+            while True:
+                result, element = found.next()
+                if result == Gst.IteratorResult.OK:
+                    elements.append(element)
+                elif result == Gst.IteratorResult.RESYNC:
+                    found.resync()
+                    elements = []
+                else:
+                    return elements
+
+        def kind(element):
+            factory = element.get_factory()
+            return (factory.get_metadata('klass') or '') if factory is not None else ''
+
+        def named(element):
+            factory = element.get_factory()
+            return f'{factory.get_metadata("long-name")} ({factory.get_name()})'
+        tags = pipeline.emit('get-audio-tags', 0)
+        if tags is not None:
+            texts = {name: tags.get_string(tag) for name, tag in (('codec', 'audio-codec'), ('container', 'container-format'),
+                                                                  ('encoder', 'encoder'))}
+            numbers = [tags.get_uint(tag) for tag in ('nominal-bitrate', 'bitrate')]
+            told['tags'] = dict({name: value for name, (known, value) in texts.items() if known},
+                                bitrate=next((value for known, value in numbers if known and value), 0))
+        for element in walk(pipeline):
+            if 'Decoder' in kind(element) and 'Audio' in kind(element) and not isinstance(element, Gst.Bin):
+                decoded = caps_of(element, 'src')
+                if decoded is not None:
+                    told.update(decoder=named(element), encoded=caps_of(element, 'sink') or {}, decoded=decoded)
+                    break
+        else:
+            told['decoder'] = 'None needed'         # (WAV, AIFF: its samples as they are)
+        sink = self._device_sink
+        if isinstance(sink, Gst.Bin):
+            sink = next((element for element in walk(sink) if 'Sink' in kind(element) and not isinstance(element, Gst.Bin)), None)
+        if sink is not None:
+            told['sink'] = sink.get_factory().get_name()
+            told['given'] = caps_of(sink, 'sink')
+        return told
+
+    def _processing(self):
+        """What is done to the sound before the output, in words."""
+        done = []
+        if self._karaoke is not None and self._karaoke.get_property('level') > 0:
+            done.append('vocal cut')
+        if self._tone is not None:
+            done += [f'{name} {value:+.1f} dB' for name, value in (('bass', self._tone.get_property('band0')),
+                                                                   ('treble', self._tone.get_property('band2'))) if abs(value) >= 0.05]
+        if abs(self._balance) >= 0.01:
+            done.append(f'balance {abs(self._balance) * 100:.0f} % {"right" if self._balance > 0 else "left"}')
+        done += [f'{side} channel muted' for side, muted in zip(('left', 'right'), self.channel_mutes) if muted]
+        if self._extra > 0:
+            done.append(f'{self._extra:+.1f} dB over the top')
+        return done
 
     # Control
 

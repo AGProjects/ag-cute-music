@@ -812,6 +812,7 @@ class MainWindow(QMainWindow):
         self.scanner.finished.connect(self._scanned)
         self.dock = DockWindow(self)
         self.dock.undock.connect(self.undock)
+        self.dock.addAction(self.info_action)
         self._output_tooltip()          # (the dock's output too)
         self.dock.set_muted(self.player.muted)
         self.player.levels.connect(self.dock.set_levels)
@@ -1127,6 +1128,9 @@ class MainWindow(QMainWindow):
         self.now_playing.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse
                                                  | Qt.TextInteractionFlag.LinksAccessibleByMouse)
         self.now_playing.linkActivated.connect(self.show_playing_track)     # its link: track, album or artist
+        # (a menu of its own: the label's copies its links as they are written, "album")
+        self.now_playing.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.now_playing.customContextMenuRequested.connect(self._now_playing_menu)
         self.now_playing.setMinimumHeight(self.now_playing.fontMetrics().height() + 2)     # empty: the bar keeps its height
         top = QHBoxLayout()
         top.addWidget(self.now_playing, 1)
@@ -1135,7 +1139,17 @@ class MainWindow(QMainWindow):
         self.next_up.setTextInteractionFlags(Qt.TextInteractionFlag.LinksAccessibleByMouse)
         self.next_up.linkActivated.connect(lambda link: (self.tabs.setCurrentWidget(self.queue_view), self.queue_view.show_current()))
         self.next_up.setMaximumWidth(320)
+        self.next_up.setContextMenuPolicy(Qt.ContextMenuPolicy.NoContextMenu)
         top.addWidget(self.next_up)
+        self.info_button = QToolButton()            # what plays, in detail (show_info)
+        set_line_icon(self.info_button, 'info')
+        self.info_button.setIconSize(QSize(16, 16))
+        self.info_button.setAutoRaise(True)
+        self.info_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.info_button.setStyleSheet('QToolButton { border: none; padding: 0; }')
+        self.info_button.setToolTip('Info about what is playing (' + QKeySequence('Ctrl+I').toString(QKeySequence.SequenceFormat.NativeText) + ')')
+        self.info_button.clicked.connect(self.show_info)
+        top.addWidget(self.info_button)
         middle.addLayout(top)
         row = QHBoxLayout()
         self.elapsed = QLabel('0:00')
@@ -1205,6 +1219,7 @@ class MainWindow(QMainWindow):
         self.device_name.setFont(small)
         self.device_name.setTextInteractionFlags(Qt.TextInteractionFlag.LinksAccessibleByMouse)
         self.device_name.linkActivated.connect(lambda link: self._show_output_menu())
+        self.device_name.setContextMenuPolicy(Qt.ContextMenuPolicy.NoContextMenu)
         top.addWidget(self.device_name)
         row.addSpacing(18)
         volume_box = QWidget()
@@ -1335,6 +1350,9 @@ class MainWindow(QMainWindow):
         # (Qt's Ctrl is Cmd on macOS, its Meta the Control key: Cmd+Tab is the system's application switcher)
         action.setShortcut(QKeySequence('Meta+Tab' if sys.platform == 'darwin' else 'Ctrl+Tab'))
         menu.addAction('Next VU style', self.visuals.vu.next_style)
+        # what plays, in detail (playinginfo.py): Cmd+I on macOS, Ctrl+I elsewhere; pressed again, closed
+        self.info_action = menu.addAction('Info', self.show_info)
+        self.info_action.setShortcut(QKeySequence('Ctrl+I'))
         menu.addSeparator()
         # the music browser (the tabs at the left): shown or hidden by hand, or hidden by itself on the mixer while
         # nothing plays (back when leaving the mixer)
@@ -3161,6 +3179,46 @@ class MainWindow(QMainWindow):
         """The shows subscribed to here readable by the others on the LAN (sync.py GET /player/podcasts), or no more."""
         util.settings().setValue('podcasts/share', on)
         log.info(f'[podcasts] {"shared" if on else "not shared"} on the LAN')
+
+    def _now_playing_copies(self):
+        """What the play bar's title has to copy: [(label, text)]: an episode's addresses, a song's title and file."""
+        track = self.track_shown
+        if track is None:
+            return []
+        found = [('Copy', self.now_playing.selectedText())]
+        if track.get('podcast'):
+            show = self.podcasts.show(track['podcast']) or {}
+            found += [("Copy the episode's web page", track.get('link')), ("Copy the episode's audio address", track.get('stream')),
+                      ("Copy the podcast's web page", show.get('link')), ("Copy the podcast's feed address", track['podcast'])]
+        else:
+            artist = track.get('artist') or track.album_artist
+            found.append(('Copy the title', f'{artist} - {track.display_title}' if artist else track.display_title))
+            if os.path.isfile(track.path):
+                found.append(("Copy the file's path", track.path))
+        return [(label, text) for label, text in found if text]
+
+    def _now_playing_menu(self, position):
+        from PyQt6.QtWidgets import QApplication, QMenu
+        menu = QMenu(self)
+        for label, text in self._now_playing_copies():
+            menu.addAction(label, lambda text=text: QApplication.clipboard().setText(text))
+        menu.addSeparator()
+        menu.addAction(self.info_action)
+        menu.exec(self.now_playing.mapToGlobal(position))
+
+    _info_panel = None
+
+    def show_info(self):
+        """The Info panel, over the window or the dock, whichever is shown; open and in front already: closed."""
+        from cutemusic.playinginfo import InfoPanel
+        if self._info_panel is None:
+            self._info_panel = InfoPanel(self)
+            self._info_panel.addAction(self.info_action)        # (its shortcut there too: closes it)
+        panel = self._info_panel
+        if panel.isVisible() and panel.isActiveWindow():
+            panel.close()
+            return
+        util.bring_to_front(panel, self.dock if self.dock.isVisible() else self)
 
     def _show_output_menu(self, label=None):
         """The Output device menu under the output's name: filled first, so it is placed by its real size -- moved

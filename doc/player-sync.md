@@ -51,6 +51,8 @@ Port 47102 (`sync.PORT`; taken: any free one, announced). Implemented in `cutemu
 - `GET /player/podcasts` -- `{dev, name, shows: [{feed, title, author, image}]}`, the podcasts subscribed to on this
   device, for another to pick from; 403 unless shared (`podcasts/share`, apart from the control setting), 404 from older
   versions: both mean "not sharing".
+- `GET /player/info` -- `{sections: [[title, [[label, value]...]]...]}`, where the music playing comes from, its format and
+  how it is played there, for a follower's Info panel (`playinginfo.py`); file names only, no folders of that computer.
 - `GET /player/time` -- `{now}`, for the followers' clock offset.
 - `GET /player/events` -- SSE: a `state` event (everything but the queue) on each change, a `queue` event
   (`{seq, queue_seq, queue, index}`) only when the queue changed; both at once on connect; a keepalive comment

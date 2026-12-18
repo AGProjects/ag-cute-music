@@ -387,6 +387,7 @@ class DockWindow(QWidget):
         menu.addAction('Previous', self.main.previous)
         menu.addSeparator()
         menu.addAction('Next VU style', self.vu.next_style)
+        menu.addAction('Info', self.main.show_info)
         menu.addSeparator()
         menu.addAction('Undock', self.undock.emit)
         menu.addAction('Quit', self.main.close)

@@ -119,6 +119,7 @@ class Resolver(object):
 #   GET /player/position     {state, song: [library id, path there], pos}: for those playing along (together.py)
 #   GET /player/podcasts     {dev, name, shows: [{feed, title, author, image}]}: the shows subscribed to here, for the
 #                            others to pick from (podcastsview.py); 403 unless shared (Share my podcasts on the LAN)
+#   GET /player/info         {sections: [[title, [[label, value]]]]}: what plays, for a follower's Info panel (playinginfo.py)
 #   GET /player/time         {now}: for the followers' clock offset (NTP-style ping/pong)
 # Announced as _agcuteplayer._tcp (TXT: dev, name, control, version).
 
@@ -727,6 +728,13 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 self.send_header('Content-Length', str(len(body)))
                 self._headers_buffer.append(b'\r\n' + body)
                 self.flush_headers()
+            elif url.path == '/player/info':
+                from cutemusic.playinginfo import facts, played
+                known = sync.ask(facts, sync.window)
+                if known is None:
+                    self.send_error(503)
+                else:
+                    self._json(dict(sections=[] if known['following'] else played(known)))
             elif url.path == '/player/podcasts':
                 shared = sync.ask(sync.shared_podcasts) if podcasts_shared() else None
                 if not podcasts_shared():
@@ -1158,6 +1166,7 @@ class Mirror(QObject):
         self._levels_for = None
         self._levels_known = {}     # _levels_key: the levels found, the next songs' ahead
         self._levels_lock = threading.Lock()
+        self._levels_from = {}      # _levels_key: where they come from (the Info panel)
         self._levels_locks = {}     # _levels_key: looked for once at a time
         self._ahead_again = False
         self._timer = QTimer(self, interval=TICK)
@@ -1461,7 +1470,7 @@ class Mirror(QObject):
     def _find_levels(self, key, title, entry, name, address, index, ahead=False):
         """In a thread: a followed song's levels, kept; None: nobody has them. Looked for once at a time (the song
         starting while it is looked for ahead waits for that)."""
-        from cutemusic.levels import find
+        from cutemusic.levels import find, origin
         with self._levels_lock:
             lock = self._levels_locks.setdefault(key, threading.Lock())
         with lock:
@@ -1471,6 +1480,7 @@ class Mirror(QObject):
             # here or in a library on the LAN first: at once, where a phone may take half a minute to work them out
             data = find(entry, ahead=ahead, near=True) if entry is not None else None
             levels = _decode_levels(data) if data else None
+            where = origin(entry.get('path') or '') if levels is not None else None
             # the player followed, by the song's place in its queue (the same one still there)
             if levels is None and self.entry is not None and self.entry['address'] == address and self._levels_key(index) == key:
                 said, started = title + (' (next)' if ahead else ''), time.time()
@@ -1480,6 +1490,7 @@ class Mirror(QObject):
                         if response.headers.get('Content-Encoding') == 'gzip':
                             data = gzip.decompress(data)
                     levels = _decode_levels(data)
+                    where = f'From {name}, which plays it'
                     log.info(f'[levels] {said}: {"from" if levels else "not readable, from"} {name}, '
                              f'{time.time() - started:.1f} s')
                 except Exception as e:
@@ -1487,14 +1498,23 @@ class Mirror(QObject):
             if levels is None and entry is not None:
                 data = find(entry, ahead=ahead)
                 levels = _decode_levels(data) if data else None
+                where = origin(entry.get('path') or '')
             if levels is not None and key is not None:
                 with self._levels_lock:
-                    self._levels_known[key] = levels
+                    self._levels_known[key], self._levels_from[key] = levels, where
                     while len(self._levels_known) > self.LEVELS_KEPT:
                         oldest = next(iter(self._levels_known))
                         del self._levels_known[oldest]
+                        self._levels_from.pop(oldest, None)
                         self._levels_locks.pop(oldest, None)
             return levels
+
+    def levels_told(self):
+        """Where the meters' levels come from, for the Info panel."""
+        if self._levels is None:
+            return 'None: nobody on the LAN has them yet (the meters are dead)'
+        key = self._levels_key(self._state.get('index', -1))
+        return self._levels_from.get(key) or 'Found on the LAN'
 
     def _look_ahead_again(self):
         """Near the end of a song: the next ones' levels not found when it started, once more."""

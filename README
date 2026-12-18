@@ -136,6 +136,8 @@ Also
   clipping included), bass, treble and balance (equalizer-3bands, audiopanorama), kept in the settings.
 - Lava lamp (a VU meter style): the wax heated, rising and sinking, faster with the music's loudness, swelling with its bass;
   a click changes its colours.
+- Info (Ctrl+I; Cmd+I on macOS; the (i) in the play bar): what plays, in detail: where it comes from, its codec and rates,
+  its decoder, what the output is given, where the meters' levels, the cover and the lyrics come from.
 - Playlists: .m3u8 in ~/.ag-cute-music/playlists, plus those in the music folder; File -> Import playlists...
   takes .m3u/.pls files or the Library.xml exported by iTunes / Music.
 - Resumes where it was left (queue, track, position), paused. Gapless.

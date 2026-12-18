@@ -271,8 +271,15 @@ SOURCE_TIMEOUT = 30     # s: where the song comes from (it may have to work them
 NEAR_TIMEOUT = 5        # s: a library, when the player followed can be asked too
 OTHERS_TIMEOUT = 15     # s: each of the others asked
 
+_origins = {}           # path: where its levels were found last, as logged (the Info panel: playinginfo.py)
 _finding = {}           # path: [its lock, how many use it] (the song before it getting them ahead, and the song itself)
 _finding_lock = threading.Lock()
+
+
+def origin(path):
+    """Where the levels of the song at path were found, for the Info panel."""
+    where = _origins.get(path)
+    return where[0].upper() + where[1:] if where else 'Worked out from the song'
 
 
 def _received_path(entry):
@@ -356,6 +363,10 @@ def _find(entry, path, ahead, near):
     name = os.path.basename(path) + (' (next)' if ahead else '')
 
     def found(where):
+        _origins.pop(path, None)
+        _origins[path] = where
+        while len(_origins) > 100:
+            _origins.pop(next(iter(_origins)), None)
         log.info(f'[levels] {name}: {where}, {time.monotonic() - started:.1f} s')
 
     # here: the song's file, else the same song in the library
