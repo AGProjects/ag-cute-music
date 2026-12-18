@@ -19,6 +19,7 @@ import { Cover } from './Cover';
 import { Icon } from './icons';
 import { useLiveLevels } from './levels';
 import { useMeter } from './meter';
+import { isPodcast } from './episodes';
 import { QueuedTrack, libraryOf } from './player';
 import { LyricsStrip, useLyrics } from './LyricsStrip';
 import { isLocal } from './local';
@@ -101,6 +102,11 @@ function sourceOf(track: QueuedTrack | undefined): string | undefined {
   const library = libraryOf(track);
   const url = typeof track.url === 'string' ? track.url : '';
   const origin = url.match(/^https?:\/\/[^/?#]+/)?.[0];
+  if (isPodcast(library)) {
+    return origin
+      ? `Podcast · ${origin.replace(/^https?:\/\//, '')}`
+      : 'Podcast · downloaded';
+  }
   if (!origin) {
     if (isLocal(library) && Platform.OS === 'ios') {
       return library!.name; // the Music app, the app's folder, the folder picked

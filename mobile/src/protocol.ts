@@ -15,6 +15,7 @@
 
 import { NativeModules, Platform } from 'react-native';
 
+import { episodeCover, episodeUrl, isPodcast } from './episodes';
 import { isLocal, localLyrics, localUrl } from './local';
 import { settings } from './settings';
 import { savedCover, savedEntry, savedLyrics, savedUrl } from './saved';
@@ -88,6 +89,13 @@ export type Track = {
   // shown in another library than its own (this device's voice memos in a LAN library: App.tsx withMemos): its
   // own, where it is played, covered and referred to from
   origin?: Library;
+  // a podcast's episode (podcasts.ts): its show's feed, its address, its picture, when it came out (ms), its notes
+  podcast?: string;
+  stream?: string;
+  image?: string;
+  published?: number;
+  description?: string;
+  link?: string;
 };
 
 export type Library = {
@@ -96,7 +104,8 @@ export type Library = {
   address: string; // http://host:port
   endpoints: string[];
   tracks: Track[];
-  kind?: 'remote' | 'local' | 'saved'; // on the LAN (the default), the phone's own (local.ts), or saved from a LAN one (saved.ts)
+  // on the LAN (the default), the phone's own (local.ts), saved from a LAN one (saved.ts), or the podcasts (episodes.ts)
+  kind?: 'remote' | 'local' | 'saved' | 'podcast';
   public?: string[]; // its addresses away from home
   lan?: string; // reached through a public address: its address on the LAN
   lanUrls?: string[]; // its addresses on the LAN, as it tells them (once this phone is allowed)
@@ -477,6 +486,9 @@ export function fileUrl(library: Library, rel: string): string {
     const track = trackOf(library, rel);
     return track ? localUrl(track) : '';
   }
+  if (isPodcast(library)) {
+    return episodeUrl(rel);
+  }
   // saved on the phone: played from there (the saved library's songs, and a LAN library's saved ones)
   const saved = savedUrl(savedId(library), rel);
   if (saved || library.kind === 'saved') {
@@ -494,10 +506,12 @@ export function fileUrl(library: Library, rel: string): string {
 }
 
 export const coverUrl = (library: Library, rel: string) =>
-  savedCover(savedId(library), rel) ||
-  (library.endpoints.includes('cover')
-    ? query(library.address, 'cover', rel)
-    : null);
+  isPodcast(library)
+    ? episodeCover(rel)
+    : savedCover(savedId(library), rel) ||
+      (library.endpoints.includes('cover')
+        ? query(library.address, 'cover', rel)
+        : null);
 
 export async function extras(library: Library, rel: string): Promise<string[]> {
   try {
@@ -524,6 +538,9 @@ export async function folderCover(
   library: Library,
   rel: string,
 ): Promise<string | null> {
+  if (isPodcast(library)) {
+    return null;
+  }
   const folder = rel.includes('/') ? rel.slice(0, rel.lastIndexOf('/')) : '';
   const images = (await extras(library, rel)).filter(
     path =>
@@ -544,6 +561,9 @@ export async function lyrics(
   library: Library,
   rel: string,
 ): Promise<string | null> {
+  if (isPodcast(library)) {
+    return null;
+  }
   if (isLocal(library)) {
     const track = trackOf(library, rel);
     return track ? localLyrics(track) : null;
@@ -594,6 +614,9 @@ export async function fileInfo(
   const native = NativeModules.MediaLibrary;
   if (/^(content|file|ipod-library):/.test(url)) {
     return native?.info ? native.info(url).catch(() => null) : null;
+  }
+  if (isPodcast(library)) {
+    return null; // (streamed: nothing told of it but its kind)
   }
   // (asked even when /info did not list it: a library updated since it was opened has it; an older one says 404)
   try {

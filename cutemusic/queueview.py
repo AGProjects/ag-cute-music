@@ -95,7 +95,7 @@ class QueueView(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(6, 6, 0, 6)
         self.tree = _Tree()
-        self.tree.setHeaderLabels(['#', 'Track', 'Time', 'When', ''])
+        self.tree.setHeaderLabels(['#', 'Track', 'Duration', 'When', ''])
         self._header_icon()
         self.tree.setRootIsDecorated(False)
         self.tree.setUniformRowHeights(True)

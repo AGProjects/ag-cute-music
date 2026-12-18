@@ -26,6 +26,10 @@ State, versioned with a `seq` the owner increments on every change:
   `fp` is the tag fingerprint used for duplicates (artist/album/title/duration). Each device resolves a ref by
   `library_id`+`rel` if it has that library, else by `fp`. Unresolvable items show greyed out, "not available
   here". This is the "library available on all of them" condition, checked per track.
+- A podcast's episode: `{library_id: 'podcast-feeds', rel: '<show>/<episode>', podcast: {podcast: feed, stream, published,
+  image, link}, fp, tags}` (`podcasts.episode_ref`): resolved anywhere, its show subscribed to or not, and streamed from
+  `stream` by whoever plays it. For a player that does not know these, `/queue/podcast-feeds/file` answers with a
+  redirect there.
 - Position: no ticks. The owner sends an anchor and followers extrapolate. A remote measures the clock offset on
   connect with ping/pong (NTP-style, 3 samples, keep the lowest RTT). Play bar, lyrics and VU meter run from local
   time; the VU meter on a remote uses precomputed levels (`cutemusic.levels.levels(path)`, as `/levels` on the
@@ -44,6 +48,9 @@ Port 47102 (`sync.PORT`; taken: any free one, announced). Implemented in `cutemu
 
 - `GET /player/state` -- snapshot. The queue is sent as refs in play order (shuffle already applied), `index` the
   position in it; `queue_seq` is raised only when the queue changes.
+- `GET /player/podcasts` -- `{dev, name, shows: [{feed, title, author, image}]}`, the podcasts subscribed to on this
+  device, for another to pick from; 403 unless shared (`podcasts/share`, apart from the control setting), 404 from older
+  versions: both mean "not sharing".
 - `GET /player/time` -- `{now}`, for the followers' clock offset.
 - `GET /player/events` -- SSE: a `state` event (everything but the queue) on each change, a `queue` event
   (`{seq, queue_seq, queue, index}`) only when the queue changed; both at once on connect; a keepalive comment

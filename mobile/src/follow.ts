@@ -470,6 +470,18 @@ export function musicAppOnly() {
   );
 }
 
+// A podcast's episode: no library another player knows it by
+export function podcastsHereOnly() {
+  ui('podcasts here only', followedName());
+  showActions(
+    'Not on the other player',
+    [{ text: 'OK', onPress: () => {} }],
+    `Podcasts play on this phone only, for now: stop following ${
+      followedName() || 'the other player'
+    } to play them here`,
+  );
+}
+
 // refs, and the source when some are this phone's own (the followed player fetches them from here)
 export async function offer(
   library: Library | undefined,

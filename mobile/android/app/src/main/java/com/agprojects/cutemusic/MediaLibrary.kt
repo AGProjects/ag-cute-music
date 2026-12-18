@@ -33,6 +33,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.nio.ByteOrder
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import kotlin.math.PI
 import kotlin.math.ceil
@@ -53,6 +54,7 @@ class MediaLibraryModule(private val context: ReactApplicationContext) : ReactCo
 
     // two songs analysed at a time (one skipped to does not wait for the one before); the queries and covers beside
     private val analyser = Executors.newFixedThreadPool(2)
+    private val streamer = Executors.newFixedThreadPool(2)          // the podcasts' episodes (long ones, from the network)
     private val analysing = ConcurrentHashMap<String, Levels>()     // by song: told while it goes on (levelsSoFar)
     private val worker = Executors.newFixedThreadPool(2)
 
@@ -392,15 +394,37 @@ class MediaLibraryModule(private val context: ReactApplicationContext) : ReactCo
     // A song's levels (JSON, as GET /levels): worked out once, then from the cache
     @ReactMethod
     fun levels(id: Double, modified: Double, promise: Promise) {
-        val key = "${id.toLong()}-${modified.toLong()}"
-        analyser.execute {
+        workOut(analyser, "${id.toLong()}-${modified.toLong()}", uri(id.toLong()), promise)
+    }
+
+    // A podcast's episode (src/podcasts.ts), not in the media index: its levels by its address, https://... (streamed)
+    // or file://... (downloaded), kept by key; with levelsOfSoFar. levelsOfStop: one no longer played, the rest not read
+    @ReactMethod
+    fun levelsOf(address: String, key: String, promise: Promise) {
+        workOut(streamer, key, Uri.parse(address), promise)
+    }
+
+    @ReactMethod
+    fun levelsOfSoFar(key: String, from: Double, promise: Promise) {
+        promise.resolve(analysing[key]?.soFar(from.toInt())?.toString())
+    }
+
+    @ReactMethod
+    fun levelsOfStop(key: String, promise: Promise) {
+        val levels = analysing[key]
+        levels?.stopped = true
+        promise.resolve(levels != null)
+    }
+
+    private fun workOut(pool: ExecutorService, key: String, source: Uri, promise: Promise) {
+        pool.execute {
             try {
                 val file = File(context.cacheDir, "levels/$key.json")
                 if (file.exists()) {
                     promise.resolve(file.readText())
                     return@execute
                 }
-                val mine = Levels(context, uri(id.toLong()))
+                val mine = Levels(context, source)
                 val levels = analysing.putIfAbsent(key, mine) ?: mine
                 synchronized(levels) {          // (asked twice: the second waits, then reads the file)
                     if (!file.exists()) {
@@ -417,7 +441,7 @@ class MediaLibraryModule(private val context: ReactApplicationContext) : ReactCo
                 analysing.remove(key, levels)
                 promise.resolve(file.readText())
             } catch (e: Exception) {
-                android.util.Log.w("CuteMusic", "levels of ${id.toLong()} failed", e)
+                android.util.Log.w("CuteMusic", "levels of $key failed", e)
                 promise.reject("levels", e.message ?: e.javaClass.simpleName, e)
             }
         }
@@ -432,6 +456,7 @@ class MediaLibraryModule(private val context: ReactApplicationContext) : ReactCo
 
     override fun invalidate() {
         analyser.shutdownNow()
+        streamer.shutdownNow()
         worker.shutdownNow()
         super.invalidate()
     }
@@ -450,6 +475,8 @@ private class Levels(private val context: ReactApplicationContext, private val u
         const val FLOOR = -60.0
         const val SPECTRUM_FLOOR = -90.0
     }
+
+    @Volatile var stopped = false       // (levelsOfStop)
 
     private val rms = java.io.ByteArrayOutputStream()
     private val peak = java.io.ByteArrayOutputStream()
@@ -480,7 +507,8 @@ private class Levels(private val context: ReactApplicationContext, private val u
 
     fun analyse(): JSONObject {
         val extractor = MediaExtractor()
-        extractor.setDataSource(context, uri, null)
+        if (uri.scheme == "http" || uri.scheme == "https") extractor.setDataSource(uri.toString())
+        else extractor.setDataSource(context, uri, null)
         var track = -1
         var format: MediaFormat? = null
         for (index in 0 until extractor.trackCount) {
@@ -503,7 +531,7 @@ private class Levels(private val context: ReactApplicationContext, private val u
         var outputDone = false
         try {
             while (!outputDone) {
-                if (Thread.currentThread().isInterrupted) throw InterruptedException()
+                if (stopped || Thread.currentThread().isInterrupted) throw InterruptedException("stopped")
                 // every buffer the codec has free filled, so it decodes on while the samples are worked out (one at a
                 // time, it waited for each: many times slower)
                 while (!inputDone) {

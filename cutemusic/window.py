@@ -383,6 +383,15 @@ class MainWindow(QMainWindow):
         from cutemusic.playlists import PlaylistView
         self.playlist_view = PlaylistView()
         self.tabs.addTab(self.playlist_view, 'Playlists')
+        # podcasts (podcasts.py): the shows subscribed to, others searched for; their episodes streamed
+        from cutemusic.podcasts import Podcasts
+        from cutemusic.podcastsview import PodcastsView
+        self.podcasts = Podcasts(self)
+        self.podcasts_view = PodcastsView(self.podcasts, self.positions)
+        self.podcasts_view.discovery = self.player_discovery        # (Find on my LAN...)
+        self.tabs.insertTab(1, self.podcasts_view, 'Podcasts')      # (after the Library)
+        self.player.stream_of = lambda path: next((track['stream'] for track in self.queue.tracks if track.get('stream')
+                                                   and os.path.normpath(track.path) == os.path.normpath(path)), None)
         # × at the right end of the tabs: the browser closed (the Browser pill brings it back)
         close = QToolButton()
         close.setText('\u00d7')
@@ -500,6 +509,7 @@ class MainWindow(QMainWindow):
         self.browser.font_changed.connect(self._list_font_changed)
         self.browser.source.chosen.connect(self._show_library)
         self.browser.source.connect_to.connect(self._libraries_dialog)
+        self.browser.source.podcasts.connect(self._show_podcasts)
         self.browser.source.reread.connect(lambda: self.remote is not None and not self.remote.get('web')
                                            and self._show_library(dict(self.remote, address=self.remote.get('lan') or self.remote['address'])))
         self.browser.copy_local.connect(self._copy_local)
@@ -513,6 +523,9 @@ class MainWindow(QMainWindow):
         from cutemusic.transcribequeue import TranscribeQueue
         self.transcriptions = TranscribeQueue(self)     # (File -> Transcriptions...: its window)
         self.transcriptions.done.connect(self._transcribed)
+        self.transcriptions.lines.connect(self._show_lines)     # (its lines so far followed while it goes on)
+        from cutemusic import visuals
+        visuals.partial_lyrics = self.transcriptions.partial_lrc
         self._transcribe_window = None
         QTimer.singleShot(5000, self._offer_transcriptions)     # (some not finished at the last quit: resumed)
         self.browser.may_add = lambda: ((self.remote is None and self.web_token is None and bool(self.root)) or
@@ -539,6 +552,13 @@ class MainWindow(QMainWindow):
         self.history_view.show.connect(self.show_track_in_library)
         self.playlist_view.play.connect(self.play_tracks)
         self.playlist_view.enqueue.connect(self._enqueue)
+        self.podcasts_view.play.connect(self.play_tracks)
+        self.podcasts_view.play_now.connect(self._play_now)
+        self.podcasts_view.queue.connect(self._enqueue)
+        self.podcasts_view.selected.connect(self._podcast_picked)
+        self.podcasts_view.transcribe.connect(self.transcribe_tracks)
+        self.podcasts.cover.connect(self._podcast_cover)
+        QTimer.singleShot(10000, self.podcasts.refresh)         # (then every hour)
         self.browser.fill_playlist_menu = self._fill_playlist_menu
         self.browser.make_negatives = self.make_negatives
         self.browser.negatives_menu = self._negatives_menu
@@ -1283,6 +1303,11 @@ class MainWindow(QMainWindow):
         action.setCheckable(True)
         action.setChecked(util.settings().value('sync/control', False, type=bool))
         action.toggled.connect(self._control_toggled)
+        self.share_podcasts_action = menu.addAction('Share my podcasts on the LAN')
+        self.share_podcasts_action.setCheckable(True)
+        self.share_podcasts_action.setChecked(util.settings().value('podcasts/share', False, type=bool))
+        self.share_podcasts_action.toggled.connect(self._share_podcasts_toggled)
+        self.podcasts_view.share_action = self.share_podcasts_action
         menu.addSeparator()
         self.output_menu = menu.addMenu('Output device')
         self.output_menu.aboutToShow.connect(self._fill_output_menu)
@@ -1542,7 +1567,7 @@ class MainWindow(QMainWindow):
 
     def resolve_ref(self, ref):
         """The track a ref names on this computer (its library, else the library on the LAN last read), or None."""
-        return self._refs().resolve(ref)
+        return self.podcasts.resolve(ref) or self._refs().resolve(ref)      # (a podcast's episode: streamed)
 
     @staticmethod
     def _at_source(track, endpoint):
@@ -1808,10 +1833,20 @@ class MainWindow(QMainWindow):
     def _transcribed(self, track):
         """One saved: its lyrics (its transcript) shown, when it plays."""
         self.browser.status.setText(f'Transcribed: {track.display_title}')
+        self._show_lines(track)
+
+    def _show_lines(self, track):
+        """What is transcribed of track, all or so far: shown, when it is the one shown."""
         shown = self.track_shown
         if shown is not None and shown.path == track.path:
-            self.visuals.show_track(shown)
-            self.dock.show_track(shown)
+            self.visuals.lyrics_added(shown, self._position_seconds, self._duration)
+            self.dock.lyrics.show_track(shown)
+            self.dock._arrange()
+            self.dock.lyrics.set_position(self._position_seconds, self._duration)
+        # an episode still streamed: on from the file fetched for it, which the transcript's times are of
+        current = self.queue.current
+        if current is not None and current.path == track.path and self.player.streaming and not self.mirror.active:
+            self.player.play_file(current.path, start=self._position_seconds, paused=self.player.state == 'paused')
 
     def _export_transcript(self, track):
         """Lyrics -> Export transcript...: the memo's transcript saved where asked, as text with times, plain text or
@@ -2590,13 +2625,20 @@ class MainWindow(QMainWindow):
             start = self.positions.get(track)
             log.info(f'[player] {track.display_title}: on from where it was left, {start:.0f} s')
             self.browser.status.setText(f'{track.display_title}: on from {_duration(start)}, where it was left')
-        log.info(f'[player] {track.path}' + (f' from {start:.1f} s' if start else '') + (' (paused)' if paused else ''))
+        log.info(f'[player] {self._said_where(track)}' + (f' from {start:.1f} s' if start else '') + (' (paused)' if paused else ''))
         self.player.play_file(track.path, start=start, paused=paused)
         self._update_track(track)
         if start:
             self._position_seconds = start
         self._prepare_next()
         self._played(track, start)
+
+    @staticmethod
+    def _said_where(track):
+        """What a song is played from, for the log: its file; an episode not fetched: its title and whole address."""
+        if track.get('stream') and not os.path.exists(track.path):
+            return f'{track.display_title} ({track.get("album")}), streamed from {track["stream"]}'
+        return track.path
 
     def _played(self, track, start=0.0):
         from cutemusic.history import log_play
@@ -3114,6 +3156,11 @@ class MainWindow(QMainWindow):
         log.info(f'[sync] control from the LAN {"allowed" if on else "not allowed"}')
         self.player_sync.control_changed()
         self.auto_follow.update()
+
+    def _share_podcasts_toggled(self, on):
+        """The shows subscribed to here readable by the others on the LAN (sync.py GET /player/podcasts), or no more."""
+        util.settings().setValue('podcasts/share', on)
+        log.info(f'[podcasts] {"shared" if on else "not shared"} on the LAN')
 
     def _show_output_menu(self, label=None):
         """The Output device menu under the output's name: filled first, so it is placed by its real size -- moved
@@ -3653,7 +3700,8 @@ class MainWindow(QMainWindow):
                              if track.get('library') and track.get('remote') and '/queue/' not in track['remote']}
         import threading
         from cutemusic.sync import send_command
-        log.info(f'[sync] {op} {len(refs)} tracks sent to {entry["name"]}')
+        log.info(f'[sync] {op} {len(refs)} tracks sent to {entry["name"]}'
+                 + ''.join(f'\n  {track.display_title}: {track["stream"]}' for track in tracks if track.get('stream')))
 
         def send():
             answer = send_command(entry['address'], dict(args, op=op, refs=refs), timeout=15)
@@ -3665,6 +3713,8 @@ class MainWindow(QMainWindow):
             else:
                 text = f'Sent to {entry["name"]}'
             util.call_in_gui_thread(self.browser.status.setText, text)
+            if any(track.get('stream') for track in tracks):        # (the Podcasts tab has a line of its own)
+                util.call_in_gui_thread(self.podcasts_view.say, text)
             log.info(f'[sync] {text}')
         threading.Thread(target=send, name='tracks sent', daemon=True).start()
         return True
@@ -3776,6 +3826,7 @@ class MainWindow(QMainWindow):
             if current is not None and not current.get('duration'):
                 current['duration'] = duration      # the tags had none
         self.positions.note(self.queue.current, seconds, duration or self._duration)
+        self.podcasts.note(self.queue.current, seconds, duration or self._duration)
         if time.monotonic() - self._saved_at > 10:
             self._save_queue()
         self._show_position(seconds)
@@ -3809,6 +3860,9 @@ class MainWindow(QMainWindow):
         if hasattr(self, 'playlist_view'):
             self.playlist_view.tree.setFont(font)
             self.playlist_view.refresh()
+        if hasattr(self, 'podcasts_view'):
+            self.podcasts_view.tree.setFont(font)
+            self.podcasts_view.refresh()
 
     def _hang_up(self, target):
         """HANG UP: silence to Blink at once, whatever Blink does (a call it does not end, a request it does not get),
@@ -5104,7 +5158,9 @@ class MainWindow(QMainWindow):
                 if '/queue/' not in track['remote']:        # (a player that handed over has no covers)
                     entry.update(cover=self._at_source(track, 'cover'))
             elif not os.path.exists(track.path):
-                continue
+                if not track.get('stream'):
+                    continue
+                entry.update(url=track['stream'], cover=track.get('image') or None)     # (the room streams it itself)
             entries.append(entry)
         return entries
 
@@ -5207,6 +5263,9 @@ class MainWindow(QMainWindow):
         hides it."""
         if track is None:
             return
+        if track.get('podcast'):
+            self._show_podcasts(track)
+            return
         self.tabs.setCurrentWidget(self.browser)
         if not self._select_in_browser(track, level) and self.browser.has_filters():
             self.browser.clear_filters()
@@ -5220,6 +5279,9 @@ class MainWindow(QMainWindow):
         track = (getattr(self, '_now_playing_shown', None) or (None,))[0] or self.queue.current
         if track is None:
             return
+        if track.get('podcast'):
+            self._show_podcasts(track)
+            return
         self.tabs.setCurrentWidget(self.browser)
         if level not in ('track', 'album', 'artist'):
             level = 'track'
@@ -5227,6 +5289,25 @@ class MainWindow(QMainWindow):
             self.browser.clear_filters()
             self._select_in_browser(track, level)
         self.browser.tree.setFocus()
+
+    def _show_podcasts(self, track=None):
+        """The Podcasts tab, on an episode when one is given."""
+        self.tabs.setCurrentWidget(self.podcasts_view)
+        if track is not None:
+            self.podcasts_view.show_track(track)
+
+    _podcast_shown = None       # (track, captions): the show or episode picked, in the cover view until a track plays
+
+    def _podcast_picked(self, track, lines):
+        self._podcast_shown = (track, lines)
+        self.visuals.cover.show_track(track, lines)
+        self.podcasts.want_cover(track)
+
+    def _podcast_cover(self, path):
+        """A picture has come: shown for what plays, and for what is picked."""
+        self._online_found(path)
+        if self._podcast_shown is not None and self._podcast_shown[0].path == path:
+            self.visuals.cover.show_track(*self._podcast_shown)
 
     def _select_in_browser(self, track, level):
         """track selected in the library shown; not there by its file (another copy: the LAN's, the followed
@@ -5242,12 +5323,16 @@ class MainWindow(QMainWindow):
         return same is not None and self.browser.select_track(same, level)
 
     def _update_track(self, track, ended=False, lyrics=True):
+        self._podcast_shown = None
         self.visuals.show_track(track)
         if lyrics and self._is_negative(track):        # a negative: the lyrics to sing along (not on a switch)
             self.visuals.show_page(next(i for i, (key, label) in enumerate(PAGES) if key == 'lyrics'))
         self._update_version_button(track)
         self.dock.show_track(track)
-        self.online.want(track)
+        if track is not None and track.get('podcast'):      # (its show's cover; no song's lyrics for it)
+            self.podcasts.want_cover(track)
+        else:
+            self.online.want(track)
         self._show_next_up(self.queue.peek(1))
         self._duration = (track.get('duration') or 0.0) if track else 0.0
         self._position_seconds = 0.0
@@ -5336,7 +5421,8 @@ class MainWindow(QMainWindow):
         if not isinstance(state, dict) or not self.queue.restore(state):
             return False
         track = self.queue.current
-        if not os.path.exists(track.path):
+        streamed = bool(track.get('stream')) and not os.path.exists(track.path)
+        if not os.path.exists(track.path) and not streamed:
             self.queue.set([], -1)
             return False
         seconds = float(state.get('seconds') or 0)
@@ -5346,7 +5432,10 @@ class MainWindow(QMainWindow):
         self._position_seconds = seconds
         self._reveal = track        # shown in the library once it is there (the scan may still be going)
         self._reveal_track()
-        self.player.play_file(track.path, seconds, paused=not play)
+        if streamed and not play:       # a podcast: nothing fetched until Play (_play_current starts it there)
+            self._start_at = (track.path, seconds, False)
+        else:
+            self.player.play_file(track.path, seconds, paused=not play)
         self._prepare_next()
         self._position(seconds, track.get('duration') or 0)
         log.info(f'[queue] resumed at {track.path}, {seconds:.0f} s')

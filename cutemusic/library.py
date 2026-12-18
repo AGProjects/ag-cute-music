@@ -498,7 +498,12 @@ def _folder_image(directory, names):
 
 def read_cover(track):
     """(image data or None, image path or None): the cover in the file, else cover.jpg and the like next to it,
-    else the only image in its folder, else one looked up online."""
+    else the only image in its folder, else one looked up online. A podcast's episode: its own, else its show's."""
+    if track.get('podcast'):
+        from cutemusic.podcasts import cover_of
+        path = cover_of(track)
+        if path is not None:
+            return None, path
     data = _embedded_cover(track.path)
     if data:
         return data, None

@@ -550,7 +550,8 @@ class Together(QObject):
             places[1] = 0
         for place in places:
             item = queue[place] if 0 <= place < len(queue) else None
-            if not isinstance(item, dict) or not item.get('rel'):
+            if not isinstance(item, dict) or not item.get('rel') or item.get('podcast'):      # (streamed, its
+                # advertisements not the same for each who asks: not in sync)
                 continue
             song = (item.get('library_id'), item.get('rel'))
             if before is not None:

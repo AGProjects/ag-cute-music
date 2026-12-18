@@ -290,7 +290,7 @@ class PlaylistView(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(6, 6, 0, 6)
         self.tree = _Tree()
-        self.tree.setHeaderLabels(['Playlist / song', 'Time'])
+        self.tree.setHeaderLabels(['Playlist / song', 'Duration'])
         self.tree.setUniformRowHeights(True)
         self.tree.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.tree.setDragDropMode(QAbstractItemView.DragDropMode.DragDrop)

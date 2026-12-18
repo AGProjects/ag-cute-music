@@ -13,11 +13,38 @@ import {
   resume,
   seek,
 } from './player';
+import { PODCASTS } from './episodes';
+import { goOn, notePosition } from './podcasts';
 import { sonosPause, sonosResume, sonosRoom } from './sonos';
 import { deviceName } from './protocol';
 import { fileInfo, formatFileInfo } from './protocol';
 
 export default async function PlaybackService() {
+  // a podcast's episode: on from where it was left when it starts, where it is kept as it plays
+  let episode: { rel: string; index?: number; since: number } | null = null;
+  TrackPlayer.addEventListener(Event.PlaybackActiveTrackChanged, event => {
+    const track = event.track as QueuedTrack | undefined;
+    episode =
+      track?.library === PODCASTS
+        ? { rel: track.rel, index: event.index, since: Date.now() }
+        : null;
+    if (episode && !sonosRoom()) {
+      goOn(episode.rel).catch(e =>
+        console.warn(`[podcasts] not gone on: ${e?.message || e}`),
+      );
+    }
+  });
+  TrackPlayer.addEventListener(Event.PlaybackProgressUpdated, event => {
+    // (its first seconds: the player may still tell the place of the one before)
+    if (
+      episode &&
+      event.track === episode.index &&
+      Date.now() - episode.since > 3000 &&
+      !sonosRoom()
+    ) {
+      notePosition(episode.rel, event.position, event.duration);
+    }
+  });
   // (a Sonos room plays: the lock screen's buttons are its remote, sonos.ts)
   TrackPlayer.addEventListener(Event.RemotePlay, () =>
     sonosRoom() ? sonosResume() : resume(),

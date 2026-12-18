@@ -64,6 +64,14 @@ import {
   savedLibrary,
 } from './src/saved';
 import { HistoryView } from './src/HistoryView';
+import { PodcastsView, ShowEpisode } from './src/PodcastsView';
+import { PODCASTS, isPodcast } from './src/episodes';
+import {
+  download,
+  removeDownload,
+  startPodcasts,
+  useDownload,
+} from './src/podcasts';
 import { ActionSheetHost, showActions } from './src/ActionSheet';
 import {
   AboutHost,
@@ -135,9 +143,10 @@ import { lanFresh, useLan } from './src/network';
 import { startUpdater } from './src/updater';
 import { Prompt, RecorderView } from './src/RecorderView';
 
-type Tab = 'library' | 'queue' | 'history';
+type Tab = 'library' | 'podcasts' | 'queue' | 'history';
 const TABS: [Tab, string][] = [
   ['library', 'Library'],
+  ['podcasts', 'Podcasts'],
   ['queue', 'Queue'],
   ['history', 'History'],
 ];
@@ -261,6 +270,7 @@ function Main() {
   const [picking, setPicking] = useState(false);
   const [view, setView] = useState<'player' | 'browser'>('player');
   const [reveal, setReveal] = useState<Reveal | undefined>(); // the play bar's Artist / Album / Year / Song
+  const [episode, setEpisode] = useState<ShowEpisode | undefined>(); // the song menu's Show in Podcasts
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [recorderOpen, setRecorderOpen] = useState(false); // the menu's Recorder…
   const [myName, setMyName] = useState(''); // Settings…: the recordings' artist
@@ -470,6 +480,7 @@ function Main() {
 
   // updates from the download server (the APK installed by hand: src/updater.ts)
   useEffect(() => startUpdater(), []);
+  useEffect(() => startPodcasts(), []);
   // libraries are no longer turned off (Libraries: the radio alone): any left off from before, on again
   useEffect(() => {
     (async () => {
@@ -600,6 +611,7 @@ function Main() {
   // app's alone. A recording of the Recorder's (the phone's My Memos) can be deleted there.
   const song = active?.source;
   const songLibrary = libraryOf(active);
+  const downloadedSong = useDownload(song?.rel); // (a podcast's episode)
   const [memo, setMemo] = useState<Recording | null>(null);
   useEffect(() => {
     let live = true;
@@ -902,7 +914,24 @@ function Main() {
         },
       });
     }
-    if (songLibrary && songLibrary.kind !== 'local') {
+    if (isPodcast(songLibrary)) {
+      songItems.push(
+        {
+          text: 'Show in Podcasts',
+          onPress: () => {
+            ui('reveal', `episode: ${song.title}`);
+            setEpisode({ track: song, seq: Date.now() });
+            setTab('podcasts');
+            setView('browser');
+          },
+        },
+        {
+          text: downloadedSong ? 'Remove the download' : 'Download',
+          onPress: () =>
+            downloadedSong ? removeDownload(song) : download([song]),
+        },
+      );
+    } else if (songLibrary && songLibrary.kind !== 'local') {
       const saveId =
         songLibrary.kind === 'saved' ? songLibrary.savedFrom! : songLibrary.id;
       const saved = savedCount(saveId, [song]) > 0;
@@ -1027,7 +1056,7 @@ function Main() {
             <Text
               style={{
                 color: tab === key ? palette.text : palette.dim,
-                fontSize: 15,
+                fontSize: 14,
                 fontWeight: tab === key ? '600' : '400',
               }}
             >
@@ -1059,7 +1088,12 @@ function Main() {
           <Text style={{ color: palette.dim }}>›</Text>
         </Pressable>
       )}
-      {tab === 'queue' ? (
+      {tab === 'podcasts' ? (
+        <PodcastsView
+          playingRel={active?.library === PODCASTS ? active.rel : undefined}
+          reveal={episode}
+        />
+      ) : tab === 'queue' ? (
         <QueueView />
       ) : tab === 'history' ? (
         <HistoryView />
@@ -1445,7 +1479,7 @@ const styles = StyleSheet.create({
   },
   tab: {
     flexShrink: 0,
-    paddingHorizontal: 9,
+    paddingHorizontal: 7,
     paddingVertical: 10,
     borderBottomWidth: 2,
     borderBottomColor: 'transparent',

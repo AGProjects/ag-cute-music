@@ -22,6 +22,12 @@ phone (MediaCodec + an FFT, MediaLibrary.kt), for a LAN library's by the library
 GStreamer), both kept in a cache. A library from an older AG CuteMusic plays, without levels,
 covers from the tags or the lyrics in the tags.
 
+Podcasts (src/podcasts.ts, PodcastsView.tsx, episodes.ts): the Podcasts tab, as the desktop's: searched by name, or a
+link pasted (Spotify's, Apple Podcasts', a feed's address); subscribed to, starred (on top); streamed, or downloaded (a
+long press); on from where each was left. Kept on this phone (.podcasts in the app's documents), not shared with the
+desktop. The meters: on Android worked out from the stream as it plays, on Wi-Fi only (the episode read twice), or from
+the download; on iOS from the download. Not played on a player followed. Tests: npx jest podcasts
+
 Building
 --------
 

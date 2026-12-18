@@ -52,7 +52,11 @@ TAGS = ('title', 'artist', 'albumartist', 'album', 'genres', 'year', 'track', 'd
 def ref(track, root=None):
     """The ref of track: a remote one's library (fetch_library tags it), else this device's, its path relative to
     root (the music folder) for a local one; its tags (shown where it is not resolved, a remote track made of them)."""
-    return dict(library_id=track.get('library') or device_id(), rel=_relative(track, root), fp=fingerprint(track),
+    where = dict(library_id=track.get('library') or device_id(), rel=_relative(track, root))
+    if track.get('podcast') and track.get('stream'):        # an episode: by its feed, streamed by whoever plays it
+        from cutemusic.podcasts import episode_ref
+        where = episode_ref(track)
+    return dict(where, fp=fingerprint(track),
                 tags={key: track.get(key) for key in TAGS if track.get(key) not in (None, '', [], 0, 0.0)})
 
 
@@ -113,6 +117,8 @@ class Resolver(object):
 #                            both at once first; a comment every KEEPALIVE s
 #   GET /player/levels       ?index=<n> (into the queue's play order) or ?ref=<json>: the precomputed levels (levels.py)
 #   GET /player/position     {state, song: [library id, path there], pos}: for those playing along (together.py)
+#   GET /player/podcasts     {dev, name, shows: [{feed, title, author, image}]}: the shows subscribed to here, for the
+#                            others to pick from (podcastsview.py); 403 unless shared (Share my podcasts on the LAN)
 #   GET /player/time         {now}: for the followers' clock offset (NTP-style ping/pong)
 # Announced as _agcuteplayer._tcp (TXT: dev, name, control, version).
 
@@ -143,6 +149,7 @@ PORT = 47102
 SERVICE = '_agcuteplayer._tcp.local.'
 KEEPALIVE = 15
 SEEK_JUMP = 1.0         # s off the extrapolated position: a seek, a new anchor
+COMMAND_LIMIT = 16 * 1024 * 1024        # bytes of a command: a handoff carries a whole queue
 WAIT = 5                # s for the window to answer a request
 
 
@@ -156,6 +163,11 @@ def _shown(track):
 def control_allowed():
     """Whether others on the LAN may control this player (Settings; off by default)."""
     return util.settings().value('sync/control', False, type=bool)
+
+
+def podcasts_shared():
+    """Whether others on the LAN may read which podcasts are subscribed to here (off by default)."""
+    return util.settings().value('podcasts/share', False, type=bool)
 
 
 def _on_lan(address):
@@ -477,7 +489,8 @@ class PlayerSync(QObject):
         command = dict(op='transfer', refs=refs, index=queue.position, pos=position, playing=playing, output=output,
                        source=self.own_address(target['address']), from_dev=device_id(), from_name=device_name())
         log.info(f'[sync] handing over to {target["name"]} ({output or "its default output"}): {len(refs)} tracks, '
-                 f'at {position:.1f} s of {queue.position + 1}')
+                 f'at {position:.1f} s of {queue.position + 1}'
+                 + (f', streamed from {queue.current["stream"]}' if queue.current.get('stream') else ''))
         window.browser.status.setText(f'Moving the music to {target["name"]}...')
 
         def send():
@@ -516,7 +529,8 @@ class PlayerSync(QObject):
         if output is not None and output not in window.player.output_devices() and sonos.room_of(output) is None:
             return dict(ok=False, error=f'no output {output!r} on {device_name()}')
         log.info(f'[sync] {command.get("from_name") or who} hands over {len(tracks)} tracks'
-                 + (f' ({len(missing)} not available)' if missing else '') + f', from {source or "nowhere"}')
+                 + (f' ({len(missing)} not available)' if missing else '') + f', from {source or "nowhere"}'
+                 + (f'; {tracks[start].display_title} streamed from {tracks[start]["stream"]}' if tracks[start].get('stream') else ''))
         if window.mirror.active:
             window.mirror.stop(quiet=True)
         if (output or None) != window.player.output:
@@ -528,6 +542,13 @@ class PlayerSync(QObject):
         window.play_queue_at(tracks, start, position, paused=not command.get('playing'))
         self._changed()
         return dict(ok=True, missing=len(missing))
+
+    def shared_podcasts(self):
+        """The shows subscribed to, as the others may read them: not those whose address has a password in it, nor
+        what is played or starred."""
+        return dict(dev=device_id(), name=device_name(),
+                    shows=[{key: show.get(key) or '' for key in ('feed', 'title', 'author', 'image')}
+                           for show in self.window.podcasts.shows if '@' not in urllib.parse.urlsplit(show['feed']).netloc])
 
     def levels_entry(self, path):
         """Where to find the levels of a song of the queue (levels.find)."""
@@ -542,6 +563,15 @@ class PlayerSync(QObject):
             item = self.window.track_ref(track)
             if item.get('library_id') == library and item.get('rel') == relative and os.path.isfile(track.path):
                 return track.path
+        return None
+
+    def queue_stream(self, library, relative):
+        """The address of an episode of this player's queue that is streamed, not here as a file; else None."""
+        for track in self.window.queue.tracks:
+            if track.get('stream'):
+                item = self.window.track_ref(track)
+                if item.get('library_id') == library and item.get('rel') == relative:
+                    return track['stream']
         return None
 
     def _send(self, events):
@@ -697,6 +727,14 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 self.send_header('Content-Length', str(len(body)))
                 self._headers_buffer.append(b'\r\n' + body)
                 self.flush_headers()
+            elif url.path == '/player/podcasts':
+                shared = sync.ask(sync.shared_podcasts) if podcasts_shared() else None
+                if not podcasts_shared():
+                    self._json(dict(error='podcasts not shared'), 403)
+                elif shared is None:
+                    self.send_error(503)
+                else:
+                    self._json(shared)
             elif url.path == '/player/time':
                 self._json(dict(now=time.time()))
             elif url.path == '/player/state':
@@ -716,7 +754,14 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     self._json([])
                     return
                 path = sync.ask(sync.queue_file, library, (query.get('path') or [''])[0])
-                if path is None:
+                stream = (sync.ask(sync.queue_stream, library, (query.get('path') or [''])[0])
+                          if path is None and url.path.endswith('/file') else None)
+                if stream:          # an episode streamed here: where from (a player that does not know episodes: a phone)
+                    self.send_response(302)
+                    self.send_header('Location', stream)
+                    self.send_header('Content-Length', '0')
+                    self.end_headers()
+                elif path is None:
                     self.send_error(404)
                 elif url.path.endswith('/levels'):
                     self._send_levels(self._file_levels(path))
@@ -737,7 +782,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             return
         try:
             length = int(self.headers.get('Content-Length') or 0)
-            command = json.loads(self.rfile.read(min(length, 65536)) or b'{}')
+            command = json.loads(self.rfile.read(min(length, COMMAND_LIMIT)) or b'{}')
         except ValueError:
             self.send_error(400)
             return
@@ -1346,6 +1391,8 @@ class Mirror(QObject):
             track = Track(path=os.path.join(util.CONFIG_DIR, 'remote', '-', 'unavailable'), title='', artist='',
                           albumartist='', album='', genres=[], year=0, track=0, disc=0, duration=0.0, colors=[])
             track.update({key: value for key, value in (info or {}).items() if value is not None})
+        if track.get('stream'):
+            log.info(f'[sync] {self.entry["name"]}: {track.display_title}, streamed there from {track["stream"]}')
         window._update_track(track, lyrics=False)
         window.next_up.setText('')
         name = self.entry['name']
@@ -1604,6 +1651,29 @@ def remote_state(address, timeout=2):
             _unreachable.add(address)
             log.info(f'[sync] {address} not answering: {e}')
         return None
+
+
+def remote_podcasts(address, timeout=4):
+    """The shows another device shares, [{feed, title, author, image}]; None when it does not share them (or is of a
+    version that cannot); OSError or ValueError when it does not answer as it should."""
+    try:
+        with _get(address, '/player/podcasts', timeout=timeout) as response:
+            data = response.read(4 * 1024 * 1024)
+            if response.headers.get('Content-Encoding') == 'gzip':
+                data = gzip.decompress(data)
+    except urllib.error.HTTPError as e:
+        if e.code in (403, 404):
+            return None
+        raise
+    answer = json.loads(data)
+    shows = answer.get('shows') if isinstance(answer, dict) else None
+    found = {}
+    for show in shows if isinstance(shows, list) else []:
+        feed = show.get('feed') if isinstance(show, dict) else None
+        if isinstance(feed, str) and feed.lower().startswith(('http://', 'https://')):
+            found.setdefault(feed, dict(feed=feed, title=str(show.get('title') or feed), author=str(show.get('author') or ''),
+                                        image=str(show.get('image') or '')))
+    return list(found.values())
 
 
 def send_command(address, command, timeout=5):

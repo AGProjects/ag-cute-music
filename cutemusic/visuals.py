@@ -27,6 +27,15 @@ __all__ = ['VisualPane']
 
 PAGES = [('cover', 'Cover'), ('lyrics', 'Lyrics'), ('vu', 'VU meter'), ('amp', 'Amplifier'), ('mixer', 'Mixer')]     # (the lava lamp: a VU meter style)
 BACKGROUND = QColor('#101318')
+partial_lyrics = None       # (track): what is written so far of a song being transcribed, or None (the window's)
+
+
+def _lyrics_of(track, markers=True):
+    """(its lyrics, whether they are a transcript still being written)."""
+    text = partial_lyrics(track) if partial_lyrics is not None else None
+    return (text, True) if text else (read_lyrics(track, markers=markers), False)
+
+
 TEXT = QColor('#e8eaf0')
 DIM = QColor('#8a90a0')
 
@@ -967,13 +976,24 @@ class LyricsView(QTextBrowser):
             self._log_memo(track)
         if self.slides:
             self._render()
-        shown = bool(self.synced) and not self.indexed     # timed lines (a memo's transcript): Clean up, Export
+        shown = bool(self.synced) and not self.indexed and not self.partial     # timed lines (a memo's transcript): Clean up, Export
         for button in self.transcript_buttons:
             button.setVisible(shown and (button is not self.transcript_buttons[0] or self._memo()))
 
+    partial = False         # the transcript shown is still being written
+
+    def lines_added(self):
+        """The same song's lyrics read again (its transcript goes on): the line said, or the place read back to, kept."""
+        bar = self.verticalScrollBar()
+        kept = bar.value()
+        self.show_track(self.track)
+        self._refresh()
+        if not self.following:
+            bar.setValue(kept)
+
     def _show_track(self, track):
         self.synced, self.current, self.track, self.indexed = None, -1, track, False
-        text = read_lyrics(track, markers=False) if track is not None else None
+        text, self.partial = _lyrics_of(track, markers=False) if track is not None else (None, False)
         synced = parse_lrc(text) if text else None
         if track is not None and self.markers and not text:     # a memo: its markers' index
             self.indexed = True
@@ -1742,7 +1762,7 @@ class LyricsStrip(QWidget):
     def show_track(self, track):
         self.timed = self.plain = None
         self.current = -1
-        text = read_lyrics(track) if track is not None else None
+        text = _lyrics_of(track)[0] if track is not None else None
         if text:
             from cutemusic.transcribe import sentence_case
             self.timed = parse_lrc(text)
@@ -2029,6 +2049,13 @@ class VisualPane(QWidget):
         self.vu_page.show_track(track)
         self.amp.show_track(track)
         self.lava.show_track(track)
+
+    def lyrics_added(self, track, seconds, duration):
+        """More lines of the transcript of the song shown: in the Lyrics view and the strips (the cover as it is)."""
+        self.lyrics.lines_added()
+        for view in (self.vu_page, self.amp, self.lava):
+            view.show_track(track)
+        self.set_position(seconds, duration)
 
     def set_position(self, seconds, duration=0.0):
         self.lyrics.set_position(seconds)

@@ -379,6 +379,7 @@ class Player(QObject):
         if audio_filter is not None:
             self.pipeline.set_property('audio-filter', audio_filter)
         self.pipeline.connect('about-to-finish', self._about_to_finish)
+        self.pipeline.connect('source-setup', self._source_setup)
         self.bus = self.pipeline.get_bus()
         self._timer = QTimer(self)
         self._timer.timeout.connect(self._poll)
@@ -685,6 +686,7 @@ class Player(QObject):
                 if seek is not None and seek.is_alive():
                     seek.join(3.0)
                 self.pipeline.set_state(Gst.State.NULL)
+                self._close_stream()
         self._start = None
         with self._lock:
             self._gapless_uri = None
@@ -828,6 +830,33 @@ class Player(QObject):
     def available(self):
         return self.pipeline is not None
 
+    # Streams (a podcast's episode): known by the path its file would have here, as any track, and played from its
+    # address while there is no such file (streaming.py)
+
+    stream_of = None        # (path): the address of a track whose file is not here, or None; the window's
+    _stream = None          # the streaming.Stream feeding the playbin
+    _stream_url = None      # what the source being made is to be fed with
+
+    @property
+    def streaming(self):
+        """What plays (or is paused) comes from the Internet, not a file."""
+        return self._stream is not None and self._stream_url is not None and self.state != 'stopped'
+
+    def _streamed(self, path):
+        return self.stream_of(path) if path and self.stream_of is not None and not os.path.exists(path) else None
+
+    def _source_setup(self, playbin, source):
+        # its source made, in whatever thread changes its state: a file's needs nothing
+        url, factory = self._stream_url, source.get_factory()
+        if url and factory is not None and factory.get_name() == 'appsrc':
+            from cutemusic.streaming import Stream
+            self._stream = Stream(source, url)
+
+    def _close_stream(self):
+        stream, self._stream, self._stream_url = self._stream, None, None
+        if stream is not None:
+            stream.close()
+
     # Control
 
     def play_uri(self, uri, start=0.0, paused=False):
@@ -843,13 +872,15 @@ class Player(QObject):
         if not self.available:
             self.error.emit(f'GStreamer is not available: {gst_error}')
             return
+        self._close_stream()
         self.pipeline.set_state(Gst.State.READY)
         self._clear_meters()
         with self._lock:
             self._gapless_uri = None
         self.uri = uri
         self._start = start if start > 0 else None
-        self.pipeline.set_property('uri', uri)
+        self._stream_url = self._streamed(_local_path(uri))
+        self.pipeline.set_property('uri', 'appsrc://' if self._stream_url else uri)
         if self._start is not None:
             self.pipeline.set_state(Gst.State.PAUSED)       # the seek at ASYNC_DONE, then PLAYING unless paused
             self._start_paused = paused
@@ -867,6 +898,8 @@ class Player(QObject):
                 if len(entries) > 1 or path is None:
                     self._renderer.upcoming(entries[1:])
             return
+        if self._streamed(path):        # (not gapless: started when this one has ended, _finished)
+            path = None
         with self._lock:
             self._next_uri = QUrl.fromLocalFile(path).toString(QUrl.ComponentFormattingOption.FullyEncoded) if path else None
 
@@ -932,6 +965,7 @@ class Player(QObject):
             self.levels.emit([], [])
             self.spectrum.emit([], 0)
             return
+        self._close_stream()
         if self.available:
             self.pipeline.set_state(Gst.State.NULL)
         self._clear_meters()
@@ -1179,10 +1213,12 @@ class Player(QObject):
             with self._lock:
                 uri, self._gapless_uri = self._gapless_uri, None
             if uri:
+                self._close_stream()        # (a file, gapless after a stream)
                 self.uri = uri
             if self.uri:
                 self.started.emit(self.uri)
         elif kind == Gst.MessageType.EOS:
+            self._close_stream()
             self.pipeline.set_state(Gst.State.NULL)
             self.uri = None
             self._set_state('stopped')
@@ -1192,6 +1228,7 @@ class Player(QObject):
         elif kind == Gst.MessageType.ERROR:
             error, debug = message.parse_error()
             log.warning(f'[player] {error.message} ({debug})')
+            self._close_stream()
             self.pipeline.set_state(Gst.State.NULL)
             self._set_state('stopped')
             self.error.emit(error.message)

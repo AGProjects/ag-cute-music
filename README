@@ -96,6 +96,23 @@ File -> Web libraries... -> Enable serves a web page (port 47101) where others o
 of 5 digits, play them, and get their negatives once started here (the Web tab). All of it: doc/negatives.md.
 
 
+Podcasts
+--------
+
+The Podcasts tab (also in the menu of the button left of the views): search by name (Apple's podcast directory, no
+account), or paste a link to a show or an episode on Spotify or Apple Podcasts, or a feed's address. A Spotify link is
+looked up by its title and played from the show's own RSS feed; what is on Spotify only cannot be played here (Open in
+Spotify). Subscribe keeps a show: its feed is read again every hour. Episodes are streamed, not downloaded, and go on
+from where they were left. Moved to another computer (its output chosen), an episode goes on there from the same second,
+streamed from its own address; not moved to or from a phone yet.
+The same shows on another computer: turn on Play -> Share my podcasts on the LAN here, and there press Find on my LAN...
+in the Podcasts tab: the shows each device shares are listed, those ticked are subscribed to. It is done once, nothing is
+kept in step afterwards. Only the list of shows can be read (also by anyone else on the network with the app, private
+feed addresses included), not what was played; both must be open.
+Lyrics -> Transcribe (or right-click an episode) writes its speech as subtitles that follow it: the episode is fetched
+whole first, and kept in ~/.ag-cute-music/podcasts/ to be played from there with them.
+
+
 Docked
 ------
 

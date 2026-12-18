@@ -94,6 +94,13 @@ def _line_path(name):
         path.lineTo(18.8, 5.7)
         path.moveTo(12.0, 13.5)
         path.lineTo(12.0, 9.5)
+    elif name == 'collapse':        # all closed: two arrows onto a line
+        path.moveTo(5.0, 12.0)
+        path.lineTo(19.0, 12.0)
+        for tip, end in ((8.5, 4.5), (15.5, 19.5)):
+            path.moveTo(8.5, end)
+            path.lineTo(12.0, tip)
+            path.lineTo(15.5, end)
     elif name == 'album':           # a disc
         path.addEllipse(QPointF(12.0, 12.0), 7.5, 7.5)
         path.addEllipse(QPointF(12.0, 12.0), 2.0, 2.0)

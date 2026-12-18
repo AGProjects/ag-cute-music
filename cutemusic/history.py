@@ -133,8 +133,8 @@ class Positions(object):
 
     @classmethod
     def kept_for(cls, track):
-        """Whether track's place is kept: a long one, or a memo."""
-        if (track.get('duration') or 0) >= cls.LONG:
+        """Whether track's place is kept: a long one, a podcast's episode, or a memo."""
+        if (track.get('duration') or 0) >= cls.LONG or track.get('podcast'):
             return True
         names = ('my memos', 'memo', 'memos', 'voice memo', 'voice memos', 'recordings', 'my recordings')
         return any(genre.strip().lower() in names for genre in track.get('genres') or [])

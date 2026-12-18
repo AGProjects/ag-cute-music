@@ -70,6 +70,27 @@ FOLDER = Qt.ItemDataRole.UserRole + 3     # a folder item (the Folder view): its
 TRACKS_MIME = 'application/x-ag-cute-music-tracks'      # dragged to the queue: the tracks' paths, JSON
 
 
+def _rows_seen(parent):
+    """The items under parent not inside a closed one."""
+    for index in range(parent.childCount()):
+        item = parent.child(index)
+        yield item
+        if item.isExpanded():
+            yield from _rows_seen(item)
+
+
+def collapse_button(slot):
+    """Collapse all, at the right of a tree's search field (the Podcasts tab's too)."""
+    button = QToolButton()
+    set_line_icon(button, 'collapse')
+    button.setIconSize(QSize(16, 16))
+    button.setAutoRaise(True)
+    button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+    button.setToolTip('Collapse all')
+    button.clicked.connect(lambda: slot())
+    return button
+
+
 class _LibraryTree(QTreeWidget):
     """Items dragged out (to the Queue): their tracks, in play order; file URLs too, for other applications. Files
     and folders dropped in (a file manager's): on_files(paths, position), when it is set and says yes (may_drop)."""
@@ -515,6 +536,7 @@ class _SourceButton(QToolButton):
 
     chosen = pyqtSignal(object)
     connect_to = pyqtSignal()
+    podcasts = pyqtSignal()     # Podcasts chosen: their tab (podcastsview.py)
     reread = pyqtSignal()       # the library shown's roaming or its libraries chosen changed: read again
 
     def __init__(self, parent=None):
@@ -577,6 +599,7 @@ class _SourceButton(QToolButton):
             action.setToolTip(library['address'])
         self._library_menus()
         self.menu_.addSeparator()
+        self.menu_.addAction('Podcasts', self.podcasts.emit)
         self.menu_.addAction('Cute Music Libraries...', self.connect_to.emit)
 
     def _library_menus(self):
@@ -770,9 +793,11 @@ class Browser(QWidget):
             sizes.addWidget(button)
         make_segmented('font-size', self.smaller, self.larger)
         search.addWidget(box)
+        self.collapse = collapse_button(self.collapse_all)
+        search.addWidget(self.collapse)
         layout.addLayout(search)
         self.tree = _LibraryTree()
-        self.tree.setHeaderLabels(['Name', 'Time', 'Songs'])     # Songs: how many under a group (the last column)
+        self.tree.setHeaderLabels(['Name', 'Duration', 'Songs'])     # Songs: how many under a group (the last column)
         self.tree.setDragEnabled(True)          # to the Queue tab
         self.tree.setDragDropMode(QAbstractItemView.DragDropMode.DragDrop)     # files dropped in: _files_dropped
         self.tree.setAcceptDrops(True)
@@ -811,6 +836,8 @@ class Browser(QWidget):
         # a long line is cut, not a reason for the pane to be wider (the splitter stays where it was put)
         self.status.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         layout.addWidget(self.status)
+        self.tree.itemExpanded.connect(lambda item: self._fit_columns())
+        self.tree.itemCollapsed.connect(lambda item: self._fit_columns())
         self.tree.itemSelectionChanged.connect(self._selection_changed)
         self._selection_changed()
         self.tree.currentItemChanged.connect(self._current_changed)
@@ -952,6 +979,7 @@ class Browser(QWidget):
         self.rebuild()
         self.tree.collapseAll()
         self._restore_expanded(state['expanded'])
+        self._fit_columns()
         current = self._find_path(state['current']) if state['current'] else None
         if current is not None:
             self.tree.setCurrentItem(current)
@@ -1065,6 +1093,7 @@ class Browser(QWidget):
             if item is not None:
                 self.tree.setCurrentItem(item, 0, self.tree.selectionModel().SelectionFlag.NoUpdate)
                 item.setSelected(True)
+        self._fit_columns()
         self.tree.verticalScrollBar().setValue(scrolled)
         self.tree.setUpdatesEnabled(True)
         albums = len({self._whole_album_key(track) for track in tracks})
@@ -1076,10 +1105,10 @@ class Browser(QWidget):
     made = False        # the Negatives tab: a Made column, when each was made (its file's time)
 
     def show_made(self):
-        """A Made column after Time: when each negative was made (its file written)."""
+        """A Made column after Duration: when each negative was made (its file written)."""
         self.made = True
         self.tree.setColumnCount(5)
-        self.tree.setHeaderLabels(['Name', 'Time', 'Size', 'Made', 'Songs'])
+        self.tree.setHeaderLabels(['Name', 'Duration', 'Size', 'Made', 'Songs'])
         for column in (2, 3, 4):
             self.tree.header().setSectionResizeMode(column, self.tree.header().ResizeMode.ResizeToContents)
         self.rebuild()
@@ -1235,7 +1264,7 @@ class Browser(QWidget):
         title = track.display_title
         if track.get('artist') and track.get('artist') != track.album_artist:
             title += f' – {track["artist"]}'
-        pending = track.get('pending')         # a negative not made yet: dimmed, its state in the Time column
+        pending = track.get('pending')         # a negative not made yet: dimmed, its state in the Duration column
         state = pending.split(':')[0] if pending else None      # (30%, queued, failed: the reason in the tooltip)
         item = QTreeWidgetItem(parent, [number + title, state if pending else _duration(track.get('duration'))])
         if pending:
@@ -1325,6 +1354,22 @@ class Browser(QWidget):
                     child.setExpanded(True)
                     walk(child, path)
         walk(self.tree.invisibleRootItem(), ())
+
+    def _fit_columns(self):
+        """Duration: only while a row to be seen has one (an album, a song: not with all the artists or years closed);
+        the button that closes them all: only while one is open."""
+        self.tree.setColumnHidden(1, not any(item.text(1) for item in _rows_seen(self.tree.invisibleRootItem())))
+        self.collapse.setEnabled(any(self.tree.topLevelItem(index).isExpanded() for index in range(self.tree.topLevelItemCount())))
+
+    def collapse_all(self):
+        """Every artist, album, year and folder closed; the one the selection is in kept in view."""
+        item = self.tree.currentItem()
+        while item is not None and item.parent() is not None:
+            item = item.parent()
+        self.tree.collapseAll()
+        self._fit_columns()
+        if item is not None:
+            self.tree.scrollToItem(item)
 
     # Playing
 

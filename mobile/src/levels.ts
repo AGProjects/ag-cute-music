@@ -16,7 +16,9 @@ import {
 import { useNowPlaying, useNowTrack } from './now';
 
 import { foundLibraries } from './discovery';
+import { isDownloaded, isPodcast } from './episodes';
 import { isLocal, localCopy, localLevels, sameSong } from './local';
+import { podcastLevels } from './podcasts';
 import { savedEntry, savedLevels } from './saved';
 import { QueuedTrack, libraryOf } from './player';
 import { Library, withClient } from './protocol';
@@ -248,6 +250,11 @@ async function find(
     let data: any | null = null;
     const library = libraryOf(track);
     const own = isLocal(library);
+    if (isPodcast(library) && !f) {
+      return attempt('worked out on this phone', () =>
+        podcastLevels(track.source, part => grown(String(track.id), part)),
+      );
+    }
     if (library && !own) {
       const savedFrom =
         library.kind === 'saved' ? library.savedFrom! : library.id;
@@ -551,7 +558,11 @@ async function findAhead(current: () => boolean) {
       const next = f
         ? followedTrack(f.queue[at], at)
         : (queue[at] as QueuedTrack);
-      if (next) {
+      // (an episode streamed: when it plays, its host asked for one at a time)
+      if (
+        next &&
+        (f || !isPodcast(libraryOf(next)) || isDownloaded(next.rel))
+      ) {
         await fetchLevels(next, f ? at : undefined);
       }
     }

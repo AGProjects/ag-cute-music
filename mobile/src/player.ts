@@ -14,6 +14,7 @@ import { useEffect, useState } from 'react';
 import { AppState, NativeModules } from 'react-native';
 
 import { isLocal, localCopy, localCover, sameSong } from './local';
+import { PODCASTS, isPodcast, keepEpisodes, podcastLibrary } from './episodes';
 
 import {
   Library,
@@ -38,6 +39,7 @@ import {
   followedName,
   musicAppOnly,
   offer,
+  podcastsHereOnly,
   reachable,
   rememberLibrary,
   sendTracks,
@@ -138,8 +140,17 @@ export type QueuedTrack = PlayerTrack & {
 export const original = (item: QueuedTrack): QueuedTrack => item.origin || item;
 
 const libraries = new Map<string, Library>(); // by address: the queue may mix libraries
-export const libraryOf = (track: QueuedTrack | undefined | null) =>
-  track ? libraries.get(track.library) : undefined;
+export const libraryOf = (
+  track: QueuedTrack | undefined | null,
+): Library | undefined => {
+  if (track?.library === PODCASTS) {
+    if (track.source) {
+      keepEpisodes([track.source]); // (queued in another run, its show not subscribed to: its cover known again)
+    }
+    return podcastLibrary;
+  }
+  return track ? libraries.get(track.library) : undefined;
+};
 
 // A library's song as queued (server.ts: songs sent by the players following this phone)
 export const queuedOf = (library: Library, t: Track) => toPlayer(library, t);
@@ -147,8 +158,12 @@ export const libraryAt = (address: string) => libraries.get(address);
 
 function toPlayer(shown: Library, t: Track): QueuedTrack {
   const library = t.origin || shown; // (a memo shown in another library: played from this device's)
-  libraries.set(library.address, library);
-  rememberLibrary(library);
+  if (isPodcast(library)) {
+    keepEpisodes([t]);
+  } else {
+    libraries.set(library.address, library);
+    rememberLibrary(library);
+  }
   const year = t.year ? ` (${t.year})` : '';
   return {
     id: `${library.address}|${t.rel}`,
@@ -177,6 +192,7 @@ async function fromHere(items: QueuedTrack[]): Promise<QueuedTrack[]> {
     items.map(async item => {
       const library = libraries.get(item.library);
       if (!item.source || !library || isLocal(library)) {
+        // (a podcast's: its library is not among these)
         return item;
       }
       const copy = await localCopy(item.source).catch(() => null);
@@ -201,11 +217,18 @@ async function identified(items: QueuedTrack[]): Promise<QueuedTrack[]> {
   await clientReady();
   const lan = (url: any) =>
     typeof url === 'string' && /^https?:\/\//.test(url) ? withClient(url) : url;
-  return items.map(item => ({
-    ...item,
-    url: lan(item.url),
-    artwork: lan(item.artwork),
-  }));
+  return items.map(item =>
+    item.library === PODCASTS
+      ? // an episode: where it plays from now (downloaded meanwhile, or no more), its host not told this phone's id
+        item.source
+        ? toPlayer(podcastLibrary, item.source)
+        : item
+      : {
+          ...item,
+          url: lan(item.url),
+          artwork: lan(item.artwork),
+        },
+  );
 }
 
 function mixed<T>(items: T[]): T[] {
@@ -239,6 +262,10 @@ export async function playTracks(
   index = 0,
   shuffled = shuffle,
 ) {
+  if (following() && isPodcast(library)) {
+    podcastsHereOnly();
+    return;
+  }
   if (following()) {
     ui('play', `${tracks.length} songs on the player followed`);
     await sendTracks('play_tracks', library, tracks, { index });
@@ -282,6 +309,10 @@ export async function enqueue(
   next: boolean,
 ) {
   ui(next ? 'play next' : 'add to queue', `${tracks.length} songs`);
+  if (following() && isPodcast(library)) {
+    podcastsHereOnly();
+    return;
+  }
   if (following()) {
     await sendTracks('enqueue', library, tracks, { next_up: next });
     return;
@@ -523,6 +554,10 @@ export function registerLibrary(library: Library) {
 
 // Songs as they were queued (the history's, the queue kept), played: from index on
 export async function playItems(items: QueuedTrack[], index = 0) {
+  if (following() && items[index]?.library === PODCASTS) {
+    podcastsHereOnly();
+    return;
+  }
   if (following()) {
     await sendItems('play_tracks', items, { index });
     return;
@@ -548,6 +583,10 @@ export async function playItems(items: QueuedTrack[], index = 0) {
 
 export async function enqueueItems(items: QueuedTrack[], next: boolean) {
   ui(next ? 'play next' : 'add to queue', `${items.length} songs`);
+  if (following() && items.some(item => item.library === PODCASTS)) {
+    podcastsHereOnly();
+    return;
+  }
   if (following()) {
     await sendItems('enqueue', items, { next_up: next });
     return;

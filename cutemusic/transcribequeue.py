@@ -12,6 +12,7 @@ and Remove it, Pause all / Resume all.
 
 import os
 import threading
+import time
 
 from PyQt6.QtCore import QObject, QTimer, pyqtSignal
 from PyQt6.QtWidgets import (QDialog, QDialogButtonBox, QHBoxLayout, QHeaderView, QLabel, QPushButton, QTreeWidget,
@@ -44,10 +45,13 @@ def _time(seconds):
 
 class TranscribeQueue(QObject):
     """The transcriptions, kept (transcribe.PENDING) and done in turn. changed(): the entries (a window shows them
-    again); done(track): one saved (its lyrics shown again)."""
+    again); done(track): one saved (its lyrics shown again); lines(track): one's lines so far are more."""
 
     changed = pyqtSignal()
     done = pyqtSignal(object)
+    lines = pyqtSignal(object)          # (track): more lines of it written, every LINES_EVERY s at most (partial_lrc)
+
+    LINES_EVERY = 5.0
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -64,6 +68,18 @@ class TranscribeQueue(QObject):
         self.at = {}                    # key: how far now (s), as it goes (not kept)
         self.installing = None          # Whisper being installed (its first use): pip's last line
         self.said = {}                  # key: what Whisper says meanwhile (its model downloaded...)
+
+    def partial_lrc(self, track):
+        """What is written of track so far, as synced lyrics, how far it is on a last line of its own; None when it is
+        not in the queue, or nothing is written yet."""
+        key = key_of(track)
+        with self._lock:
+            entry = self._entry(key)
+            if entry is None or not entry['segments']:
+                return None
+            segments, until, state = list(entry['segments']), float(entry.get('until') or 0.0), entry['state']
+        what = 'transcribing' if state == 'running' else 'transcription waiting' if state == 'queued' else 'transcription paused'
+        return segments_lrc([tuple(segment) for segment in segments] + [(until, until, f'… {what}, {_time(until)} so far')])
 
     # what the window and the menus do
 
@@ -198,17 +214,33 @@ class TranscribeQueue(QObject):
             if not download(track['remote'], track['rel'], track.path):
                 self._set(entry, 'error', 'not fetched')
                 return
+        if track.get('stream') and not os.path.isfile(track.path):
+            # a podcast's episode: fetched whole first, and kept: the next time it is played from this file, the one
+            # the times written are of (its host may stitch other advertisements into it at each request)
+            from cutemusic.streaming import fetch
+            why = fetch(track['stream'], track.path, lambda text: self.said.__setitem__(entry['key'], text),
+                        lambda: entry not in self.entries or entry['state'] != 'running')
+            self.said.pop(entry['key'], None)
+            if why is not None:
+                self._set(entry, 'error', why)      # (paused or removed meanwhile: left so)
+                return
         if not entry.get('duration'):
             entry['duration'] = _length(track)
         start = float(entry.get('until') or 0.0)
         if start:
             log.info(f'[transcribe] {shown}: resumed at {start:.1f} s ({len(entry["segments"])} lines kept)')
 
+        shown_at = 0.0
+
         def kept(begin, end, text):         # each line at once: resumed from it
+            nonlocal shown_at
             with self._lock:
                 entry['segments'].append([begin, end, text])
                 entry['until'] = end
                 self._save()
+            if time.monotonic() - shown_at > self.LINES_EVERY:
+                shown_at = time.monotonic()
+                self.lines.emit(track)
 
         def going(seconds):
             self.at[entry['key']] = seconds
