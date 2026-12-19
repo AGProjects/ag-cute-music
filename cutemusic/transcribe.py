@@ -87,6 +87,16 @@ if engine == 'mlx':
     for segment in result.get('segments') or []:
         say(segment['start'], segment['end'], segment['text'])
 else:
+    import av
+    av_open = av.open
+    def open_audio(*args, **options):       # (faster-whisper 1.2.1 gives metadata_errors, which PyAV 19 no longer takes)
+        try:
+            return av_open(*args, **options)
+        except TypeError:
+            if options.pop('metadata_errors', None) is None:
+                raise
+            return av_open(*args, **options)
+    av.open = open_audio
     from faster_whisper import WhisperModel
     segments, info = WhisperModel(model, device='auto', compute_type='int8').transcribe(
         path, language=language, vad_filter=start <= 0, clip_timestamps=clip)

@@ -9,7 +9,7 @@ import time
 from collections import OrderedDict
 
 from PyQt6.QtCore import QPointF, QRect, QRectF, QSize, Qt, QTimer, pyqtSignal
-from PyQt6.QtGui import (QBrush, QColor, QFont, QImage, QImageReader, QLinearGradient, QPainter, QPen,
+from PyQt6.QtGui import (QBrush, QColor, QFont, QImage, QImageReader, QLinearGradient, QPainter, QPalette, QPen,
                          QResizeEvent, QTextCursor)
 from PyQt6.QtWidgets import (QApplication, QButtonGroup, QHBoxLayout, QLabel, QPushButton, QStackedWidget, QTextBrowser,
                              QToolButton, QVBoxLayout, QWidget)
@@ -163,6 +163,18 @@ def _size(size):
     return f'{size / 1e6:.1f} MB' if size >= 1e6 else f'{max(1, round(size / 1e3))} KB'
 
 
+def themed():
+    """(background, text, dim text) of the amplifier's surroundings, the VU meter and the lyrics: the theme's window with a
+    light theme, with a dark one as the other views. (The application's palette: the widgets' is changed while the mouse rests in full screen, window.py.)"""
+    background = QApplication.palette().color(QPalette.ColorRole.Window)
+    return (BACKGROUND, TEXT, DIM) if background.lightness() < 128 else (background, QColor('#1d2027'), QColor('#666c7a'))
+
+
+def accent(background):
+    """The orange of the links, the line said, the markers: darker on a light background, to be read there."""
+    return '#ffb347' if background.lightness() < 128 else '#b25a00'
+
+
 class SongInfo(QLabel):
     """Under every page (cover, lyrics, VU meter, amplifier, mixer): the song's technical data (file_info), small.
     Shown or not (the amplifier's menu: Show file info; ui.conf visuals/file_info, on at first): its line's room
@@ -185,13 +197,16 @@ class SongInfo(QLabel):
         SongInfo._labels.append(self)
         self.destroyed.connect(lambda: SongInfo._labels.remove(self) if self in SongInfo._labels else None)
         self.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.setStyleSheet(f'QLabel {{ background: {BACKGROUND.name()}; color: {DIM.name()}; padding: 3px 8px 5px 8px; }}')
+        self.set_colors(BACKGROUND, DIM)
         font = self.font()
         font.setPointSizeF(font.pointSizeF() * 0.8)
         self.setFont(font)
         self.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.setFixedHeight(self.fontMetrics().height() + 8)        # (the padding: 3 + 5)
         self.info, self.path = '', ''
+
+    def set_colors(self, background, color):
+        self.setStyleSheet(f'QLabel {{ background: {background.name()}; color: {color.name()}; padding: 3px 8px 5px 8px; }}')
 
     def show_track(self, track):
         self.path = (track.get('path') if track is not None else None) or ''
@@ -209,6 +224,7 @@ class SlideImage(QWidget):
     kept read, a few scaled."""
 
     wheel = pyqtSignal(int)
+    background = BACKGROUND
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -249,7 +265,7 @@ class SlideImage(QWidget):
 
     def paintEvent(self, event):
         painter = QPainter(self)
-        painter.fillRect(self.rect(), BACKGROUND)
+        painter.fillRect(self.rect(), self.background)
         if self.path:
             image = self._image(max(1, self.width()), max(1, self.height()))
             if not image.isNull():
@@ -290,7 +306,7 @@ class SlideViewer(QWidget):
         self.index = 0              # in the set
         self.following = True
         self.seconds = 0.0
-        self.setStyleSheet(f'background: {BACKGROUND.name()}; color: {TEXT.name()};')
+        self.tools = []
         layout = QVBoxLayout(self)
         layout.setContentsMargins(10, 8, 6, 6)
         layout.setSpacing(6)
@@ -313,9 +329,7 @@ class SlideViewer(QWidget):
             widget.setCheckable(checkable)
             widget.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             widget.setCursor(Qt.CursorShape.PointingHandCursor)
-            widget.setStyleSheet(f'QToolButton {{ color: #ffb347; border: none; padding: 2px 5px; }}'
-                                 f'QToolButton:checked {{ color: {BACKGROUND.name()}; background: #ffb347; '
-                                 'border-radius: 8px; }')
+            self.tools.append(widget)
             widget.clicked.connect(slot)
             controls.addWidget(widget)
             return widget
@@ -326,7 +340,6 @@ class SlideViewer(QWidget):
                                          if value != self.index else None)
         controls.addWidget(self.slider, 1)
         self.count = QLabel()
-        self.count.setStyleSheet(f'color: {DIM.name()};')
         controls.addWidget(self.count)
         self.delay = QDoubleSpinBox()
         self.delay.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
@@ -350,13 +363,28 @@ class SlideViewer(QWidget):
         self.timer.timeout.connect(self._advance)
         self.setAcceptDrops(True)
         self.setFocusPolicy(Qt.FocusPolicy.ClickFocus)      # (a click on the image or the list: the keys here)
-        self._lit(False)
+        self.set_colors(BACKGROUND, TEXT, DIM)
+
+    def set_colors(self, background, text, dim):
+        self.colors = background, text, dim
+        orange = accent(background)
+        self.setStyleSheet(f'background: {background.name()}; color: {text.name()};')
+        for widget in self.tools:
+            widget.setStyleSheet(f'QToolButton {{ color: {orange}; border: none; padding: 2px 5px; }}'
+                                 f'QToolButton:checked {{ color: {BACKGROUND.name()}; background: #ffb347; '
+                                 'border-radius: 8px; }')
+        self.count.setStyleSheet(f'color: {dim.name()};')
+        self.image.background = background
+        self._light()
 
     def _lit(self, on):
-        self.list.setStyleSheet(f'QListWidget {{ border: 1px solid {"#ffb347" if on else DIM.darker(180).name()}; '
+        background, text, dim = self.colors
+        orange = accent(background)
+        border = orange if on else (dim.darker(180) if background.lightness() < 128 else dim.lighter(160)).name()
+        self.list.setStyleSheet(f'QListWidget {{ border: 1px solid {border}; '
                                 'border-radius: 6px; }'
-                                f'QListWidget::item {{ color: {DIM.name()}; padding: 2px 6px; }}'
-                                'QListWidget::item:selected { color: #ffb347; background: transparent; '
+                                f'QListWidget::item {{ color: {dim.name()}; padding: 2px 6px; }}'
+                                f'QListWidget::item:selected {{ color: {orange}; background: transparent; '
                                 'font-weight: bold; }')
 
     def _light(self):
@@ -553,7 +581,10 @@ class SlideHandle(QWidget):
 
     def paintEvent(self, event):
         painter = QPainter(self)
-        painter.fillRect(QRect(self.width() // 2, 0, 1, self.height()), DIM.darker(160))
+        background, text, dim = self.parent().colors
+        painter.fillRect(self.rect(), background)
+        painter.fillRect(QRect(self.width() // 2, 0, 1, self.height()),
+                         dim.darker(160) if background.lightness() < 128 else dim.lighter(160))
         painter.end()
 
     def mouseMoveEvent(self, event):
@@ -601,7 +632,6 @@ class LyricsView(QTextBrowser):
         self.setOpenLinks(False)
         self.anchorClicked.connect(self._clicked)
         self.setFrameShape(QTextBrowser.Shape.NoFrame)
-        self.setStyleSheet(f'QTextBrowser {{ background: {BACKGROUND.name()}; color: {TEXT.name()}; padding: 18px; }}')
         # a memo's slides (slides.py): [{'t', 'path', 'group', 'seq'}], shown at the right (SlideViewer)
         self.slides = []
         self._band = 0              # the bottom band's height (the buttons), the slides above it
@@ -627,8 +657,6 @@ class LyricsView(QTextBrowser):
             button.setAutoRaise(True)
             button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             button.setCursor(Qt.CursorShape.PointingHandCursor)
-            button.setStyleSheet(f'QToolButton {{ color: {DIM.name()}; border: none; padding: 2px 6px; font-weight: bold; }}'
-                                 f'QToolButton:hover {{ color: {TEXT.name()}; }}')
             button.clicked.connect(lambda checked=False, factor=factor: self.rescale(factor))
             self.zoom_buttons.append(button)
         # a memo's transcript: Clean up, Export... at the bottom left (in view whatever line is said: not in the text,
@@ -658,12 +686,34 @@ class LyricsView(QTextBrowser):
             button.setAutoRaise(True)
             button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             button.setCursor(Qt.CursorShape.PointingHandCursor)
-            button.setStyleSheet('QToolButton { color: #ffb347; border: none; padding: 2px 6px; }'
-                                 f'QToolButton:hover {{ color: {TEXT.name()}; }}')
             button.clicked.connect(lambda checked=False, signal=signal: self._toggle_talk() if signal == 'talk'
                                    else getattr(self, signal).emit())
             button.hide()
             self.transcript_buttons.append(button)
+        self.set_colors(BACKGROUND, TEXT, DIM)
+
+    colors = BACKGROUND, TEXT, DIM
+    accent = accent(BACKGROUND)
+
+    def set_colors(self, background, text, dim):
+        self.colors, self.accent = (background, text, dim), accent(background)
+        self.setStyleSheet(f'QTextBrowser {{ background: {background.name()}; color: {text.name()}; padding: 18px; }}')
+        for button in self.zoom_buttons:
+            button.setStyleSheet(f'QToolButton {{ color: {dim.name()}; border: none; padding: 2px 6px; font-weight: bold; }}'
+                                 f'QToolButton:hover {{ color: {text.name()}; }}')
+        for button in self.transcript_buttons:
+            button.setStyleSheet(f'QToolButton {{ color: {self.accent}; border: none; padding: 2px 6px; }}'
+                                 f'QToolButton:hover {{ color: {text.name()}; }}')
+        self.viewer.set_colors(background, text, dim)
+        self.handle.update()
+
+    def retheme(self):
+        """The theme as it is now; the text, its colours written in it, made again, its place kept."""
+        colors = themed()
+        if colors == self.colors:
+            return
+        self.set_colors(*colors)
+        self.lines_added()
 
     # the text's size: ui.conf visuals/lyrics_view_scale, times the window's font (A- A+, Ctrl + the wheel)
     STEP = 1.12
@@ -937,29 +987,29 @@ class LyricsView(QTextBrowser):
 
     def _render_markers(self):
         from cutemusic.markers import format_time
-        link = f'color:{TEXT.name()}; text-decoration:none'
+        link = f'color:{self.colors[1].name()}; text-decoration:none'
         rows = [] if self.synced else [     # (a transcript already: none to make)
-            f'<p style="margin:4px 0 8px 0"><a href="transcribe:" style="color:#ffb347; text-decoration:none">'
-            f'\u270d Transcribe</a> <span style="color:{DIM.name()}">(its speech, as a transcript here)</span></p>'
-            f'<hr style="border:0; height:1px; background-color:{DIM.name()}; margin:0 0 6px 0">']
+            f'<p style="margin:4px 0 8px 0"><a href="transcribe:" style="color:{self.accent}; text-decoration:none">'
+            f'\u270d Transcribe</a> <span style="color:{self.colors[2].name()}">(its speech, as a transcript here)</span></p>'
+            f'<hr style="border:0; height:1px; background-color:{self.colors[2].name()}; margin:0 0 6px 0">']
         for index, (seconds, name, note) in enumerate(self.markers):
             on = index == self.current
             rows.append(
                 f'<p style="margin:10px 0 2px 0"><a name="m{index}"></a>'
-                f'<a href="seek:{index}" style="color:#ffb347; text-decoration:none">\u25b2 {format_time(seconds)}</a>'
+                f'<a href="seek:{index}" style="color:{self.accent}; text-decoration:none">\u25b2 {format_time(seconds)}</a>'
                 f'&nbsp;&nbsp;<span style="{f"font-weight:bold; font-size:{self._points(1.3)}; " if on else ""}'
-                f'color:{TEXT.name() if on else DIM.name()}">{html.escape(name)}</span>'
-                f'&nbsp;&nbsp;<a href="edit:{index}" style="{link}; color:{DIM.name()}">\u270e Edit</a></p>')
+                f'color:{self.colors[1].name() if on else self.colors[2].name()}">{html.escape(name)}</span>'
+                f'&nbsp;&nbsp;<a href="edit:{index}" style="{link}; color:{self.colors[2].name()}">\u270e Edit</a></p>')
             if note:
-                rows.append(f'<p style="margin:0 0 4px 24px; color:{TEXT.name() if on else DIM.name()}">'
+                rows.append(f'<p style="margin:0 0 4px 24px; color:{self.colors[1].name() if on else self.colors[2].name()}">'
                             + html.escape(note).replace('\n', '<br>') + '</p>')
         if self.synced:             # the transcript (synced lyrics) under the markers, the line said bright
-            rows.append(f'<p style="margin:22px 0 8px 0; color:{DIM.name()}; font-size:small">TRANSCRIPT</p>')
+            rows.append(f'<p style="margin:22px 0 8px 0; color:{self.colors[2].name()}; font-size:small">TRANSCRIPT</p>')
             for index, (seconds, words) in enumerate(self.synced):
                 on = index == getattr(self, 'lyric', -1)
-                rows.append(f'<p style="margin:3px 0; color:{TEXT.name() if on else DIM.name()}'
+                rows.append(f'<p style="margin:3px 0; color:{self.colors[1].name() if on else self.colors[2].name()}'
                             f'{"; font-weight:bold" if on else ""}"><a name="t{index}"></a>'
-                            f'<a href="time:{seconds}" style="color:{DIM.name()}; text-decoration:none">'
+                            f'<a href="time:{seconds}" style="color:{self.colors[2].name()}; text-decoration:none">'
                             f'{format_time(seconds)}</a>&nbsp;&nbsp;{html.escape(words) or "&nbsp;"}</p>')
         self.setHtml(f'<div style="font-size:{self._points()}">' + ''.join(rows) + '</div>')
         self._margins(12)
@@ -1011,7 +1061,7 @@ class LyricsView(QTextBrowser):
                         'or markers: a click under the play bar\'s line, their notes shown here)')
             self.setHtml(self.toHtml().replace('</body>', (
                 f'<p align="center" style="margin-top:18px; font-size:{self._points()}"><a href="transcribe:" '
-                f'style="color:#ffb347; text-decoration:none">\u270d Transcribe</a> <span style="color:{DIM.name()}">'
+                f'style="color:{self.accent}; text-decoration:none">\u270d Transcribe</a> <span style="color:{self.colors[2].name()}">'
                 f'(its speech written down here: Whisper, on this computer)</span></p></body>')))
         else:
             from cutemusic.transcribe import sentence_case
@@ -1098,7 +1148,7 @@ class LyricsView(QTextBrowser):
             seconds, words, kind = line if len(line) > 2 else (*line, 'line')
             on = index == self.current
             # the line said: the markers' orange, underlined (where it is, at a glance); the others dim
-            color = '#ffb347' if kind != 'line' or on else TEXT.name() if index == stepped else DIM.name()
+            color = self.accent if kind != 'line' or on else self.colors[1].name() if index == stepped else self.colors[2].name()
             style = f'color:{color}' + (f'; font-size:{self._points(1.35)}' if on else '') + \
                 ('; font-style:italic' if kind == 'note' else '')
             link = style + ('; text-decoration:underline' if on else '; text-decoration:none')
@@ -1114,7 +1164,7 @@ class LyricsView(QTextBrowser):
             rows.append(f'<p align="{align}" style="{style}; margin:{top}px {right}px {gap}px {left}px">'
                         f'<a name="l{index}"></a><a href="time:{seconds:.3f}" style="{link}">'
                         f'{html.escape(words) or "&nbsp;"}</a>'
-                        + (f'&nbsp;<span style="color:#ffb347; font-size:small; font-weight:normal">'
+                        + (f'&nbsp;<span style="color:{self.accent}; font-size:small; font-weight:normal">'
                            f'\U0001F5BC{marks[index]}</span>' if index in marks else '') + '</p>')
         self.setHtml(f'<div style="text-align:center; font-size:{self._points()}">' + ''.join(rows) + '</div>')
         self._margins(self.viewport().height() / 2)        # the first and last lines can be in the middle too
@@ -1238,6 +1288,22 @@ class VUMeter(AnalogFaces, QWidget):
         self.timer.timeout.connect(self._tick)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setToolTip('Click: the next style')
+
+    colors = BACKGROUND, TEXT, DIM      # behind and around the meter (the VU page's: the theme's, VUPage.retheme)
+
+    def set_colors(self, background, text, dim):
+        self.colors = background, text, dim
+        self._spectrum_cache = None
+        self.update()
+
+    def _dim_out(self, painter, rect):
+        """Unlit, the styles without a window of their own: faded into what is behind them."""
+        if self.colors[0].lightness() < 128:
+            self._darken(painter, rect, 0)
+        else:
+            veil = QColor(self.colors[0])
+            veil.setAlpha(150)
+            painter.fillRect(rect, veil)
 
     def set_style(self, style):
         self.style = style
@@ -1430,16 +1496,16 @@ class VUMeter(AnalogFaces, QWidget):
         if self.style == 'spectrum':
             self._paint_spectrum_cached(painter, font)
             if self.unlit:
-                self._darken(painter, QRectF(self.rect()), 0)
+                self._dim_out(painter, QRectF(self.rect()))
             return
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.fillRect(self.rect(), BACKGROUND)
+        painter.fillRect(self.rect(), self.colors[0])
         painter.setFont(font)
         left, top = self._frame()
         painter.translate(left, top)        # room around the meter (the needles keep their own)
         getattr(self, f'_paint_{self.style}', self._paint_bars)(painter)
         if self.unlit and self.style != 'needles':
-            self._darken(painter, QRectF(self.rect()).translated(-left, -top), 0)
+            self._dim_out(painter, QRectF(self.rect()).translated(-left, -top))
 
     # room around the meters, as around the needles (NEEDLES_BORDER): not edge to edge; none in the amplifier's
     # meter window (framed False), which is their frame
@@ -1484,9 +1550,9 @@ class VUMeter(AnalogFaces, QWidget):
             if self.peaks[channel][0] > self.FLOOR and not compact:
                 x = rect.left() + width * self._ratio(self.peaks[channel][0])
                 painter.fillRect(QRectF(x - 2, rect.top(), 3, rect.height()), QColor('#ffffff'))
-            painter.setPen(DIM)
+            painter.setPen(self.colors[2])
             painter.drawText(QRectF(rect.left() - 28, rect.top(), 22, rect.height()), Qt.AlignmentFlag.AlignCenter, label)
-        painter.setPen(QPen(DIM, 1))
+        painter.setPen(QPen(self.colors[2], 1))
         for db in (-60, -50, -40, -30, -20, -12, -6, -3, 0):
             x = margin + width * self._ratio(db)
             painter.drawLine(QPointF(x, top - 6), QPointF(x, top - 2))
@@ -1565,6 +1631,12 @@ class VUMeter(AnalogFaces, QWidget):
         centre = self._aw() / 2
         for channel, label in enumerate(('L', 'R')):
             left = centre + (-width - 30 if channel == 0 else 30)
+            if self.colors[0].lightness() >= 128:       # a light theme: the ladder on a dark panel, as the bars
+                painter.save()
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(QColor('#1c2029'))
+                painter.drawRoundedRect(QRectF(left - 4, margin - 3, width + 8, height + 6), 4, 4)
+                painter.restore()
             lit = self._ratio(self.rms[channel]) * segments
             peak = int(self._ratio(self.peaks[channel][0]) * segments - 0.001) if self.peaks[channel][0] > self.FLOOR else -1
             for index in range(segments):
@@ -1575,9 +1647,9 @@ class VUMeter(AnalogFaces, QWidget):
                     color = QColor(color.red() * 22 // 100, color.green() * 22 // 100, color.blue() * 22 // 100)
                 rect = QRectF(left, margin + height - (index + 1) * step + 1.5, width, step - 3)
                 painter.fillRect(rect, color)
-            painter.setPen(DIM)
+            painter.setPen(self.colors[2])
             painter.drawText(QRectF(left, margin + height + 2, width, 18), Qt.AlignmentFlag.AlignCenter, label)
-        painter.setPen(DIM)
+        painter.setPen(self.colors[2])
         line = painter.fontMetrics().height() * 0.9
         last = None         # short (the dock): the numbers that would overlap the one above left out
         for db in (0, -6, -12, -18, -30, -40, -50, -60):
@@ -1613,7 +1685,7 @@ class VUMeter(AnalogFaces, QWidget):
                 image = QImage(max(1, round(self.width() * ratio)), max(1, round(self.height() * ratio)),
                                QImage.Format.Format_ARGB32_Premultiplied)
                 image.setDevicePixelRatio(ratio)
-                image.fill(BACKGROUND if mode == 'empty' else Qt.GlobalColor.transparent)
+                image.fill(self.colors[0] if mode == 'empty' else Qt.GlobalColor.transparent)
                 cached = QPainter(image)
                 cached.setRenderHint(QPainter.RenderHint.Antialiasing)
                 cached.setRenderHint(QPainter.RenderHint.TextAntialiasing)
@@ -1686,7 +1758,7 @@ class VUMeter(AnalogFaces, QWidget):
         font = QFont(painter.font())
         font.setPixelSize(round(label))
         painter.setFont(font)
-        painter.setPen(DIM)
+        painter.setPen(self.colors[2])
         low, high = (math.log2(f) for f in self.FREQUENCIES)
         width = self._aw() - 2 * side
         for frequency, text in self.LABELS:
@@ -1719,8 +1791,6 @@ class LyricsStrip(QWidget):
             button.setAutoRaise(True)
             button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             button.setCursor(Qt.CursorShape.PointingHandCursor)
-            button.setStyleSheet(f'QToolButton {{ color: {DIM.name()}; border: none; padding: 1px 4px; }}'
-                                 f'QToolButton:hover {{ color: {TEXT.name()}; }}')
             button.clicked.connect(lambda checked=False, factor=factor: self._rescale(factor))
             self.buttons.append(button)
         self.timed = None       # [(seconds, line)]
@@ -1728,10 +1798,18 @@ class LyricsStrip(QWidget):
         self.duration = 0.0
         self.current = -1
         self.setAutoFillBackground(True)
-        palette = self.palette()
-        palette.setColor(self.backgroundRole(), BACKGROUND)
-        self.setPalette(palette)
+        self.set_colors(BACKGROUND, TEXT, DIM)
         self.hide()
+
+    def set_colors(self, background, text, dim):
+        self.colors = background, text, dim
+        palette = self.palette()
+        palette.setColor(self.backgroundRole(), background)
+        self.setPalette(palette)
+        for button in self.buttons:
+            button.setStyleSheet(f'QToolButton {{ color: {dim.name()}; border: none; padding: 1px 4px; }}'
+                                 f'QToolButton:hover {{ color: {text.name()}; }}')
+        self.update()
 
     @classmethod
     def scale(cls):
@@ -1809,7 +1887,8 @@ class LyricsStrip(QWidget):
 
     def paintEvent(self, event):
         painter = QPainter(self)
-        painter.fillRect(self.rect(), BACKGROUND)
+        background, text, dim = self.colors
+        painter.fillRect(self.rect(), background)
         lines = self._lines()
         if not lines:
             return
@@ -1826,7 +1905,7 @@ class LyricsStrip(QWidget):
                 font.setPointSizeF(font.pointSizeF() * 1.3)
                 font.setBold(True)
             painter.setFont(font)
-            painter.setPen(TEXT if row == middle else DIM)
+            painter.setPen(text if row == middle else dim)
             rect = QRectF(16, row * height, self.width() - 32, height)
             painter.drawText(rect, Qt.AlignmentFlag.AlignCenter,
                              painter.fontMetrics().elidedText(lines[index] or '♪', Qt.TextElideMode.ElideRight, int(rect.width())))
@@ -1839,8 +1918,11 @@ class _Body(QWidget):
         super().__init__(page)
         self.page = page
         self.setAutoFillBackground(True)
+        self.set_background(BACKGROUND)
+
+    def set_background(self, background):
         palette = self.palette()
-        palette.setColor(self.backgroundRole(), BACKGROUND)
+        palette.setColor(self.backgroundRole(), background)
         self.setPalette(palette)
 
     def resizeEvent(self, event):
@@ -1867,6 +1949,7 @@ class VUPage(QWidget):
     ui.conf: visuals/vu_lava)."""
 
     STYLES = VU_STYLES + [('lava', 'Lava lamp')]
+    lamp_shown = pyqtSignal(bool)       # the lava lamp shown (dark whatever the theme) or a meter
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -1882,14 +1965,6 @@ class VUPage(QWidget):
         layout.addWidget(self.body, 1)
         bar = QWidget()
         bar.setAutoFillBackground(True)
-        palette = bar.palette()
-        palette.setColor(bar.backgroundRole(), BACKGROUND)
-        # the style buttons are drawn from the window and text colours: dark ones here whatever the theme (a light
-        # theme's dark text on this dark bar left them invisible)
-        palette.setColor(palette.ColorRole.Window, BACKGROUND)
-        palette.setColor(palette.ColorRole.ButtonText, TEXT)
-        palette.setColor(palette.ColorRole.WindowText, TEXT)
-        bar.setPalette(palette)
         row = QHBoxLayout(bar)
         row.setContentsMargins(8, 4, 8, 8)
         row.setSpacing(0)
@@ -1901,7 +1976,7 @@ class VUPage(QWidget):
         for index, (name, label) in enumerate(self.STYLES):
             button = QPushButton(label)
             button.setFont(small)
-            set_line_icon(button, name, TEXT)        # the bar is dark whatever the theme
+            button.setProperty('vu_style', name)        # (its icon: retheme)
             button.setIconSize(QSize(14, 14))
             button.setCheckable(True)
             button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
@@ -1913,11 +1988,35 @@ class VUPage(QWidget):
         row.addStretch(1)
         layout.addWidget(bar)
         self.style_bar = bar        # (hidden in full screen)
+        self.retheme()
         self.buttons.idClicked.connect(self._clicked)
         self.meter.style_changed.connect(self._style_changed)
         style = util.settings().value('visuals/vu_style', 'bars', type=str)
         self.meter.set_style(style if style in dict(VU_STYLES) else 'bars')
         self.show_lava(util.settings().value('visuals/vu_lava', False, type=bool))
+
+    def colors(self):
+        """(background, text, dim text): the theme's; the lava lamp glows in the dark."""
+        return (BACKGROUND, TEXT, DIM) if self.lava.isVisibleTo(self) else themed()
+
+    def retheme(self):
+        """The theme as it is now, or the lamp shown or not: behind the meter, the lyrics, the styles' buttons."""
+        colors = self.colors()
+        if colors == getattr(self, '_colors', None):
+            return
+        self._colors = colors
+        background, text, dim = colors
+        self.body.set_background(background)
+        self.meter.set_colors(*colors)
+        self.lyrics.set_colors(*colors)
+        # the style buttons are drawn from the window and text colours: those of this bar
+        palette = QPalette(QApplication.palette())
+        palette.setColor(palette.ColorRole.Window, background)
+        palette.setColor(palette.ColorRole.ButtonText, text)
+        palette.setColor(palette.ColorRole.WindowText, text)
+        self.style_bar.setPalette(palette)
+        for button in self.buttons.buttons():
+            set_line_icon(button, button.property('vu_style'), text)
 
     def _clicked(self, index):
         name = self.STYLES[index][0]
@@ -1930,6 +2029,8 @@ class VUPage(QWidget):
     def show_lava(self, on):
         self.lava.setVisible(on)
         util.settings().setValue('visuals/vu_lava', bool(on))
+        self.retheme()
+        self.lamp_shown.emit(bool(on))
         self.body.arrange()
         self._style_changed('lava' if on else self.meter.style)
 
@@ -2020,6 +2121,7 @@ class VisualPane(QWidget):
         layout.addWidget(self.stack, 1)
         layout.addWidget(self.song_info)
         self.buttons.idClicked.connect(self.show_page)
+        self.vu_page.lamp_shown.connect(lambda on: self.retheme())
         settings = util.settings()
         page = settings.value('visuals/page', 'amp', type=str)        # the first time: the amplifier
         if page == 'lava':      # (a page once, a VU meter style now)
@@ -2039,8 +2141,31 @@ class VisualPane(QWidget):
         self.browser_pill.setVisible(not shown)
         self.browser_gap.setVisible(not shown)
 
+    def surround(self):
+        """The background of the view shown."""
+        return self._page_colors()[0]
+
+    def _page_colors(self):
+        """The amplifier, the VU meter and the lyrics follow the theme, the others (and the lava lamp) are dark."""
+        page = self.stack.currentWidget()
+        return themed() if page in (self.amp, self.lyrics) else self.vu_page.colors() if page is self.vu_page else (BACKGROUND, TEXT, DIM)
+
+    def retheme(self):
+        """The theme or the page changed: around the amplifier and the VU meter, the lyrics, the file info under the page."""
+        self.amp.retheme()
+        self.vu_page.retheme()
+        self.lyrics.retheme()
+        background, text, dim = self._page_colors()
+        self.song_info.set_colors(background, dim)
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() == event.Type.PaletteChange and hasattr(self, 'song_info'):
+            self.retheme()
+
     def show_page(self, index):
         self.stack.setCurrentIndex(index)
+        self.retheme()
         self.buttons.button(index).setChecked(True)
         util.settings().setValue('visuals/page', PAGES[index][0])
         self.page_changed.emit(PAGES[index][0])

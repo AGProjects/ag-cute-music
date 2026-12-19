@@ -11,7 +11,7 @@ import urllib.parse
 
 from PyQt6.QtCore import QEvent, QObject, QSize, Qt, QTimer, QUrl, pyqtSignal
 from PyQt6.QtGui import QAction, QActionGroup, QKeySequence, QPalette
-from PyQt6.QtWidgets import (QApplication, QFileDialog, QMessageBox, QHBoxLayout, QLabel, QMainWindow, QSlider, QTabWidget, QSplitter, QToolButton,
+from PyQt6.QtWidgets import (QApplication, QFileDialog, QMessageBox, QHBoxLayout, QLabel, QMainWindow, QSlider, QSplitter, QToolButton,
                              QVBoxLayout, QWidget)
 
 from cutemusic import APP_NAME, util
@@ -173,12 +173,11 @@ class MouseRest(QObject):
                 continue            # (hidden by the window: _apply_transport)
             visible = shown or widget in kept
             widget.setVisible(visible)
-            # where they were: the views' dark background, not the window's grey
+            # where they were: the view's background, not the window's grey
             parent = widget.parentWidget()
             if not visible:
-                from cutemusic.visuals import BACKGROUND
                 palette = parent.palette()
-                palette.setColor(palette.ColorRole.Window, BACKGROUND)
+                palette.setColor(palette.ColorRole.Window, self.parent().visuals.surround())
                 parent.setPalette(palette)
                 parent.setAutoFillBackground(True)
             else:
@@ -353,11 +352,8 @@ class MainWindow(QMainWindow):
         from cutemusic.history import Positions
         self.positions = Positions()        # where long songs (memos) were left: gone on from there
         self.history_view = HistoryView(self.history, positions=self.positions)
-        self.tabs = QTabWidget()
-        self.tabs.setDocumentMode(True)
-        # a narrow pane: the tabs' names shortened (Libr…), never scroll arrows hiding some of them
-        self.tabs.tabBar().setUsesScrollButtons(False)
-        self.tabs.tabBar().setElideMode(Qt.TextElideMode.ElideRight)
+        from cutemusic.apptabs import AppTabs
+        self.tabs = AppTabs()           # (its tabs in a row of their own above the panes: tabs.row)
         self.tabs.addTab(self.browser, 'Library')
         # negatives (negatives.py): the songs without their singer, made in the background; the Negatives tab, after
         # the Library and as it is, shows the ones made (played with the lyrics shown) and the ones being made
@@ -395,7 +391,7 @@ class MainWindow(QMainWindow):
         self.tabs.insertTab(1, self.podcasts_view, 'Podcasts')      # (after the Library)
         self.player.stream_of = lambda path: next((track['stream'] for track in self.queue.tracks if track.get('stream')
                                                    and os.path.normpath(track.path) == os.path.normpath(path)), None)
-        # × at the right end of the tabs: the browser closed (the Browser pill brings it back)
+        # × at the right end of the tabs' row: the browser closed (the Browser pill brings it back)
         close = QToolButton()
         close.setText('\u00d7')
         close.setAutoRaise(True)
@@ -403,7 +399,7 @@ class MainWindow(QMainWindow):
         close.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         close.setStyleSheet('QToolButton { font-size: 16px; padding: 0 6px 4px 6px; border: none; }')     # (lifted: on the tabs' text line)
         close.clicked.connect(lambda: self.set_library_shown(False))
-        self.tabs.setCornerWidget(close, Qt.Corner.TopRightCorner)
+        self.tabs.setCornerWidget(close)
         self.visuals = VisualPane()
         # Lyrics, a song's markers' index: a time clicked (played from there), Edit, + Marker here
         self.visuals.lyrics.marker_seek.connect(lambda seconds: self._seek(seconds))
@@ -451,6 +447,7 @@ class MainWindow(QMainWindow):
         central = QWidget()
         layout = QVBoxLayout(central)
         layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(self.tabs.row)         # the application's tabs, the window's width; the views' inside their pane
         layout.addWidget(splitter, 1)
         self.transport = self._transport()
         # its slot: the play bar, or on the mixer the remote of the app MUSIC plays from (Spotify, Music: _remote_bar)
@@ -504,7 +501,7 @@ class MainWindow(QMainWindow):
         self.set_library_shown(settings.value('window/library', True, type=bool))
         self._library_for_page(settings.value('visuals/page', '', type=str))       # started on the mixer
         self.tabs.setCurrentIndex(settings.value('window/tab', 0, type=int))
-        self.tabs.currentChanged.connect(lambda index: util.settings().setValue('window/tab', index))
+        self.tabs.tab_changed.connect(lambda index: util.settings().setValue('window/tab', index))
 
         self.browser.play.connect(self.play_tracks)
         self.browser.queue.connect(self._enqueue)
@@ -601,7 +598,7 @@ class MainWindow(QMainWindow):
         self.queue_view.jump.connect(self._jump)
         self.queue_view.remove.connect(self._remove_from_queue)
         self.queue_view.reorder.connect(self._reorder_queue)
-        self.tabs.currentChanged.connect(lambda index: self.tabs.widget(index) is self.queue_view and self.queue_view.show_current())
+        self.tabs.tab_changed.connect(lambda index: self.tabs.widget(index) is self.queue_view and self.queue_view.show_current())
         self.player.state_changed.connect(self._state_changed)
         self.player.position.connect(self._position)
         self.player.levels.connect(self.visuals.set_levels)

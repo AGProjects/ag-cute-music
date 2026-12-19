@@ -20,8 +20,8 @@ import time
 
 from PyQt6.QtCore import QPointF, QRectF, Qt, QTimer, QUrl, pyqtSignal
 from PyQt6.QtGui import (QColor, QConicalGradient, QDesktopServices, QFont, QFontMetricsF, QLinearGradient, QPainter,
-                         QPainterPath, QPen, QPixmap, QRadialGradient)
-from PyQt6.QtWidgets import QMenu, QToolButton, QToolTip, QWidget
+                         QPainterPath, QPalette, QPen, QPixmap, QRadialGradient)
+from PyQt6.QtWidgets import QApplication, QMenu, QToolButton, QToolTip, QWidget
 
 from cutemusic.util import on_screen
 from cutemusic import util
@@ -261,13 +261,11 @@ class AmpView(AnalogFaces, QWidget):
             button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             button.setCursor(Qt.CursorShape.PointingHandCursor)
             # as the lyrics' A- A+ (visuals.LyricsStrip) at the bottom right, here at the top left, a little bigger
-            from cutemusic.visuals import DIM, TEXT
             font = QFont(self.font())
             font.setPointSizeF(font.pointSizeF() * 1.05)
             font.setBold(True)
             button.setFont(font)
-            button.setStyleSheet(f'QToolButton {{ color: {DIM.name()}; border: none; padding: 1px 2px; }}'
-                                 f'QToolButton:hover {{ color: {TEXT.name()}; }}  QToolButton:disabled {{ color: #3a3f48; }}')
+            button.setStyleSheet(self._size_style(BACKGROUND, QColor('#e8eaf0'), QColor('#8a90a0')))
             button.adjustSize()
             button.clicked.connect(lambda checked=False, step=step: self.resize_by(step))
             self.size_buttons.append(button)
@@ -321,8 +319,30 @@ class AmpView(AnalogFaces, QWidget):
     def _colors(self):
         plate = self.plate
         if plate == 'theme':        # the theme's windows dark or light
-            plate = 'dark' if self.palette().color(self.palette().ColorRole.Window).lightness() < 128 else 'aluminium'
+            plate = 'dark' if QApplication.palette().color(QPalette.ColorRole.Window).lightness() < 128 else 'aluminium'
         return _PLATE_COLORS[plate]
+
+    surround = BACKGROUND       # around the plate: the theme's (retheme, visuals.themed)
+
+    @staticmethod
+    def _size_style(background, text, dim):
+        return (f'QToolButton {{ color: {dim.name()}; border: none; padding: 1px 2px; }}'
+                f'QToolButton:hover {{ color: {text.name()}; }}'
+                f'QToolButton:disabled {{ color: {"#3a3f48" if background.lightness() < 128 else "#b4b8c0"}; }}')
+
+    def retheme(self):
+        """The theme as it is now: around the plate, the lyrics under it, the - and +. (The web page's amplifier,
+        web.py, is not told: dark as its page.)"""
+        from cutemusic.visuals import themed
+        colors = themed()
+        if colors[0] == self.surround:
+            return
+        self.surround = colors[0]
+        self.lyrics.set_colors(*colors)
+        for button in self.size_buttons:
+            button.setStyleSheet(self._size_style(*colors))
+        self._panel = None
+        self.update()
 
     def changeEvent(self, event):
         super().changeEvent(event)
@@ -940,7 +960,7 @@ class AmpView(AnalogFaces, QWidget):
         ratio = self.devicePixelRatioF()
         pixmap = QPixmap(round(self.width() * ratio), round(self.height() * ratio))
         pixmap.setDevicePixelRatio(ratio)
-        pixmap.fill(BACKGROUND)
+        pixmap.fill(self.surround)
         painter = QPainter(pixmap)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         layout = self._layout
