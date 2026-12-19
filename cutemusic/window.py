@@ -334,6 +334,9 @@ class MainWindow(QMainWindow):
         self.together = Together(self)          # this computer playing along with the one followed (Play together...)
         self.together.changed.connect(self._together_changed)
         from cutemusic.sync import AutoFollow
+        from cutemusic.rooms import RoomWatch
+        self.room_watch = None          # (a Sonos room going on by itself followed: made once the window is there)
+        self._make_room_watch = lambda: setattr(self, 'room_watch', RoomWatch(self))
         self.auto_follow = AutoFollow(self)     # with control from the LAN allowed: the one playing last followed
         self.downloader = Downloader(self)
         self.downloader.done.connect(self._downloaded)
@@ -804,6 +807,12 @@ class MainWindow(QMainWindow):
         self.player.started.connect(self._started)
         self.player.volume_reported.connect(self._room_volume)
         self.player.remote_status.connect(self._room_status)
+        self.player.room_busy.connect(self._room_busy)
+        self.player.levels.connect(self._got_levels)        # (the followed player's, a Sonos room's: through it too)
+        self._levels_timer = QTimer(self)
+        self._levels_timer.setInterval(1000)
+        self._levels_timer.timeout.connect(self._look_levels)
+        self._levels_timer.start()
         self.player.waiting_changed.connect(lambda text: self.show_waiting())
         # between Play and the sound (a podcast, a Sonos room): said over the view and in the play bar
         self._waiting_label = QLabel(self.visuals)
@@ -853,6 +862,7 @@ class MainWindow(QMainWindow):
         self._saved_at = 0.0
         self._media_keys()
         self._resume()
+        self._make_room_watch()
         if sys.platform == 'darwin':
             from cutemusic.nowplaying import NowPlaying
             self.mpris = NowPlaying(self)       # the media keys, also without the focus: macOS's Now Playing
@@ -3771,6 +3781,16 @@ class MainWindow(QMainWindow):
         if not self.mirror.active:
             return False
         entry = self.mirror.entry
+        if entry.get('room'):           # a Sonos room going on by itself: driven from here from now on
+            if op == 'play_tracks':
+                room = entry['room']
+                self.mirror.stop(quiet=True)
+                self.mirror.following.emit('')
+                from cutemusic.sonos import output_name
+                self._set_own_output(output_name(room))
+            else:
+                self.room_watch.take()
+            return False
         refs = [self.track_ref(track) for track in tracks]
         # where their libraries are: that player may not have read them (a phone's queue kept from before)
         args['libraries'] = {track['library']: track['remote'] for track in tracks
@@ -3801,6 +3821,9 @@ class MainWindow(QMainWindow):
         if not self.mirror.active:
             return False
         entry = self.mirror.entry
+        if entry.get('room') and op in ('output', 'handoff', 'remove', 'reorder'):
+            self._room_asked(op, entry, args)
+            return True
         import threading
         from cutemusic.sync import send_command
         log.info(f'[sync] {op} sent to {entry["name"]}' + (f' {args}' if args else ''))
@@ -3813,6 +3836,32 @@ class MainWindow(QMainWindow):
                 log.info(f'[sync] {text}')
         threading.Thread(target=send, name='remote command', daemon=True).start()
         return True
+
+    def _room_asked(self, op, entry, args):
+        """Following a Sonos room going on by itself: what it cannot do, done from here, its queue taken first."""
+        from cutemusic import sonos
+        watch = self.room_watch
+        if op in ('remove', 'reorder'):
+            if watch.take() is not None:
+                self.player_sync._queue()
+                self.player_sync.command(dict(args, op=op, base_seq=self.player_sync.queue_seq), 'here')
+            return
+        output, target = args.get('output') or '', args.get('target')
+        room = sonos.room_of(output)
+        if op == 'output' and sonos.same_room(room, entry['room']):
+            return
+        taken = watch.take(drive=False)
+        if taken is None:
+            return
+        watch.pause(taken['address'])
+        if op == 'output' or target == self._own_dev():
+            self._set_own_output(output or None)
+            self.play_queue_at(taken['tracks'], taken['index'], taken['position'], paused=not taken['playing'])
+            return
+        player = next((found for found in self.player_discovery.players.values() if found['dev'] == target), None)
+        if player is not None:          # moved to another player: from this one, as if it played here
+            self._position_seconds = taken['position']
+            self.player_sync.handoff(player, output, playing=taken['playing'])
 
     def toggle(self):
         if self._following('toggle'):
@@ -5215,6 +5264,45 @@ class MainWindow(QMainWindow):
         util.settings().setValue('player/output_volumes', json.dumps(volumes))
         self._mpris_update()
 
+    LEVELS_LATE = 4.0       # s playing without levels before the meters go dark
+    _levels_at = 0.0        # when the meters last got any
+    _unlit = False
+
+    def _got_levels(self, rms, peak):
+        if rms:
+            self._levels_at = time.monotonic()
+            if self._unlit:
+                self._set_unlit(False)
+
+    def _look_levels(self):
+        """The meters' lamps off while the music is heard and nobody has its levels (a needle at rest is silence); paused:
+        as they are."""
+        state = self.mirror.state if self.mirror.active else self.player.state
+        now = time.monotonic()
+        if state != 'playing' or self._waiting_text:
+            self._levels_at = max(self._levels_at, now - 1.0)
+            if state == 'stopped' and self._unlit:
+                self._set_unlit(False)
+        elif now - self._levels_at > self.LEVELS_LATE and not self._unlit:
+            self._set_unlit(True)
+
+    def _set_unlit(self, on):
+        self._unlit = on
+        self.visuals.set_unlit(on)
+        self.dock.vu.set_unlit(on)
+
+    def _room_busy(self, other):
+        from PyQt6.QtWidgets import QMessageBox
+        from cutemusic.sonos import room_of
+        room = room_of(self.player.output)
+        box = QMessageBox(QMessageBox.Icon.Question, 'Sonos', f'{room} is playing {other}. Replace it?', parent=self)
+        replace = box.addButton('Replace', QMessageBox.ButtonRole.AcceptRole)
+        box.addButton(QMessageBox.StandardButton.Cancel)
+        box.setModal(True)
+        box.buttonClicked.connect(lambda button: self.player.replace_room() if button is replace else None)
+        box.show()
+        self._busy_box = box
+
     _waiting_text = ''      # what is waited for, as last shown
     _waiting_since = 0.0
 
@@ -5260,6 +5348,7 @@ class MainWindow(QMainWindow):
                 return True
         return False
 
+    room_sent = {}          # {path: the address a room was given for it by another player} (rooms.RoomWatch.take)
     ROOM_QUEUE = 300        # songs a Sonos room is given at most
 
     def _room_queue(self):
@@ -5281,6 +5370,7 @@ class MainWindow(QMainWindow):
                 if not track.get('stream'):
                     continue
                 entry.update(url=track['stream'], stream=track['stream'], cover=track.get('image') or None)     # (the room streams it itself)
+            entry['sent'] = self.room_sent.get(track.path)          # (taken over from a room: as it was given to it)
             entries.append(entry)
         return entries
 
@@ -5621,6 +5711,8 @@ class MainWindow(QMainWindow):
         self.web.stop()
         self.discovery.stop()
         self.auto_follow.stop()
+        if self.room_watch is not None:
+            self.room_watch.stop()
         self.mirror.stop(quiet=True)
         self.player_discovery.stop()
         self.player_sync.stop()

@@ -48,6 +48,19 @@ class AnalogFaces:
         painter.setBrush(glare)
         painter.drawRoundedRect(window, 4, 4)
 
+    unlit = False       # playing with no levels for the meters: their lamps off (Window._look_levels)
+
+    def set_unlit(self, on):
+        if on != self.unlit:
+            self.unlit = on
+            self.update()
+
+    def _darken(self, painter, window, radius=4):
+        """The lamps off: the meters there, the needles at rest, dark."""
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(8, 10, 14, 185))
+        painter.drawRoundedRect(window, radius, radius)
+
     def _draw_needle(self, painter, face, ratio, peak):
         pivot, radius = self._pivot(face)
         painter.save()

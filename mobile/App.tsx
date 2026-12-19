@@ -34,6 +34,7 @@ import TrackPlayer from 'react-native-track-player';
 import { useNowTrack } from './src/now';
 import { startFollowing } from './src/follow';
 import { startServer } from './src/server';
+import { startRooms } from './src/rooms';
 import { startSonos } from './src/sonos';
 import { useVolumeKeys } from './src/volume';
 import { startShared } from './src/shared';
@@ -260,6 +261,7 @@ function Main() {
   // the players on the LAN, followed as the setting says (src/follow.ts); off the LAN, none
   useEffect(() => startFollowing(lan), [lan]);
   useEffect(() => startSonos(lan), [lan]);
+  useEffect(() => startRooms(lan), [lan]);
   useVolumeKeys(); // (the phone a remote: its volume keys the music's, volume.ts)
   // this phone's player on the LAN: followed and controlled by the others (src/server.ts)
   useEffect(() => {

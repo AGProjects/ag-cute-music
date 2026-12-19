@@ -299,16 +299,23 @@ export async function infoSections(item: QueuedTrack): Promise<Section[]> {
   const library = libraryOf(item);
   let sections: Section[];
   if (f) {
-    const answer = await asked(f.player.address);
+    const answer = f.player.room
+      ? (require('./rooms').roomInfo() as Section[])
+      : await asked(f.player.address);
     const rows: [string, string][] = [
-      ['Plays it', `${f.player.name}, ${f.player.address.split('//')[1]}`],
+      [
+        'Plays it',
+        f.player.room
+          ? `${f.player.name} (Sonos)`
+          : `${f.player.name}, ${f.player.address.split('//')[1]}`,
+      ],
       ['Output', f.state.output?.output_id || 'System default'],
     ];
     if (typeof answer === 'string') {
       rows.push(['Its details', answer]);
     }
     sections = [
-      ['Following another player', rows],
+      [f.player.room ? 'Following a room' : 'Following another player', rows],
       ...(typeof answer === 'string'
         ? []
         : answer.map(

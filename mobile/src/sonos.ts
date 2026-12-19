@@ -20,7 +20,12 @@
 // started again finds the room still playing them and goes on as its remote.
 
 import { useEffect, useState } from 'react';
-import { DeviceEventEmitter, NativeModules, Platform } from 'react-native';
+import {
+  Alert,
+  DeviceEventEmitter,
+  NativeModules,
+  Platform,
+} from 'react-native';
 import Zeroconf, { Service } from 'react-native-zeroconf';
 import TrackPlayer, { Event, State } from 'react-native-track-player';
 
@@ -63,6 +68,10 @@ const SERVICES: Record<string, [string, string]> = {
     '/MediaRenderer/GroupRenderingControl/Control',
     'urn:schemas-upnp-org:service:GroupRenderingControl:1',
   ],
+  ContentDirectory: [
+    '/MediaServer/ContentDirectory/Control',
+    'urn:schemas-upnp-org:service:ContentDirectory:1',
+  ],
   ZoneGroupTopology: [
     '/ZoneGroupTopology/Control',
     'urn:schemas-upnp-org:service:ZoneGroupTopology:1',
@@ -101,7 +110,7 @@ const unescapeXml = (text: string) =>
     .replace(/&apos;/g, "'")
     .replace(/&amp;/g, '&');
 
-async function soap(
+export async function soap(
   address: string,
   service: string,
   action: string,
@@ -168,14 +177,14 @@ async function soap(
   return result;
 }
 
-const seconds = (text: string | undefined) => {
+export const seconds = (text: string | undefined) => {
   const parts = (text || '').split(':').map(Number);
   if (parts.some(Number.isNaN)) {
     return 0;
   }
   return parts.reduce((total, part) => total * 60 + part, 0);
 };
-const clock = (s: number) => {
+export const clock = (s: number) => {
   const t = Math.max(0, Math.floor(s));
   return `${Math.floor(t / 3600)}:${String(Math.floor(t / 60) % 60).padStart(
     2,
@@ -622,7 +631,12 @@ async function find(): Promise<string> {
 
 function didl(entry: Entry) {
   const art = entry.cover
-    ? `<upnp:albumArtURI>${escapeXml(entry.cover)}</upnp:albumArtURI>`
+    ? // (who gave it: for the others, should this phone be gone: rooms.ts)
+      `<upnp:albumArtURI>${escapeXml(
+        `${entry.cover.split('#')[0]}#cutemusic=${encodeURIComponent(
+          deviceName(),
+        )}`,
+      )}</upnp:albumArtURI>`
     : '';
   return (
     '<DIDL-Lite xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/" ' +
@@ -672,6 +686,37 @@ async function fill(count: number) {
   }
 }
 
+// What the room plays now that no CuteMusic gave it (Spotify, a radio, the TV), by name; '': nothing
+let sure = false; // (it may be replaced)
+async function otherOn(at: string): Promise<string> {
+  const zero: [string, number][] = [['InstanceID', 0]];
+  const { CurrentTransportState } = await soap(
+    at,
+    'AVTransport',
+    'GetTransportInfo',
+    zero,
+  );
+  if (CurrentTransportState !== 'PLAYING') {
+    return '';
+  }
+  let uri =
+    (await soap(at, 'AVTransport', 'GetMediaInfo', zero)).CurrentURI || '';
+  if (uri.startsWith('x-rincon-queue:')) {
+    uri =
+      (await soap(at, 'AVTransport', 'GetPositionInfo', zero)).TrackURI || '';
+    if (!uri || /^https?:/.test(uri)) {
+      return '';
+    }
+  }
+  return /spotify/i.test(uri)
+    ? 'Spotify'
+    : uri.startsWith('x-sonos-htastream')
+    ? 'the TV'
+    : uri.startsWith('x-rincon-stream')
+    ? 'a line in'
+    : 'something else';
+}
+
 async function load(given: Entry[], start: number | null, paused: boolean) {
   const at0 = await find();
   const ids = given.map(e => e.id);
@@ -695,6 +740,30 @@ async function load(given: Entry[], start: number | null, paused: boolean) {
     return;
   }
   const from = start ?? 0;
+  if (at === null && !sure) {
+    const other = await otherOn(at0);
+    if (other) {
+      console.log(`[sonos] ${room} plays ${other}: asked first`);
+      loaded = false;
+      setAnchor(false);
+      say('');
+      const on = room;
+      Alert.alert('Sonos', `${room} is playing ${other}. Replace it?`, [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Replace',
+          onPress: () => {
+            if (room === on) {
+              sure = true;
+              sync(start, false);
+            }
+          },
+        },
+      ]);
+      return;
+    }
+  }
+  sure = false;
   if (at === null) {
     say(`Loading on ${room}...`);
     expect = {
@@ -1002,15 +1071,26 @@ async function lookAtRoom() {
   }
   // the song it plays not the one this phone thinks (its queue made again by another player meanwhile, the phone
   // started again on a kept session): lined up again on the phone's queue by that song, else told
-  const playingRel = relOf(info.TrackURI);
+  if (
+    transport === 'PLAYING' &&
+    info.TrackURI &&
+    !/^https?:/.test(info.TrackURI)
+  ) {
+    // (put in its queue by the Sonos app: Spotify, say; not ours to pause or stop)
+    console.log(`[sonos] ${room} plays something else now`);
+    loaded = false;
+    setAnchor(false);
+    say(`${room} plays something else now`);
+    return;
+  }
   const thought = entries[track - 1];
   if (
-    playingRel &&
+    info.TrackURI &&
     track &&
     transport !== 'STOPPED' &&
-    (!thought || thought.rel !== playingRel)
+    (!thought || !isSong(thought, info.TrackURI))
   ) {
-    await lineUp(playingRel, track, info, transport);
+    await lineUp(info.TrackURI, track, info, transport);
     return;
   }
   if (announce) {
@@ -1067,8 +1147,28 @@ let announce = false; // (taken up again: what it plays told at the first look)
 // The room plays playingRel as its track: the phone's queue lined up with the room's by it (the room's queue the
 // phone's from the song found on, as adoptRoom), the phone on that song; not in the phone's queue: told, the room
 // left as it is (Play gives it the phone's queue)
+// Whether the room's uri is that song: by its path in its library, else its address (a podcast's episode)
+function isSong(
+  song: { rel?: any; url?: any; source?: any; id?: any },
+  uri: string,
+): boolean {
+  const { sameAudio } = require('./rooms');
+  const stream = song.source?.stream;
+  if (sameAudio(song.url, uri) || sameAudio(stream, uri)) {
+    return true;
+  }
+  const rel = relOf(uri);
+  if (rel) {
+    return (
+      String(song.rel || '') === rel ||
+      (!!stream && refOf(undefined, song.source).rel === rel) // (an episode downloaded: from this phone)
+    );
+  }
+  return !song.url && !stream && !song.rel; // (nothing known of it: taken as it is)
+}
+
 async function lineUp(
-  playingRel: string,
+  playingUri: string,
   track: number,
   info: any,
   transport: string,
@@ -1077,7 +1177,7 @@ async function lineUp(
   let found = -1;
   queue.forEach((item, i) => {
     if (
-      String(item.rel || '') === playingRel &&
+      isSong(item, playingUri) &&
       (found < 0 ||
         Math.abs(i - (active ?? 0)) < Math.abs(found - (active ?? 0)))
     ) {
@@ -1087,7 +1187,7 @@ async function lineUp(
   if (found < 0) {
     if (loaded) {
       console.warn(
-        `[sonos] ${where()} plays ${playingRel}, not in this phone's queue: shown paused here (Play gives it the phone's queue)`,
+        `[sonos] ${where()} plays ${playingUri}, not in this phone's queue: shown paused here (Play gives it the phone's queue)`,
       );
     }
     loaded = false;
@@ -1105,7 +1205,7 @@ async function lineUp(
     return item
       ? {
           id: String(item.id),
-          url: '',
+          url: String((item.source as any)?.stream || ''),
           title: item.title,
           artist: item.artist,
           album: item.album,
@@ -1341,6 +1441,31 @@ export async function playOnRoom(name: string) {
   await sync(position, !playing);
 }
 
+// The room chosen, given nothing yet: what is played next goes there (server.ts: songs played while a room going on by
+// itself is followed)
+export async function chooseRoom(name: string) {
+  if (room && room !== name) {
+    await leaveRoom(false);
+  }
+  try {
+    if (phoneVolume === null) {
+      phoneVolume = await TrackPlayer.getVolume();
+    }
+    await TrackPlayer.pause();
+    await TrackPlayer.setVolume(0);
+  } catch {}
+  room = name;
+  address = null;
+  loaded = false;
+  entries = [];
+  index = -1;
+  roomVolume = null;
+  roomMuted = null;
+  keep();
+  notify();
+  startTicking();
+}
+
 // The song's path in its library, from the URL a room plays (a library's /file/<rel> or /file?path=<rel>, a
 // player's /queue/<library>/file?path=<rel>)
 function relOf(uri: string | undefined): string | null {
@@ -1401,7 +1526,7 @@ export async function adoptRoom(
     }
     const ours =
       (media.CurrentURI || '').startsWith(`x-rincon-queue:${uuid}`) &&
-      relOf(info.TrackURI) === String(queue[active].rel || '') &&
+      isSong(queue[active], info.TrackURI || '') &&
       transport !== 'STOPPED';
     if (!ours) {
       console.log(
@@ -1420,7 +1545,7 @@ export async function adoptRoom(
       return item
         ? {
             id: String(item.id),
-            url: '',
+            url: String((item.source as any)?.stream || ''),
             title: item.title,
             artist: item.artist,
             album: item.album,

@@ -37,6 +37,8 @@ export type Player = {
   name: string;
   address: string;
   control: boolean;
+  room?: string; // a Sonos room going on by itself (rooms.ts), not a player: the room's name
+  by?: string; // ...the player that started it
 };
 
 export type Ref = {
@@ -302,6 +304,10 @@ const ASLEEP = 3000; // ms a timer may be late: more, the app slept meanwhile (i
 const PROBE = 2500; // ms a player is given to tell its state
 let takeOverHandler: ((f: Followed) => Promise<void>) | null = null;
 let takingOver = false;
+let roomTaker:
+  | ((f: Followed, op: string, args: Record<string, any>) => Promise<any>)
+  | null = null;
+export const setRoomTaker = (taker: typeof roomTaker) => (roomTaker = taker);
 export const setTakeOver = (handler: (f: Followed) => Promise<void>) =>
   (takeOverHandler = handler);
 
@@ -380,6 +386,16 @@ export async function command(
     return { ok: false, error: 'not following' };
   }
   ui('to player', `${f.player.name}: ${op}`);
+  if (f.player.room) {
+    const done = await require('./rooms').roomCommand(op, args);
+    if (done) {
+      return done;
+    }
+    // (other songs, another output, its queue edited: driven from here from now on, server.ts)
+    return roomTaker
+      ? roomTaker(f, op, args)
+      : { ok: false, error: 'not on a room' };
+  }
   try {
     const response = await fetch(`${f.player.address}/player/command`, {
       method: 'POST',
@@ -557,6 +573,10 @@ export async function followedOutputs(): Promise<{
   if (!f) {
     return null;
   }
+  if (f.player.room) {
+    const current = f.state.output?.output_id || '';
+    return { outputs: [current], current };
+  }
   try {
     const state = await (
       await fetch(`${f.player.address}/player/state`)
@@ -576,8 +596,12 @@ export async function follow(player: Player) {
     return;
   }
   ui('follow', player.name);
+  const before = followedDev;
   followedDev = player.dev;
   followedPlayer = player;
+  if (before && !wanted(before)) {
+    stopWatching(before); // (a Sonos room going on by itself: no longer looked at)
+  }
   watch(player);
   // this phone on a Sonos room: left, going on when that player drives it (or what it plays on is not known yet)
   const { releaseRoom, roomOf, sameRoom, sonosRoom } = require('./sonos');
@@ -609,6 +633,9 @@ export function unfollow() {
   }
   ui('unfollow', followedPlayer?.name || followedDev);
   const dev = followedDev;
+  if (followedPlayer?.room) {
+    require('./rooms').leftRoom(dev);
+  }
   followedDev = null;
   followedPlayer = null;
   if (!wanted(dev)) {
@@ -706,6 +733,14 @@ function watch(player: Player) {
     offset: 0,
     reached: false,
   });
+  if (player.room) {
+    s.reached = true;
+    streams[player.dev] = require('./rooms').watchRoom(
+      player,
+      (kind: string, message: any) => got(player, kind, message),
+    );
+    return;
+  }
   let gone: ReturnType<typeof setTimeout> | null = null;
   // the player followed not reached again for a while: taken over
   const waitForIt = () => {

@@ -20,6 +20,7 @@ import { isDownloaded, isPodcast } from './episodes';
 import { isLocal, localCopy, localLevels, sameSong } from './local';
 import { podcastLevels } from './podcasts';
 import { savedEntry, savedLevels } from './saved';
+import { useWaiting } from './waiting';
 import { QueuedTrack, libraryOf } from './player';
 import { Library, withClient } from './protocol';
 import { settings } from './settings';
@@ -124,7 +125,7 @@ export async function liveLevels(track: QueuedTrack, first: number) {
 let heard: { id: string; levels: Levels } | null = null;
 async function heardLive(track: QueuedTrack): Promise<Levels | null> {
   const f = followed();
-  if (!f) {
+  if (!f || f.player.room) {
     return null;
   }
   const id = String(track.id);
@@ -255,6 +256,14 @@ export function useLevelsInfo(track?: QueuedTrack): {
   };
 }
 
+// The meters' lamps off (VUMeter.tsx, Amp.tsx): nobody has the levels of the song, or they ended (a needle at rest
+// would be silence). Not while it is not heard yet (waiting.ts)
+export function useUnlit(track?: QueuedTrack): boolean {
+  const { dead } = useLevelsInfo(track);
+  const waiting = useWaiting();
+  return !!track && dead && !waiting?.busy;
+}
+
 // Where the levels of track come from, in a line (Info: playingInfo.ts)
 export function levelsTold(track: QueuedTrack): string {
   const search = searches.get(String(track.id));
@@ -353,7 +362,7 @@ async function find(
     let data: any | null = null;
     const library = libraryOf(track);
     const own = isLocal(library);
-    if (isPodcast(library) && !f) {
+    if (isPodcast(library) && (!f || f.player.room)) {
       return attempt('worked out on this phone', () =>
         podcastLevels(track.source, part => grown(String(track.id), part)),
       );

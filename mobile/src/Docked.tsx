@@ -17,7 +17,7 @@ import { MenuButton } from './AppMenu';
 import { AppTitle, LOGO_SIZE } from './CuteMenu';
 import { Cover } from './Cover';
 import { Icon } from './icons';
-import { useLiveLevels } from './levels';
+import { useLiveLevels, useUnlit } from './levels';
 import { useMeter } from './meter';
 import { isPodcast } from './episodes';
 import { QueuedTrack, libraryOf } from './player';
@@ -212,6 +212,7 @@ export function Docked({
     [],
   );
   const read = useLiveLevels();
+  const unlit = useUnlit(track);
   const meter = useMeter(
     read,
     style === 'spectrum' ? 32 : 0,
@@ -269,6 +270,7 @@ export function Docked({
             height={half}
             meter={meter}
             onPress={rotate}
+            unlit={unlit}
             caption={info}
             caption2={sourceOf(track)}
             captionEnd={

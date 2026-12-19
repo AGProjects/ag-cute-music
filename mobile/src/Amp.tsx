@@ -3,10 +3,9 @@
 // the lyrics and the play bar under it. (No BASS, TREBLE, BALANCE nor OUTPUT here: the phone's player has none.)
 // The plate dark with a dark theme, brushed aluminium with a light one.
 
-import React, { memo, useEffect, useMemo, useRef, useState } from 'react';
+import React, { memo, useEffect, useMemo, useState } from 'react';
 import {
   NativeModules,
-  PanResponder,
   Pressable,
   StatusBar,
   StyleSheet,
@@ -29,9 +28,10 @@ import { useNowPlaying, useNowProgress, useNowTrack } from './now';
 import { useWaiting } from './waiting';
 import { useFollowed } from './follow';
 import { useVolume } from './volume';
+import { KNOB_SWEEP, useKnobTurn } from './knobTurn';
 
 import { AnalogMeter } from './AnalogFaces';
-import { useLiveLevels } from './levels';
+import { useLiveLevels, useUnlit } from './levels';
 import { useMeter } from './meter';
 import { Icon, IconName } from './icons';
 import { QueuedTrack, next, previous, seek, togglePlay } from './player';
@@ -79,7 +79,6 @@ export type Colors = (typeof PLATES)['dark'];
 
 const BUTTONS = 0.2; // the push buttons' row under the plate, of its height
 const ASPECT = 3.4; // the panel's width to its height (the desktop's 2.8 holds four knobs; this one, one)
-export const KNOB_SWEEP = 135;
 
 // the layout, in the plate's units (h: its height)
 function layout(w: number, h: number) {
@@ -690,6 +689,7 @@ export function Amp({
     : 'analog'; // the digital ones only when enabled (Settings…)
   const { volume, muted, turn, mute } = useVolume(); // (volume.ts: wherever the music plays)
   const read = useLiveLevels();
+  const unlit = useUnlit(track);
   const meter = useMeter(
     read,
     style === 'spectrum' ? 32 : 0,
@@ -705,26 +705,6 @@ export function Amp({
     setStyle(value);
     settings.set('amp/meter', value);
   };
-  // the knob: dragged up (or right) to turn it up
-  const start = useRef(0);
-  const current = useRef(volume);
-  current.current = volume;
-  const turnRef = useRef(turn);
-  turnRef.current = turn;
-  const pan = useMemo(
-    () =>
-      PanResponder.create({
-        onStartShouldSetPanResponder: () => true,
-        onMoveShouldSetPanResponder: () => true,
-        onPanResponderGrant: () => (start.current = current.current),
-        onPanResponderRelease: () =>
-          ui('volume', `${Math.round(current.current * 100)}%`),
-        onPanResponderMove: (_, g) =>
-          turnRef.current(start.current + (g.dx - g.dy) / 220),
-      }),
-    [],
-  );
-
   // the plate, and under it its row of push buttons (BUTTONS of its height)
   const roomH = area.height - below - 16;
   const w = Math.min(area.width - 28, (roomH / (1 + BUTTONS)) * ASPECT);
@@ -732,6 +712,13 @@ export function Amp({
   const row = h * BUTTONS;
   const size = row * 0.62;
   const L = layout(w, h);
+  // the knob, turned as the portrait one (its box: 3 times its radius)
+  const knobTouch = useKnobTurn({
+    centre: { x: L.knob.r * 1.5, y: L.knob.r * 1.5 },
+    travel: Math.max(120, L.knob.r * 4),
+    volume,
+    turn,
+  });
   const positions = METERS.map((_, i) => L.lever.y + (i - 1) * L.lever.span);
   const tip = positions[METERS.findIndex(([k]) => k === style)];
   const rod = {
@@ -848,6 +835,7 @@ export function Amp({
                   stacked={false}
                   needles={meter.needles}
                   lit={meter.peakLit}
+                  unlit={unlit}
                 />
               ) : (
                 <View
@@ -862,12 +850,15 @@ export function Amp({
                     height={L.window.h - 8}
                     meter={meter}
                     compact
+                    unlit={unlit}
                   />
                 </View>
               )}
             </Pressable>
             <View
-              {...pan.panHandlers}
+              ref={knobTouch.ref}
+              onLayout={knobTouch.onLayout}
+              {...knobTouch.panHandlers}
               style={{
                 position: 'absolute',
                 left: L.knob.x - L.knob.r * 1.5,

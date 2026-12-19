@@ -2,8 +2,8 @@
 // lit from behind by a bulb under each, the VU scale (-20..+3), the needles and the PEAK lamps. The face is drawn
 // once a size; only the needles and lamps move.
 
-import React, { memo } from 'react';
-import { View } from 'react-native';
+import React, { memo, useEffect, useRef } from 'react';
+import { Animated, StyleSheet, View } from 'react-native';
 import Svg, {
   Circle,
   ClipPath,
@@ -347,18 +347,45 @@ export function Needles({
   );
 }
 
+// Playing with no levels for the meters: their lamps off, over the meters (the needles at rest, dark)
+export function LampsOff({ on, radius = 5 }: { on: boolean; radius?: number }) {
+  const dark = useRef(new Animated.Value(on ? 1 : 0)).current;
+  useEffect(() => {
+    Animated.timing(dark, {
+      toValue: on ? 1 : 0,
+      duration: 500,
+      useNativeDriver: true,
+    }).start();
+  }, [on, dark]);
+  return (
+    <Animated.View
+      pointerEvents="none"
+      style={[
+        StyleSheet.absoluteFill,
+        {
+          backgroundColor: 'rgba(8,10,14,0.73)',
+          borderRadius: radius,
+          opacity: dark,
+        },
+      ]}
+    />
+  );
+}
+
 export function AnalogMeter({
   width,
   height,
   stacked,
   needles,
   lit,
+  unlit = false,
 }: {
   width: number;
   height: number;
   stacked: boolean;
   needles: [number, number];
   lit: [boolean, boolean];
+  unlit?: boolean; // no levels to show
 }) {
   if (width < 20 || height < 20) {
     return null;
@@ -373,6 +400,7 @@ export function AnalogMeter({
         needles={needles}
         lit={lit}
       />
+      <LampsOff on={unlit} />
     </View>
   );
 }

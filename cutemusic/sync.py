@@ -478,7 +478,7 @@ class PlayerSync(QObject):
             address = socket.gethostbyname(socket.gethostname())
         return f'http://{address}:{self.port}'
 
-    def handoff(self, target, output):
+    def handoff(self, target, output, playing=None):
         """target ({name, address}) plays this queue from where it is, on output ('' its default); then this one
         pauses and follows it. Sent in a thread; the answer said in the status line."""
         window, queue, player = self.window, self.window.queue, self.window.player
@@ -487,7 +487,7 @@ class PlayerSync(QObject):
             return
         tracks = [queue.tracks[index] for index in queue.order]
         refs = [window.track_ref(track) for track in tracks]
-        playing = player.state == 'playing'
+        playing = player.state == 'playing' if playing is None else playing
         position = float(window._position_seconds or 0)
         started = time.time()
         command = dict(op='transfer', refs=refs, index=queue.position, pos=position, playing=playing, output=output,
@@ -750,6 +750,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 except ValueError:
                     first = 0
                 self._json(sync.ask(sync.live, first) or {})
+            elif url.path == '/player/info' and hasattr(sync, 'info'):      # (a Sonos room: rooms.py)
+                self._json(dict(sections=sync.info()))
             elif url.path == '/player/info':
                 from cutemusic.playinginfo import facts, played
                 known = sync.ask(facts, sync.window)
@@ -816,7 +818,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         except ValueError:
             self.send_error(400)
             return
-        if not control_allowed():
+        if not control_allowed() and not getattr(sync, 'own', False):
             self._json(dict(ok=False, error='control from the LAN not allowed'), 403)
             return
         answer = sync.ask(sync.command, command, self.client_address[0])
@@ -1444,7 +1446,8 @@ class Mirror(QObject):
         window._update_track(track, lyrics=False)
         window.next_up.setText('')
         name = self.entry['name']
-        window.browser.status.setText(f'Following {name}' + ('' if here else f': {track.display_title} is not available here'))
+        by = f', started by {self.entry["by"]}' if self.entry.get('by') else ''         # (a Sonos room: rooms.py)
+        window.browser.status.setText(f'Following {name}{by}' + ('' if here else f': {track.display_title} is not available here'))
         self._levels_for = wanted = (state.get('queue_seq'), index)
         key = self._levels_key(index)
         self._live, self._live_asked = None, 0.0
@@ -1479,6 +1482,8 @@ class Mirror(QObject):
         """What _find_levels takes, made in the GUI thread."""
         entry = (self.window.levels_entry(track) if here else
                  self.window.levels_entry_of(ref_) if isinstance(ref_, dict) else None)
+        if self.entry.get('room') and entry is not None and here and track.get('stream') and not os.path.exists(track.path):
+            entry['stream'] = track['stream']           # (a Sonos room going on by itself: nobody else to ask)
         return self._levels_key(index), track.display_title, entry, self.entry['name'], self.entry['address'], index
 
     def _jobs_ahead(self, index):
@@ -1536,7 +1541,15 @@ class Mirror(QObject):
                 except Exception as e:
                     log.info(f'[levels] {said}: none from {name} ({address}): {e}')
             if levels is None and entry is not None:
-                data = find(entry, ahead=ahead)
+                partly = wanted = None
+                if not ahead and entry.get('stream'):       # (a Sonos room plays it: worked out here from the episode)
+                    def wanted():
+                        return self.entry is not None and self.entry['address'] == address and self._levels_key(self._state.get('index', -1)) == key
+
+                    def partly(so_far):
+                        if wanted():
+                            self._levels = so_far
+                data = find(entry, ahead=ahead, partly=partly, wanted=wanted)
                 levels = _decode_levels(data) if data else None
                 where = origin(entry.get('path') or '')
             if levels is not None and key is not None:

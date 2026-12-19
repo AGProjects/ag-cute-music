@@ -340,6 +340,7 @@ class Player(QObject):
     error = pyqtSignal(str)
     volume_reported = pyqtSignal(int)   # a Sonos room's volume (0..100): when chosen, and changed there
     waiting_changed = pyqtSignal(str)   # waiting: what is waited for before anything is heard ('' heard, or nothing to)
+    room_busy = pyqtSignal(str)         # the Sonos room plays something else (its name): not replaced till replace_room()
     remote_status = pyqtSignal(str)     # what a Sonos room is doing before it does what was asked ('' once it does)
 
     _renderer = None        # the Sonos room played on (sonos.Renderer: the playbin left at NULL), None: here
@@ -734,6 +735,7 @@ class Player(QObject):
         renderer.lost.connect(self._room_lost)
         renderer.failed.connect(self._room_failed)
         renderer.taken.connect(self._room_taken)
+        renderer.busy.connect(self._room_busy)
         renderer.driven = lambda room: self.room_driven is not None and self.room_driven(room)
         renderer.volume.connect(self.volume_reported)
         renderer.status.connect(self.remote_status)
@@ -758,7 +760,7 @@ class Player(QObject):
 
     def _leave_room(self):
         renderer, self._renderer = self._renderer, None
-        for signal in (renderer.playing, renderer.ended, renderer.lost, renderer.failed, renderer.taken, renderer.volume, renderer.status):
+        for signal in (renderer.playing, renderer.ended, renderer.lost, renderer.failed, renderer.taken, renderer.busy, renderer.volume, renderer.status):
             signal.disconnect()
         renderer.close()
         self.remote_status.emit('')
@@ -814,6 +816,16 @@ class Player(QObject):
         self.uri = QUrl.fromLocalFile(path).toString(QUrl.ComponentFormattingOption.FullyEncoded)
         self.started.emit(self.uri)
         self._set_state('playing' if playing else 'paused')
+
+    def _room_busy(self, other):
+        # (Spotify, the TV there: the window asks, replace_room)
+        self._set_state('paused')
+        self.room_busy.emit(other)
+
+    def replace_room(self):
+        if self._renderer is not None and self.state == 'paused':
+            self._renderer.sure = True
+            self.resume()
 
     def _room_ended(self):
         self.uri = None
@@ -1102,11 +1114,11 @@ class Player(QObject):
     def play_file(self, path, start=0.0, paused=False):
         self.play_uri(QUrl.fromLocalFile(path).toString(QUrl.ComponentFormattingOption.FullyEncoded), start, paused)
 
-    def hold_file(self, path, start=0.0):
+    def hold_file(self, path, start=0.0, at_once=False):
         """At start, on a Sonos room: path paused at start here, the room left alone till resume(); playing it already
         (the app quit or was killed meanwhile): gone on with (_room_taken)."""
         self.uri = QUrl.fromLocalFile(path).toString(QUrl.ComponentFormattingOption.FullyEncoded)
-        self._renderer.hold(self._room_entries(path), start)
+        self._renderer.hold(self._room_entries(path), start, at_once)
         self._set_state('paused')
 
     def quit(self):

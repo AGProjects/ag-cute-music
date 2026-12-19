@@ -38,6 +38,7 @@ import {
   offeredUrl,
   reachable,
   setSource,
+  setRoomTaker,
   setTakeOver,
   followedPosition,
   Followed,
@@ -97,6 +98,8 @@ import {
   releaseRoom,
   roomOf,
   setOwnAddress,
+  chooseRoom,
+  sameRoom,
   sonosDuration,
   sonosPause,
   sonosPlaying,
@@ -712,6 +715,31 @@ async function takeOver(f: Followed) {
 }
 setTakeOver(takeOver);
 
+// A Sonos room going on by itself was followed (rooms.ts), and asked for what it cannot do: driven from here from now
+// on, its queue this phone's (other songs played: only the room), then done as asked of this phone
+setRoomTaker(async (f, op, args) => {
+  const room = f.player.room!;
+  if (op === 'output' && sameRoom(roomOf(args.output), room)) {
+    return { ok: true };
+  }
+  if (op === 'play_tracks') {
+    unfollow();
+    await chooseRoom(room);
+  } else {
+    await takeOver(f);
+  }
+  if (followed() || !sonosRoom()) {
+    return { ok: false, error: `${room}: not taken over` };
+  }
+  console.log(`[server] ${f.player.name}: driven from here now`);
+  if (op === 'handoff' && args.target === phoneId()) {
+    await playHere();
+    return { ok: true };
+  }
+  const [, answer] = await command({ ...args, op }, 'here', true);
+  return answer;
+});
+
 async function reorder(order: number[]) {
   const queue = await TrackPlayer.getQueue();
   const wanted = order.map(p => queue[p].id);
@@ -725,8 +753,12 @@ async function reorder(order: number[]) {
   }
 }
 
-async function command(body: any, who: string): Promise<[number, any]> {
-  if (!control) {
+async function command(
+  body: any,
+  who: string,
+  own = false,
+): Promise<[number, any]> {
+  if (!control && !own) {
     return [403, { ok: false, error: 'control from the LAN not allowed' }];
   }
   const op = body?.op;
@@ -880,7 +912,7 @@ async function command(body: any, who: string): Promise<[number, any]> {
       case 'reorder': {
         const queue = (await TrackPlayer.getQueue()) as QueuedTrack[];
         checkQueue(queue);
-        if (body.base_seq !== queueSeq) {
+        if (!own && body.base_seq !== queueSeq) {
           await publish();
           return [
             400,

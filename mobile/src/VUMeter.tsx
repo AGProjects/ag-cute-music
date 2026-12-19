@@ -20,7 +20,7 @@ import Svg, {
   Text as SvgText,
 } from 'react-native-svg';
 
-import { AnalogMeter } from './AnalogFaces';
+import { AnalogMeter, LampsOff } from './AnalogFaces';
 import { useFollowed } from './follow';
 import { FLOOR, retryLevels, useLevelsInfo } from './levels';
 import { ui } from './log';
@@ -405,6 +405,7 @@ export function VUMeter({
   captionEnd,
   captionColor,
   floor = FLOOR,
+  unlit = false,
 }: {
   style: VUStyle;
   width: number;
@@ -417,6 +418,7 @@ export function VUMeter({
   captionEnd?: React.ReactNode; // on the second one's line, at the meters' right edge (LevelsInfo)
   captionColor?: string;
   floor?: number; // the bars' lowest level (dB): the music's FLOOR, the Recorder's lower
+  unlit?: boolean; // no levels to show (levels.ts useUnlit): dark
 }) {
   const frame = compact ? 0 : Math.max(10, width * 0.04);
   const captions =
@@ -467,6 +469,7 @@ export function VUMeter({
             stacked={box.stacked}
             needles={meter.needles}
             lit={meter.peakLit}
+            unlit={unlit}
           />
           {line}
         </View>
@@ -478,6 +481,14 @@ export function VUMeter({
     } else {
       content = (
         <Bars width={w} height={h} m={meter} compact={compact} floor={floor} />
+      );
+    }
+    if (style !== 'needles') {
+      content = (
+        <View>
+          {content}
+          <LampsOff on={unlit} />
+        </View>
       );
     }
     if (style !== 'needles' && line) {

@@ -57,6 +57,9 @@ def players(hosts):
     return dict(found)
 
 
+drivers = {}            # a Sonos room: the player driving it
+
+
 def show_player(address, port, name):
     try:
         with urllib.request.urlopen(f'http://{address}:{port}/player/state', timeout=4) as response:
@@ -68,6 +71,8 @@ def show_player(address, port, name):
     tags = (queue[index] or {}).get('tags') if isinstance(index, int) and 0 <= index < len(queue) else None
     track = state.get('track') if isinstance(state.get('track'), dict) else tags or {}
     output = (state.get('output') or {}).get('output_id') or 'its default output'
+    if state.get('state') == 'playing' and state.get('owner') in (None, state.get('device')) and output.startswith('Sonos: '):
+        drivers[output[len('Sonos: '):]] = state.get('name') or name
     text = f'  {state.get("name") or name} ({address}): {state.get("state")}'
     if state.get('owner') not in (None, state.get('device')):
         text += ', following another player'
@@ -131,17 +136,23 @@ def show_room(address, names, known):
     print(f'      "{html.unescape(title.group(1)) if title else "?"}"{", " + html.unescape(by.group(1)) if by else ""}'
           f', {info.get("RelTime")} of {info.get("TrackDuration")}')
     print(f'      from {uri}')
+    mark = re.search(r'#cutemusic=([^&\s<]*)', urllib.parse.unquote(html.unescape(data)))
+    if mark:
+        print(f'      started by {urllib.parse.unquote(mark.group(1))}')
+    if known is not None and state in ('PLAYING', 'TRANSITIONING'):
+        driver = next((drivers[name] for name in names if name in drivers), None)
+        print(f'      driven by {driver}' if driver else '      driven by no player: the room goes on by itself')
     # the audio or the cover from a computer or phone here: the player that started it (or a library it plays from)
     hosts = {host for host in re.findall(r'https?://((?:10|192\.168|172\.(?:1[6-9]|2\d|3[01]))(?:\.\d+)+)',
                                          urllib.parse.unquote(uri + ' ' + html.unescape(data))) if host != address}
     for host in sorted(hosts):
-        print(f'      given to it by {known[host][1] + " (" + host + ")" if host in known else host}')
+        print(f'      given to it by {known[host][1] + " (" + host + ")" if host in (known or {}) else host}')
     return state
 
 
 def main(arguments):
     stop = arguments[:1] == ['stop']
-    known = {}
+    known = None
     if not stop:
         print('Players')
         known = players(arguments)

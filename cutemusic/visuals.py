@@ -1429,6 +1429,8 @@ class VUMeter(AnalogFaces, QWidget):
         font.setPointSizeF(font.pointSizeF() * 0.85)
         if self.style == 'spectrum':
             self._paint_spectrum_cached(painter, font)
+            if self.unlit:
+                self._darken(painter, QRectF(self.rect()), 0)
             return
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.fillRect(self.rect(), BACKGROUND)
@@ -1436,6 +1438,8 @@ class VUMeter(AnalogFaces, QWidget):
         left, top = self._frame()
         painter.translate(left, top)        # room around the meter (the needles keep their own)
         getattr(self, f'_paint_{self.style}', self._paint_bars)(painter)
+        if self.unlit and self.style != 'needles':
+            self._darken(painter, QRectF(self.rect()).translated(-left, -top), 0)
 
     # room around the meters, as around the needles (NEEDLES_BORDER): not edge to edge; none in the amplifier's
     # meter window (framed False), which is their frame
@@ -1549,6 +1553,8 @@ class VUMeter(AnalogFaces, QWidget):
         painter.drawImage(bounds.topLeft(), self._needles_cache[1])
         for channel, face in enumerate(faces):
             self._draw_needle(painter, face, self.needles[channel], time.monotonic() - self.peak_lit[channel] < 0.35)
+        if self.unlit:
+            self._darken(painter, window)
 
     def _paint_leds(self, painter):
         segments = 30
@@ -2077,6 +2083,11 @@ class VisualPane(QWidget):
 
     _music_levels = None
     _heard = None
+
+    def set_unlit(self, on):
+        """The music plays, its levels nowhere: the meters' lamps off; the amplifier's on while the mixer moves it."""
+        self.vu.set_unlit(on)
+        self.amp.set_unlit(on and not self._heard)
 
     def set_heard_levels(self, key, rms):
         """A mixer input's levels as played on the amplifier's output (rms dB per channel); [] not heard there."""

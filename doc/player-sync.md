@@ -96,6 +96,11 @@ Hooks in the code:
   whose room still plays its queue takes it up where it is, unless another player drives it (`Renderer.hold`); else the
   room is not touched before Play. A room out of reach is tried again for 15 min: taken up, or paused or stopped when
   that was asked here meanwhile.
+- A Sonos room playing what a CuteMusic gave it, with no player driving it, is followed itself (`rooms.py`, the phone's
+  `rooms.ts`) by any player that plays nothing: the room tells its song, position, queue and volume, and is controlled
+  directly; nobody owns it. Other songs, its queue edited or another output: taken over first. Recognised by the
+  address (a CuteMusic's file, a library's, an episode of a show subscribed to) or the mark `#cutemusic=<name>` after the
+  cover's address (who gave it). Anything else there (Spotify) is left alone, and replaced only once asked.
 - Owner gone (no events for ~10 s): followers keep the last snapshot as paused. Pressing play on any of them makes
   it the owner, picking up from the anchor and resolving the tracks itself.
 - Mixer/Recorder/Blink see only the local pipeline. While playback is elsewhere the Local Library strip shows

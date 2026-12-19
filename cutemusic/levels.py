@@ -444,13 +444,13 @@ def _find(entry, path, ahead, near, partly=None, wanted=None):
     ref = {key: ref.get(key) for key in ('library_id', 'rel', 'fp')}
     if ref['fp'] or ref['rel']:         # the libraries on the LAN, by its tags (an older one: 404 at once)
         from cutemusic.sharing import library_id
-        wanted = urllib.parse.urlencode(dict(ref=json.dumps(ref), client=library_id()))
-        asked += [(who, f'{address.rstrip("/")}/levels?{wanted}', OTHERS_TIMEOUT) for who, address in entry.get('libraries') or []]
+        question = urllib.parse.urlencode(dict(ref=json.dumps(ref), client=library_id()))
+        asked += [(who, f'{address.rstrip("/")}/levels?{question}', OTHERS_TIMEOUT) for who, address in entry.get('libraries') or []]
     if near:
         asked = [(who, url, NEAR_TIMEOUT) for who, url, _ in asked]
     elif entry.get('ref'):
-        wanted = urllib.parse.urlencode(dict(ref=json.dumps(entry['ref'])))
-        asked += [(who, f'{address.rstrip("/")}/player/levels?{wanted}', OTHERS_TIMEOUT)
+        question = urllib.parse.urlencode(dict(ref=json.dumps(entry['ref'])))
+        asked += [(who, f'{address.rstrip("/")}/player/levels?{question}', OTHERS_TIMEOUT)
                   for who, address in entry.get('players') or []]
     for who, url, timeout in asked:
         try:

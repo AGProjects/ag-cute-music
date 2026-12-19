@@ -65,6 +65,7 @@ SERVICES = {
     'RenderingControl': ('/MediaRenderer/RenderingControl/Control', 'urn:schemas-upnp-org:service:RenderingControl:1'),
     'GroupRenderingControl': ('/MediaRenderer/GroupRenderingControl/Control',
                               'urn:schemas-upnp-org:service:GroupRenderingControl:1'),
+    'ContentDirectory': ('/MediaServer/ContentDirectory/Control', 'urn:schemas-upnp-org:service:ContentDirectory:1'),
     'ZoneGroupTopology': ('/ZoneGroupTopology/Control', 'urn:schemas-upnp-org:service:ZoneGroupTopology:1'),
 }
 
@@ -579,6 +580,8 @@ def _cover(path):
 
 def _didl(url, entry, cover_url, kind):
     title = entry.get('title') or os.path.splitext(os.path.basename(entry.get('path') or ''))[0]
+    from cutemusic.rooms import marked      # (who gave it: for the others, when this one is gone)
+    cover_url = marked(cover_url)
     art = f'<upnp:albumArtURI>{escape(cover_url)}</upnp:albumArtURI>' if cover_url else ''
     return ('<DIDL-Lite xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/" '
             'xmlns:r="urn:schemas-rinconnetworks-com:metadata-1-0/" xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/">'
@@ -621,6 +624,7 @@ class Renderer(QObject):
     lost = pyqtSignal(str)
     failed = pyqtSignal(str)
     taken = pyqtSignal(str, bool)
+    busy = pyqtSignal(str)          # it plays something else (Spotify, the TV: its name): not replaced till sure
     volume = pyqtSignal(int)
     status = pyqtSignal(str)
 
@@ -657,6 +661,7 @@ class Renderer(QObject):
         self._muted = None
         self._looks = 0
         self._misses = 0
+        self.sure = False               # (what else it plays may be replaced)
         self._left = False              # left to another player, or not known to be ours yet: not touched
         self._after = None              # not loaded, the room maybe playing on: (what to do once it answers -- 'take',
                                         # 'pause', 'stop' --, when to try, until when)
@@ -674,13 +679,14 @@ class Renderer(QObject):
             self._wanted.pop('upcoming', None)
         self._commands.put(('play', [dict(entry) for entry in entries], start, paused))
 
-    def hold(self, entries, start=0.0):
+    def hold(self, entries, start=0.0, at_once=False):
         """At start: entries[0] to play from start once resumed, the room not touched till then. Playing them already
         (this player quit or was killed while it played there): taken up as it is, taken()."""
         with self._lock:
             self.path, self.levels, self.duration = entries[0]['path'], None, float(entries[0].get('duration') or 0)
             self._anchor = (start, time.monotonic(), False)
-        self._commands.put(('hold', [dict(entry) for entry in entries]))
+        self._commands.put(('hold', [dict(entry) for entry in entries], at_once))
+        self._commands.put(('wanted',))     # (the songs next asked for meanwhile: with these, not before them)
 
     def upcoming(self, entries):
         """The songs after the one playing, as they are now (the queue changed): the room's queue made so."""
@@ -744,6 +750,10 @@ class Renderer(QObject):
             position, at, playing = self._anchor
         return position + (time.monotonic() - at if playing else 0.0)
 
+    def holding(self):
+        """Just started: whether the room plays this queue already is not known yet."""
+        return bool(self._left and self._after is not None)
+
     def playing_now(self):
         """The room is heard playing (not only asked to)."""
         return self._anchor[2]
@@ -777,7 +787,7 @@ class Renderer(QObject):
         if self._loaded and self._added < len(self._entries):
             return 0.05             # (the queue still being filled)
         if not self._loaded:
-            return 2.0
+            return 2.0 if self._after is None else max(0.02, min(2.0, self._after[1] - time.monotonic()))
         if self._expect is not None:
             return LOOK_FAST
         return POLL if self._anchor[2] else 2.0
@@ -949,8 +959,8 @@ class Renderer(QObject):
             return
         if op == 'hold':
             self._entries, self._index, self._added = args[0], 0, 0
-            self._loaded, self._left = False, True
-            self._later('take', self.HOLD)
+            self._loaded, self._left = False, not args[1]
+            self._later('take', 0.0 if args[1] else self.HOLD)      # (at once: the room is known to be nobody's)
             return
         if op != 'wanted':
             self._after = None
@@ -1003,6 +1013,9 @@ class Renderer(QObject):
                 self._upcoming(address, wanted['upcoming'])
             elif 'upcoming' in wanted and self._entries:        # (for when it plays again)
                 self._entries = self._entries[:self._index + 1] + wanted['upcoming']
+            elif 'upcoming' in wanted:
+                with self._lock:
+                    self._wanted.setdefault('upcoming', wanted['upcoming'])
             if 'seek' in wanted and self._loaded:
                 if self._anchor[2]:
                     self._expecting('PLAYING')      # (TRANSITIONING while it fetches from there: held)
@@ -1077,7 +1090,16 @@ class Renderer(QObject):
             index = have.index(paths[0])
             if have[index:] == paths:
                 at = index
+        if at is None and not self.sure:
+            other = self._other(address)
+            if other:
+                log.info(f'[sonos] {self.room} plays {other}: asked first')
+                self._entries, self._added, self._index, self._loaded = entries, 0, 0, False
+                self._say('')
+                self.busy.emit(other)
+                return
         if at is None:
+            self.sure = False
             self._say(f'Loading on {self.room}...')
             self._expecting('PLAYING' if not paused else 'STOPPED', 10.0)
             _soap(address, 'AVTransport', 'RemoveAllTracksFromQueue', InstanceID=0)
@@ -1112,6 +1134,19 @@ class Renderer(QObject):
         log.info(f'[sonos] {self.room}: song {at + 1}, {os.path.basename(paths[0])}' +
                  (f' from {start:.1f} s' if start > 0.5 else '') + (' (paused)' if paused else ''))
         self._levels_of(self._entries[at])
+
+    @staticmethod
+    def _other(address):
+        """What the room plays now that no CuteMusic gave it (Spotify, a radio, the TV), by name; '' nothing."""
+        if _soap(address, 'AVTransport', 'GetTransportInfo', InstanceID=0).get('CurrentTransportState') != 'PLAYING':
+            return ''
+        uri = _soap(address, 'AVTransport', 'GetMediaInfo', InstanceID=0).get('CurrentURI') or ''
+        if uri.startswith('x-rincon-queue:'):
+            uri = _soap(address, 'AVTransport', 'GetPositionInfo', InstanceID=0).get('TrackURI') or ''
+            if not uri or uri.startswith(('http://', 'https://')):
+                return ''
+        return ('Spotify' if 'spotify' in uri.lower() else 'the TV' if uri.startswith('x-sonos-htastream') else
+                'a line in' if uri.startswith('x-rincon-stream') else 'something else')
 
     def _upcoming(self, address, entries):
         """The songs after the one playing made as entries (those already there and the same kept)."""
@@ -1229,6 +1264,13 @@ class Renderer(QObject):
             log.info(f'[sonos] {self.room}: song {track}, {os.path.basename(entry["path"] or "")}')
             if self._played:
                 self.playing.emit(entry['path'])
+        if transport == 'PLAYING' and not (info.get('TrackURI') or 'http').startswith('http'):
+            # something else put in the room's queue (Spotify, from the Sonos app): not ours to pause or stop
+            log.info(f'[sonos] {self.room} plays something else now ({info["TrackURI"][:80]})')
+            self._loaded, self._left = False, True
+            self._set_anchor(False)
+            self.lost.emit(f'{self.room} plays something else now')
+            return
         if duration:
             self.duration = duration
         if transport == 'PLAYING':

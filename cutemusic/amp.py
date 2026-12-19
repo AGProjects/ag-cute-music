@@ -480,6 +480,10 @@ class AmpView(AnalogFaces, QWidget):
             self.last = time.monotonic()
             self.timer.start()
 
+    def set_unlit(self, on):
+        super().set_unlit(on)
+        self.meter.set_unlit(on)
+
     def set_levels(self, rms, peak):
         self.meter.set_levels(rms, peak)
         self._wake()
@@ -1318,6 +1322,8 @@ class AmpView(AnalogFaces, QWidget):
         # the needles (the analog style; the others are the meter widget, over the faces)
         for channel, face in enumerate(layout['meters'] if self.meter_style == 'analog' else ()):
             self._draw_needle(painter, face, self.needles[channel], now - self.peak_lit[channel] < 0.35)
+        if self.unlit and self.meter_style == 'analog':
+            self._darken(painter, layout['window'])
         if area.intersects(self._layout['inner'].toAlignedRect()) and not layout['window'].toAlignedRect().contains(area):
             self._draw_lever(painter)
             self._draw_mute(painter)
