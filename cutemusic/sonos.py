@@ -45,7 +45,7 @@ from cutemusic import util
 from cutemusic.util import log
 
 
-__all__ = ['PREFIX', 'room_of', 'output_name', 'rooms', 'refresh', 'same_room', 'groups', 'group', 'group_all', 'Renderer',
+__all__ = ['PREFIX', 'room_of', 'output_name', 'rooms', 'refresh', 'same_room', 'groups', 'label', 'group', 'group_all', 'Renderer',
            'known_volume', 'room_volume', 'set_room_volume',
            'SonosError']
 
@@ -141,6 +141,7 @@ _rooms = {}             # {room name: {name, address, uuid, coordinator: address
 _rooms_at = 0.0
 _rooms_lock = threading.Lock()
 _looking = None         # the thread looking for them
+on_groups = []          # called (in the thread looking) when the rooms or their groups are others than before
 
 
 def _hosts():
@@ -222,9 +223,13 @@ def _look():
                 log.info(f'[sonos] {address}: {e}')
         with _rooms_lock:
             changed = set(found) != set(_rooms)
+            regrouped = groups(found) != groups(_rooms)
             _rooms, _rooms_at = found, time.monotonic()
         if changed:
             log.info(f'[sonos] rooms: {", ".join(sorted(found)) or "none"}')
+        if regrouped and found:         # (none found: one look lost, the names shown left as they are)
+            for told in list(on_groups):
+                told()
     finally:
         _looking = None
 
@@ -269,6 +274,16 @@ def groups(found):
         head = next((name for name in names if found[name]['address'] == found[name]['coordinator']), sorted(names)[0])
         result.append((head, [head] + sorted((name for name in names if name != head), key=str.lower)))
     return sorted(result, key=lambda item: item[0].lower())
+
+
+def label(output):
+    """An output's name as shown: a Sonos room with all those of its group ("Sonos: Deck + Bedroom + Play Room", the one
+    played through first), as last found; any other output's as it is."""
+    room = room_of(output)
+    if room is None:
+        return output
+    members = next((members for _, members in groups(rooms()) if room in members), [room])
+    return output_name(' + '.join(members))
 
 
 def group(member, coordinator, on=True):

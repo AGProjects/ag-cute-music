@@ -541,6 +541,7 @@ class MainWindow(QMainWindow):
         self.player_sync.start()
         self.player_discovery.start()
         from cutemusic import sonos
+        sonos.on_groups.append(lambda: util.call_in_gui_thread(self._output_tooltip))       # (a group's rooms named)
         sonos.refresh()             # the Sonos rooms (sonos.py), for the output menus
         self.player_discovery.changed.connect(lambda players: self._fill_follow_menu())
         self.mirror.following.connect(lambda name: self._fill_follow_menu())
@@ -3718,19 +3719,20 @@ class MainWindow(QMainWindow):
         return [leader] + ([own] if mirror.active and together.on else []) + sorted(others)
 
     def _output_tooltip(self):
-        from cutemusic.sonos import PREFIX as SONOS
-        name = self.player.output or 'System default'
+        from cutemusic.sonos import PREFIX as SONOS, label
+        name = label(self.player.output or 'System default')        # (a Sonos group: all its rooms)
         tip = name
         if self.mirror.active:          # the followed player's output
-            output = self.mirror.output or 'System default'
+            output = label(self.mirror.output or 'System default')
             # a Sonos room: a device of its own, named alone (not one of that player's), the player in the tooltip
             name = output if output.startswith(SONOS) else f'{self.mirror.entry["name"]}: {output}'
-            tip = f'{output}, played by {self.mirror.entry["name"]}' if output.startswith(SONOS) else name
+            tip = f'{output}, played by {self.mirror.entry["name"]}' \
+                if output.startswith(SONOS) and not self.mirror.entry.get('room') else name     # (or by itself: rooms.py)
         group = self._playing_together()
         if len(group) > 1:              # several computers in sync (together.py): their names, the one leading first
             name = ' + '.join(device for device, output in group) if len(group) < 4 else \
                 f'{group[0][0]} + {len(group) - 1} more'
-            tip = 'playing together: ' + ', '.join(f'{device} ({output})' for device, output in group)
+            tip = 'playing together: ' + ', '.join(f'{device} ({label(output)})' for device, output in group)
         dim = self.palette().color(self.palette().ColorRole.PlaceholderText).name()
         shown = self.device_name.fontMetrics().elidedText(name, Qt.TextElideMode.ElideRight, self.device_name.width() - 4)
         self.device_name.setText(f'<a href="devices" style="color: {dim}; text-decoration: none">{_html(shown)}</a>')
@@ -5712,6 +5714,7 @@ class MainWindow(QMainWindow):
         self.discovery.stop()
         self.auto_follow.stop()
         if self.room_watch is not None:
+            self.room_watch.quit()      # (a Sonos room nobody else controls: stopped)
             self.room_watch.stop()
         self.mirror.stop(quiet=True)
         self.player_discovery.stop()

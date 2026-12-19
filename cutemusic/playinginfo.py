@@ -66,6 +66,7 @@ def _sound(caps):
 
 def facts(window):
     """What the window and the player know now."""
+    from cutemusic.sonos import label
     player, mirror = window.player, window.mirror
     track = window.track_shown
     following = mirror.active
@@ -76,10 +77,10 @@ def facts(window):
     if track is None:
         return known
     if following:
-        known.update(levels=mirror.levels_told(), output=mirror.output or 'System default',
+        known.update(levels=mirror.levels_told(), output=label(mirror.output or 'System default'),
                      together=window.together.status if window.together.on else None)
         return known
-    known.update(library=_library(window, track), negative=window._is_negative(track), output=player.output or 'System default',
+    known.update(library=_library(window, track), negative=window._is_negative(track), output=label(player.output or 'System default'),
                  volume=window.volume.value(), muted=player.muted, player=player,
                  room=player._renderer.describe() if player.remote_output else None)
     if player.remote_output:

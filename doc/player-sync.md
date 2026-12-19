@@ -101,6 +101,10 @@ Hooks in the code:
   directly; nobody owns it. Other songs, its queue edited or another output: taken over first. Recognised by the
   address (a CuteMusic's file, a library's, an episode of a show subscribed to) or the mark `#cutemusic=<name>` after the
   cover's address (who gave it). Anything else there (Spotify) is left alone, and replaced only once asked.
+- A room nobody controls does not play on. The app quitting stops the room it drives, and the one it only follows
+  unless another player controls it (`RoomWatch.quit`). A computer that crashed, was suspended or went off the LAN: the
+  headless service (`rooms.RoomGuard`) stops the room after three looks, 15 s apart, with no player controlling it. Only
+  rooms it saw controlled by a computer; a phone asleep does not answer, so a room last controlled by a phone goes on.
 - Owner gone (no events for ~10 s): followers keep the last snapshot as paused. Pressing play on any of them makes
   it the owner, picking up from the anchor and resolving the tracks itself.
 - Mixer/Recorder/Blink see only the local pipeline. While playback is elsewhere the Local Library strip shows

@@ -318,6 +318,31 @@ export function useSonosRooms(): Record<string, Room> {
   return rooms;
 }
 
+// An output's name as shown: a Sonos room with all those of its group ("Sonos: Deck + Bedroom + Play Room", the one
+// played through first), as last found; any other output's as it is (cutemusic/sonos.py label)
+export function outputLabel(output: string): string {
+  const room = roomOf(output);
+  const members =
+    room && roomGroups(rooms).find(([, names]) => names.includes(room))?.[1];
+  return members ? PREFIX + members.join(' + ') : output;
+}
+
+const LOOK_AGAIN = 30000; // ms: the groups looked at again while one is named
+
+export function useOutputLabel(output: string | null): string | null {
+  useSonosRooms();
+  const isRoom = !!roomOf(output);
+  useEffect(() => {
+    if (!isRoom) {
+      return;
+    }
+    freshRooms();
+    const timer = setInterval(freshRooms, LOOK_AGAIN);
+    return () => clearInterval(timer);
+  }, [isRoom, output]);
+  return output && outputLabel(output);
+}
+
 // member (a room) made to play with coordinator's group (on: in sync, what that group plays), or on its own again
 // (off). Done on the room itself, whoever drives the group (this phone, a desktop); the rooms looked at again.
 export async function groupRoom(

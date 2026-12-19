@@ -9,6 +9,10 @@ followed, controlled or stopped.
 RoomPlayer: the room as a player, with the service of sync.PlayerSync for this computer only (127.0.0.1), so Mirror, the
 Info panel and the queue work as with another computer's.
 
+A room nobody controls does not play on: the app quitting stops the room it drives (Renderer.quit) or follows here
+(RoomWatch.quit), unless another player controls it; a player that crashed, or lost the LAN, cannot: the headless service
+does it then (RoomGuard). A phone asleep is not gone: what it drove goes on.
+
 Known as CuteMusic's: a file served by one (/s/..., sonos.FileServer), a library's (/file?path=) or a player's
 (/queue/.../file), an episode of a show subscribed to here, and any with the mark sonos.py leaves in its cover's address
 (MARK: who gave it)."""
@@ -166,6 +170,100 @@ def track_of(window, item):
                  colors=[], podcast=feed, stream=uri, published=0, description='', image=item.get('cover') or '', link='')
 
 
+def controllers(players, uuid, found):
+    """(not in the GUI thread, unless quitting) Those of players (PlayerDiscovery's entries) that control the room whose
+    group's head is uuid: it is their output, or they follow it as it goes on by itself. All asked at once."""
+    from cutemusic.sync import remote_state
+    heads = {name for name, room in found.items() if room['coordinator_uuid'] == uuid}
+    controlling = []
+
+    def ask(entry):
+        state = remote_state(entry['address'])
+        if state is None:
+            return
+        owner = state.get('owner', entry['dev'])
+        if owner == DEV + uuid or (owner == entry['dev'] and
+                                   sonos.room_of((state.get('output') or {}).get('output_id')) in heads):
+            controlling.append(entry)
+    threads = [threading.Thread(target=ask, args=(entry,), name='room controlled', daemon=True) for entry in players]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(3)
+    return list(controlling)
+
+
+class RoomGuard(QObject):
+    """The headless service's (always there): a room playing a CuteMusic's queue whose player went away without stopping
+    it (crashed, switched off, off the LAN) is stopped once nobody controls it for GONE looks in a row. Only a room whose
+    player was seen controlling it from here, and was not a phone (asleep, it does not answer: not gone)."""
+
+    LOOK = 15               # s
+    GONE = 3                # looks
+
+    def __init__(self, discovery, parent=None):
+        super().__init__(parent)
+        self.discovery = discovery
+        self._last = {}             # a room's id: the player last seen controlling it
+        self._alone = {}            # a room's id: looks in a row with nobody
+        self._looking = False
+        self._timer = QTimer(self, interval=self.LOOK * 1000)
+        self._timer.timeout.connect(self._look)
+        self._timer.start()
+
+    def _look(self):
+        if self._looking:
+            return
+        self._looking = True
+        threading.Thread(target=self._run, args=(list(self.discovery.players.values()),), name='rooms guarded', daemon=True).start()
+
+    def _run(self, players):
+        try:
+            self.look(players)
+        except Exception:
+            log.exception('[rooms] guard')
+        finally:
+            self._looking = False
+
+    def look(self, players):
+        found = sonos.rooms(fresh=True)
+        for head, members in sonos.groups(found):
+            room = found[head]
+            uuid, name = room['coordinator_uuid'], ' + '.join(members)
+            try:
+                seen = playing(room['coordinator'])
+            except sonos.SonosError:
+                continue            # (not known: neither counted nor forgotten)
+            if seen is None or seen['state'] not in ('PLAYING', 'TRANSITIONING') or not (seen['item'].get('by') or given(seen['uri'])):
+                self._last.pop(uuid, None)
+                self._alone.pop(uuid, None)
+                continue
+            now = controllers(players, uuid, found)
+            if now:
+                # (a computer rather than a phone, both there: the one whose going away can be told)
+                last = next((entry for entry in now if not entry.get('mobile')), now[0])
+                if (self._last.get(uuid) or {}).get('dev') != last['dev']:
+                    log.info(f'[rooms] {name}: controlled by {last["name"]}')
+                self._last[uuid] = last
+                self._alone.pop(uuid, None)
+                continue
+            last = self._last.get(uuid)
+            if last is None or last.get('mobile'):
+                continue
+            self._alone[uuid] = self._alone.get(uuid, 0) + 1
+            if self._alone[uuid] == 1:
+                log.info(f'[rooms] {name}: {last["name"]} gone, nobody controls it: stopped in {(self.GONE - 1) * self.LOOK} s if so still')
+            if self._alone[uuid] >= self.GONE:
+                try:
+                    sonos._soap(room['coordinator'], 'AVTransport', 'Stop', InstanceID=0)
+                except sonos.SonosError as e:
+                    log.warning(f'[rooms] {name}: stop: {e}')       # (again at the next look)
+                    continue
+                log.info(f'[rooms] {name}: stopped, nobody controls it since {last["name"]} went away')
+                self._last.pop(uuid, None)
+                self._alone.pop(uuid, None)
+
+
 class RoomPlayer(QObject):
     """A room as a player to follow: entry, for Mirror.follow. Looked at in a thread of its own; closed when no longer
     followed. why: what ended it (the window's thread: RoomWatch)."""
@@ -177,7 +275,7 @@ class RoomPlayer(QObject):
         from cutemusic.sync import _Handler, _Server
         self.watch, self.window, self.head = watch, watch.window, head
         self.rooms, self.address, self.uuid = room['group'], room['coordinator'], room['coordinator_uuid']
-        self.name = ' + '.join([head] + [name for name in self.rooms if name != head])
+        self.name = self._named()
         self.by = seen['item'].get('by') or ''
         self.seen, self.tracks, self.uris, self.refs = seen, [], [], []
         self.seq = self.queue_seq = self._sent_queue_seq = 1
@@ -192,6 +290,9 @@ class RoomPlayer(QObject):
         threading.Thread(target=self._server.serve_forever, name='room service', daemon=True).start()
         self.entry = dict(name=self.name, dev=DEV + self.uuid, address=f'http://127.0.0.1:{self._server.server_address[1]}',
                           control=True, room=head, by=self.by)
+
+    def _named(self):
+        return ' + '.join([self.head] + [name for name in self.rooms if name != self.head])
 
     def start(self):
         threading.Thread(target=self._run, name='room followed', daemon=True).start()
@@ -236,6 +337,11 @@ class RoomPlayer(QObject):
             util.call_in_gui_thread(self.watch.ended, self, why)
 
     def _look(self):
+        room = sonos.rooms().get(self.head)         # (looked for again when stale: rooms joined its group, or left it)
+        if room is not None and room['coordinator_uuid'] == self.uuid and room['group'] != self.rooms:
+            self.rooms = room['group']
+            self.name = self.entry['name'] = self._named()
+            log.info(f'[rooms] its group now: {self.name}')
         seen = playing(self.address)
         if self._closed.is_set():
             return
@@ -451,6 +557,21 @@ class RoomWatch(QObject):
         if self.room is not None:
             self.room.close()
             self.room = None
+
+    def quit(self):
+        """The app quits while it follows a room going on by itself: the room stopped, unless another player controls it."""
+        room = self.room
+        if room is None or room.seen['state'] != 'PLAYING':
+            return
+        others = controllers(list(self.window.player_discovery.players.values()), room.uuid, sonos.rooms())
+        if others:
+            log.info(f'[rooms] {room.name}: goes on, controlled by {", ".join(entry["name"] for entry in others)}')
+            return
+        try:
+            sonos._soap(room.address, 'AVTransport', 'Stop', timeout=3, InstanceID=0)
+            log.info(f'[rooms] {room.name}: stopped, nobody controls it any more')
+        except sonos.SonosError as e:
+            log.warning(f'[rooms] {room.name}: not stopped: {e}')
 
     def _idle(self):
         renderer = self.window.player._renderer

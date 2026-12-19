@@ -27,7 +27,7 @@ import { useVolume } from './volume';
 import { useOutputName } from './output';
 import { useTogetherLabel } from './together';
 import { useFollowed } from './follow';
-import { roomOf } from './sonos';
+import { roomOf, useOutputLabel } from './sonos';
 
 export const WAITING = '#f0a030';
 
@@ -197,16 +197,17 @@ function VolumeRow({ knob }: { knob: boolean }) {
   // the output played on, named under it (following: the followed player's)
   const follow = useFollowed();
   const local = useOutputName();
-  // (a Sonos room: a device of its own, named alone, not as one of that player's)
+  // (a Sonos room: a device of its own, named alone, not as one of that player's; with the rooms of its group)
   const followedOutput = follow?.state.output?.output_id || 'System default';
+  const label = useOutputLabel(follow ? followedOutput : local);
   const together = useTogetherLabel(); // (several devices in time: their names)
   const outputName = together
     ? together
     : follow
     ? roomOf(followedOutput)
-      ? followedOutput
+      ? label
       : `${follow.player.name}: ${followedOutput}`
-    : local;
+    : label;
   return (
     <>
       <View style={styles.row}>

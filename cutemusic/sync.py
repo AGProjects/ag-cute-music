@@ -1010,6 +1010,7 @@ class PlayerDiscovery(QObject):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.players = {}           # service name: entry
+        self.everyone = False       # this computer's own too (the headless service: rooms.RoomGuard)
         self._zeroconf = None
 
     def start(self):
@@ -1024,10 +1025,11 @@ class PlayerDiscovery(QObject):
                     return
                 properties = {key.decode(): (value or b'').decode() for key, value in _told_last(zc, info).items()}
                 addresses = info.parsed_addresses()
-                if properties.get('dev') == own or not addresses:
+                if (properties.get('dev') == own and not discovery.everyone) or not addresses:
                     return
                 entry = dict(name=properties.get('name') or name.split('.')[0], dev=properties.get('dev', name),
-                             address=f'http://{addresses[0]}:{info.port}', control=properties.get('control') == '1')
+                             address=f'http://{addresses[0]}:{info.port}', control=properties.get('control') == '1',
+                             mobile=properties.get('version') == 'mobile')
                 util.call_in_gui_thread(discovery._add, name, entry)
 
             def update_service(self, zc, kind, name):
@@ -1378,6 +1380,9 @@ class Mirror(QObject):
         window.show_waiting()
         window.show_followed_volume(float(state.get('volume') or 0), bool(state.get('muted')))
         output = (state.get('output') or {}).get('output_id') or None
+        from cutemusic import sonos
+        if sonos.room_of(output):
+            sonos.rooms()           # (looked for again when stale: the rooms of its group, named in the play bar)
         if output != self.output or self.outputs is None:
             self.output = output
             self._read_outputs()

@@ -36,6 +36,7 @@ import { useMeter } from './meter';
 import { Icon, IconName } from './icons';
 import { QueuedTrack, next, previous, seek, togglePlay } from './player';
 import { useOutputName } from './output';
+import { roomOf, useOutputLabel } from './sonos';
 import { useTogetherLabel } from './together';
 import { OutputButton } from './OutputButton';
 import { formatDuration } from './protocol';
@@ -666,14 +667,17 @@ export function Amp({
   const { playing } = useNowPlaying();
   const follow = useFollowed(); // following a player on the LAN: its volume, mute and output (follow.ts)
   const localOutput = useOutputName();
+  // (a Sonos room: a device of its own, named alone, with the rooms of its group)
+  const followedOutput = follow?.state.output?.output_id || 'System default';
+  const label = useOutputLabel(follow ? followedOutput : localOutput);
   const together = useTogetherLabel(); // (several devices in time: their names)
   const outputName = together
     ? together
     : follow
-    ? `${follow.player.name}: ${
-        follow.state.output?.output_id || 'System default'
-      }`
-    : localOutput;
+    ? roomOf(followedOutput)
+      ? label
+      : `${follow.player.name}: ${followedOutput}`
+    : label;
   // landscape is full screen: the status bar and Android's buttons hidden as long as the amplifier is shown
   // (SystemBars.kt; a swipe from the edge shows them for a moment), back in portrait
   useEffect(() => {

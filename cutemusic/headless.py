@@ -201,6 +201,14 @@ def main():
         timer.timeout.connect(lambda: scan())
         timer.start(int(rescan * 60 * 1000))
 
+    # a Sonos room left playing by a player that crashed or went off the LAN: stopped (rooms.RoomGuard)
+    from cutemusic.rooms import RoomGuard
+    from cutemusic.sync import PlayerDiscovery
+    players = PlayerDiscovery(application)
+    players.everyone = True
+    players.start()
+    guard = RoomGuard(players, application)     # noqa: F841 (kept)
+
     from cutemusic import public
     looked = dict(tunnel=0.0, busy=False)
 
