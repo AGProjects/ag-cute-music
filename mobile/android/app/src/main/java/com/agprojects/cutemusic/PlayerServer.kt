@@ -23,9 +23,11 @@ import com.facebook.react.bridge.ReactContextBaseJavaModule
 import com.facebook.react.bridge.ReactMethod
 import com.facebook.react.modules.core.DeviceEventManagerModule
 import com.facebook.react.uimanager.ViewManager
+import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.InputStream
+import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
@@ -192,11 +194,54 @@ class PlayerServerModule(context: ReactApplicationContext) : ReactContextBaseJav
         }
     }
 
+    // For LeaderPosition.kt (src/server.ts leading)
+    @ReactMethod
+    fun leading(json: String) {
+        try {
+            LeaderPosition.tell(json)
+        } catch (e: Exception) {
+            android.util.Log.w("CuteMusic", "leading", e)
+        }
+    }
+
+    private fun onLan(address: InetAddress?): Boolean {
+        if (address == null) return false
+        if (address.isLoopbackAddress || address.isSiteLocalAddress || address.isLinkLocalAddress) return true
+        val bytes = address.address
+        return bytes.size == 16 && (bytes[0].toInt() and 0xfe) == 0xfc         // (IPv6's private ones)
+    }
+
+    // True: the connection goes on with the next request
+    private fun position(client: Socket, input: InputStream): Boolean {
+        while (true) {
+            val header = readLine(input) ?: return false
+            if (header.isEmpty()) break
+        }
+        val lan = onLan(client.inetAddress)
+        val body = (if (lan) LeaderPosition.answer() else "{\"error\": \"LAN only\"}").toByteArray(Charsets.UTF_8)
+        val head = "HTTP/1.1 ${if (lan) "200 OK" else "403 Forbidden"}\r\nContent-Type: application/json\r\n" +
+            "Content-Length: ${body.size}\r\n\r\n"
+        client.tcpNoDelay = true
+        client.getOutputStream().apply {
+            write(head.toByteArray(Charsets.ISO_8859_1) + body)     // (in one write: no waiting for its second half)
+            flush()
+        }
+        return lan
+    }
+
     private fun handle(client: Socket) {
         try {
             client.soTimeout = 15000
-            val input = client.getInputStream()
-            val first = readLine(input) ?: run { client.close(); return }
+            val input = BufferedInputStream(client.getInputStream(), 2048)
+            var first = ""
+            while (true) {
+                first = readLine(input) ?: run { client.close(); return }
+                if (!first.startsWith("GET /player/position")) break
+                if (!position(client, input)) {
+                    client.close()
+                    return
+                }
+            }
             val parts = first.split(" ")
             if (parts.size < 2) {
                 client.close()

@@ -114,7 +114,10 @@ class AudioOutputModule(context: ReactApplicationContext) : ReactContextBaseJava
     }
 
     private fun route(device: AudioDeviceInfo?) {
-        UiThreadUtil.runOnUiThread { MusicService.preferredOutput = device }
+        UiThreadUtil.runOnUiThread {
+            MusicService.preferredOutput = device
+            TogetherPlayer.route(device)        // (and the music played along with another player)
+        }
     }
 
     private fun key(device: AudioDeviceInfo) = "${device.type}:${device.productName}"

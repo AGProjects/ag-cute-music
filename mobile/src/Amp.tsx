@@ -36,6 +36,7 @@ import { useMeter } from './meter';
 import { Icon, IconName } from './icons';
 import { QueuedTrack, next, previous, seek, togglePlay } from './player';
 import { useOutputName } from './output';
+import { useTogetherLabel } from './together';
 import { OutputButton } from './OutputButton';
 import { formatDuration } from './protocol';
 import { LyricsStrip } from './LyricsStrip';
@@ -665,7 +666,10 @@ export function Amp({
   const { playing } = useNowPlaying();
   const follow = useFollowed(); // following a player on the LAN: its volume, mute and output (follow.ts)
   const localOutput = useOutputName();
-  const outputName = follow
+  const together = useTogetherLabel(); // (several devices in time: their names)
+  const outputName = together
+    ? together
+    : follow
     ? `${follow.player.name}: ${
         follow.state.output?.output_id || 'System default'
       }`

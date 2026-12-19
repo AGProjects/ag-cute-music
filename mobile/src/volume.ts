@@ -30,6 +30,7 @@ import {
 import { settings } from './settings';
 import { gain, roomLevel, roomPosition } from './curve';
 import { ui } from './log';
+import { onTogether, playsAlong } from './together';
 
 const KEY_STEP = 0.04;
 
@@ -107,6 +108,15 @@ function watchOutputs() {
   };
   look();
   setInterval(look, 2000);
+}
+
+// This phone's own volume, whatever it follows (together.ts: playing along, its volume is its own)
+export function setOwnVolume(v: number) {
+  settings.set('player/volume', v);
+  keepOutputVolume(v);
+  if (!localMuted) {
+    TrackPlayer.setVolume(gain(v)).catch(() => {});
+  }
 }
 
 let sendTimer: ReturnType<typeof setTimeout> | null = null;
@@ -240,7 +250,10 @@ export function useVolume(): {
 export function useVolumeKeys() {
   const follow = useFollowed();
   const sonos = useSonos();
-  const remote = !!follow || !!sonos.room;
+  const [along, setAlong] = useState(playsAlong());
+  useEffect(() => onTogether(() => setAlong(playsAlong())), []);
+  // (playing along with the one followed: its sound is here too, the keys its volume, Android's)
+  const remote = (!!follow && !along) || (!follow && !!sonos.room);
   useEffect(() => {
     if (Platform.OS !== 'android') {
       return;

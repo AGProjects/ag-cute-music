@@ -13,6 +13,8 @@
 //   GET /player/info      {sections}: what plays, in detail, for a follower's Info (playingInfo.ts)
 //   GET /queue/<library>/file?path=  a song of this queue, for the player it is handed over to (the phone's own,
 //                         a saved one: streamed from here by the native side; a LAN library's: from that library)
+//   GET /player/position  where it is in its song, for those playing along (together.ts): answered by the native side
+//                         (LeaderPosition.kt; its songs' names told here: leading), Android only
 //   POST /player/command  with "Follow the LAN players" on (this phone in the group): play/pause, next, previous,
 //                         seek, volume, mute, songs played or queued (refs), the queue's edits, output: a Sonos
 //                         room ("Sonos: <room>", the phone its remote) or '' (back to the phone)
@@ -80,6 +82,14 @@ import {
 } from './protocol';
 import { onSwitch, readSwitch, settings } from './settings';
 import { gain, roomLevel, roomPosition } from './curve';
+import {
+  onTogether,
+  ownDelay,
+  playsAlong,
+  showTogether,
+  togetherCommand,
+  togetherState,
+} from './together';
 import {
   PREFIX as SONOS,
   adoptRoom,
@@ -195,6 +205,33 @@ async function ownVolume(): Promise<{ volume: number; muted: boolean }> {
   return { volume: set, muted: now === 0 && set > 0 };
 }
 
+// What the native side needs to answer where this phone is (LeaderPosition.kt): which song each URL is, for the
+// followers; this output's delay; whether a Sonos room plays instead
+let toldLeading = '';
+function leading(queue: QueuedTrack[], index: number) {
+  if (!native?.leading) {
+    return;
+  }
+  const from = Math.max(0, index - 3);
+  const songs = Object.fromEntries(
+    queue
+      .slice(from, index + 20)
+      .map((item, i) => [
+        String(item.url),
+        [refs[from + i]?.library_id, refs[from + i]?.rel],
+      ]),
+  );
+  const json = JSON.stringify({
+    by: ownDelay(),
+    sonos: !!sonosRoom(),
+    songs,
+  });
+  if (json !== toldLeading) {
+    toldLeading = json;
+    native.leading(json);
+  }
+}
+
 async function snapshot(outputs = false) {
   let queue: QueuedTrack[] = [];
   let index: number | undefined;
@@ -210,6 +247,7 @@ async function snapshot(outputs = false) {
     // (not set up yet: nothing queued)
   }
   checkQueue(queue);
+  leading(queue, index ?? 0);
   const current = index !== undefined ? queue[index] : undefined;
   const room = sonosRoom(); // (a Sonos room plays: its state and position, sonos.ts)
   if (room) {
@@ -242,6 +280,7 @@ async function snapshot(outputs = false) {
     track: tagsOf(current?.source),
     queue_seq: queueSeq,
     queue: refs,
+    together: togetherState(),
     waiting: await waitingNow(),
     ...(outputs ? { outputs: [], kinds: {} } : {}),
   };
@@ -334,7 +373,7 @@ const mimeOf = (rel: string) =>
 // The handoff: this queue played by another player (on one of its outputs) from where it is; the songs only here
 // fetched from this phone (/queue/.../file); this phone then paused, following it
 // This phone's player as the others reach it (its Wi-Fi address), null when not on a LAN or not serving
-async function ownAddress(): Promise<string | null> {
+export async function ownAddress(): Promise<string | null> {
   const net: any = await NetInfo.fetch();
   const ip = net?.details?.ipAddress;
   return ip && port ? `http://${ip}:${port}` : null;
@@ -764,6 +803,11 @@ async function command(
   const op = body?.op;
   if (op === 'transfer') {
     return transfer(body, who);
+  }
+  if (op === 'together') {
+    console.log(`[server] ${who}: together ${JSON.stringify(body)}`);
+    const answer = await togetherCommand(body);
+    return [answer.ok ? 200 : 400, answer];
   }
   const f = followed();
   if (f) {
@@ -1251,6 +1295,7 @@ export async function startServer(lan: boolean) {
         watching();
       }
     }),
+    { remove: onTogether(() => publish()) }, // (its status, its delay: the others' labels and panels)
     TrackPlayer.addEventListener(Event.PlaybackState, () => publish()),
     TrackPlayer.addEventListener(Event.PlaybackActiveTrackChanged, () =>
       publish(),
@@ -1413,6 +1458,13 @@ async function devicesSheet(
   }
   const room = sonosRoom();
   const actions: Action[] = [];
+  if (list.length) {
+    actions.push({
+      text: 'Play together…',
+      icon: 'speaker',
+      onPress: showTogether,
+    });
+  }
   const roomNames = Object.keys(rooms);
   let roomPlaying: string | null = null; // (following: the room the player followed plays on)
   // this phone: playing here, its outputs listed (Android; open as the one in use), else one choice

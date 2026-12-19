@@ -25,6 +25,7 @@ import { usePalette } from './theme';
 import { IconButton } from './ui';
 import { useVolume } from './volume';
 import { useOutputName } from './output';
+import { useTogetherLabel } from './together';
 import { useFollowed } from './follow';
 import { roomOf } from './sonos';
 
@@ -198,7 +199,10 @@ function VolumeRow({ knob }: { knob: boolean }) {
   const local = useOutputName();
   // (a Sonos room: a device of its own, named alone, not as one of that player's)
   const followedOutput = follow?.state.output?.output_id || 'System default';
-  const outputName = follow
+  const together = useTogetherLabel(); // (several devices in time: their names)
+  const outputName = together
+    ? together
+    : follow
     ? roomOf(followedOutput)
       ? followedOutput
       : `${follow.player.name}: ${followedOutput}`

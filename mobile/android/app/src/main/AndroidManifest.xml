@@ -69,5 +69,10 @@
         android:name=".RecorderService"
         android:exported="false"
         android:foregroundServiceType="microphone" />
+      <!-- playing along with another player on the LAN (Together.kt) -->
+      <service
+        android:name=".TogetherService"
+        android:exported="false"
+        android:foregroundServiceType="mediaPlayback" />
     </application>
 </manifest>

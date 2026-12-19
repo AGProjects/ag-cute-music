@@ -35,6 +35,7 @@ export type Action = {
     load?: () => Promise<number | null>;
     onChange: (position: number) => void;
     onDone?: (position: number) => void;
+    label?: (position: number) => string; // its text as it is moved
   };
   sliderTitle?: string; // iOS: the choice opening the sheet of the sliders (the first slider's is used)
 };
@@ -43,9 +44,10 @@ type Sheet = {
   message?: string;
   actions: Action[];
   collapsible?: boolean; // sections opened and closed by their heading (ours on iOS too)
+  allOpen?: boolean; // ... all open at first
   id: number; // a sheet shown anew (updateActions keeps it: what is open stays open)
 };
-export type SheetOptions = { collapsible?: boolean };
+export type SheetOptions = { collapsible?: boolean; allOpen?: boolean };
 let sheets = 0;
 
 const DESTRUCTIVE = '#ff3b30';
@@ -111,6 +113,7 @@ export function showActions(
 // own sheet cannot change once shown)
 let shownTitle: string | null = null;
 let shownId = 0;
+export const sheetShown = (title: string) => shownTitle === title;
 export function updateActions(
   title: string,
   actions: Action[],
@@ -157,7 +160,7 @@ export function ActionSheetHost() {
       sections.find(([a, b]) => checked >= a && checked < b)?.[0] ??
       sections[0]?.[0] ??
       0;
-    setOpen(new Set([start]));
+    setOpen(new Set(sheet.allOpen ? sections.map(([a]) => a) : [start]));
   }, [sheetId]); // eslint-disable-line react-hooks/exhaustive-deps
   const toggle = (start: number) =>
     setOpen(previous => {
@@ -429,6 +432,7 @@ function SliderRow({ action }: { action: Action }) {
   const slider = action.slider!;
   const [value, setValue] = useState<number | null>(() => slider.value());
   const touched = useRef(false);
+  const [moved, setMoved] = useState<number | null>(null);
   useEffect(() => {
     let gone = false;
     slider
@@ -446,7 +450,7 @@ function SliderRow({ action }: { action: Action }) {
   return (
     <View style={[styles.row, styles.sliderRow, { borderTopColor: p.line }]}>
       <Text numberOfLines={1} style={[styles.sliderLabel, { color: p.text }]}>
-        {action.text}
+        {moved !== null && slider.label ? slider.label(moved) : action.text}
       </Text>
       <Slider
         style={styles.slider}
@@ -459,6 +463,9 @@ function SliderRow({ action }: { action: Action }) {
         thumbTintColor={value === null ? p.dim : p.accent}
         onValueChange={v => {
           touched.current = true;
+          if (slider.label) {
+            setMoved(v);
+          }
           slider.onChange(v);
         }}
         onSlidingComplete={v => {

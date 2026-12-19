@@ -37,6 +37,7 @@ export type Player = {
   name: string;
   address: string;
   control: boolean;
+  phone?: boolean; // a phone's player (its TXT's version: mobile)
   room?: string; // a Sonos room going on by itself (rooms.ts), not a player: the room's name
   by?: string; // ...the player that started it
 };
@@ -76,6 +77,13 @@ let followOn = false;
 
 const listeners = new Set<() => void>();
 const notify = () => listeners.forEach(listener => listener());
+// told on any change of the players, of the one followed, of its state (together.ts)
+export const onFollow = (listener: () => void) => {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+};
 
 // Re-rendered on any change of the players or of the one followed
 function useChanges() {
@@ -119,6 +127,17 @@ export function followed(): Followed | null {
     reached: !!s?.reached,
   };
 }
+
+// The players playing along with one, in time with it (together.ts): their names
+export const playingAlong = (leader: string): string[] =>
+  Object.values(players)
+    .filter(p => {
+      const state = seen[p.dev]?.state;
+      return (
+        !!state?.together?.on && state.owner === leader && seen[p.dev].reached
+      );
+    })
+    .map(p => p.name);
 let followedPlayer: Player | null = null; // (kept while it is not announced for a moment)
 
 export function useFollowed(): Followed | null {
@@ -942,7 +961,10 @@ function got(player: Player, kind: string, message: any) {
       }${player.dev === followedDev ? ', followed' : ''}`,
     );
   }
-  if (player.dev === followedDev) {
+  if (
+    player.dev === followedDev ||
+    !!before?.together?.on !== !!message.together?.on
+  ) {
     notify();
   }
   if (
@@ -1086,6 +1108,7 @@ function startScan() {
       name: txt.name || service.name.replace(/\s*\([0-9a-f]+\)$/i, ''),
       address: where,
       control: txt.control === '1',
+      phone: txt.version === 'mobile',
     };
     const before = players[service.name];
     if (

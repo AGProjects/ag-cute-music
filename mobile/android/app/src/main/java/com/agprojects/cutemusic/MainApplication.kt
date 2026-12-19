@@ -20,6 +20,7 @@ class MainApplication : Application(), ReactApplication {
           add(UpdaterPackage())           // updating itself from the download server (Updater.kt)
           add(NoiseMeterPackage())        // the Recorder's microphone (NoiseMeter.kt)
           add(PlayerServerPackage())      // the player on the LAN, followed by others (PlayerServer.kt)
+          add(TogetherPackage())          // playing along with another player, in time (Together.kt)
           add(SharedAudioPackage())       // audio shared from other apps (SharedAudio.kt)
           add(HapticsPackage())           // the volume knob's notches (Haptics.kt)
         },

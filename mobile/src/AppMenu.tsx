@@ -20,6 +20,7 @@ import { checkForUpdates, updatesAvailable } from './updater';
 import { choosePlayer, followedName } from './follow';
 import { setAmpKnob, useAmpKnob } from './settings';
 import { chooseHandoff } from './server';
+import { showTogether } from './together';
 
 let showAbout: (() => void) | null = null;
 
@@ -57,17 +58,21 @@ export function MenuButton({
   const p = usePalette();
   const ampKnob = useAmpKnob();
   // the music playing here moved to a player on the LAN (server.ts); not while following one (its music)
-  const playOn: MenuItem[] = !followedName()
-    ? [
-        {
-          text: 'Play on…',
-          onPress: () => {
-            ui('play on');
-            chooseHandoff();
+  const playOn: MenuItem[] = [
+    ...(!followedName()
+      ? [
+          {
+            text: 'Play on…',
+            onPress: () => {
+              ui('play on');
+              chooseHandoff();
+            },
           },
-        },
-      ]
-    : [];
+        ]
+      : []),
+    // several devices playing the same music in time (together.ts)
+    { text: 'Play together…', onPress: () => showTogether() },
+  ];
   // last in both menus, the app's and a song's
   const about: MenuItem[] = [
     ...(updatesAvailable()
