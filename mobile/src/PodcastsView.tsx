@@ -62,7 +62,33 @@ type Row =
   | { kind: 'show'; key: string; show: Show; open: boolean }
   | { kind: 'episode'; key: string; track: Track; named: boolean }
   | { kind: 'filter'; key: string; show: Show; left: number; of: number }
+  | {
+      kind: 'year';
+      key: string;
+      feed: string;
+      year: number; // 0: its episodes have no date
+      count: number;
+      open: boolean;
+      fresh: boolean; // with new episodes
+    }
   | { kind: 'reading'; key: string };
+
+const yearOf = (track: Track) =>
+  track.published ? new Date(track.published).getFullYear() : 0;
+// [year, its episodes], the newest first, those without a date last
+const byYear = (episodes: Track[]): [number, Track[]][] => {
+  const years = new Map<number, Track[]>();
+  for (const track of episodes) {
+    const year = yearOf(track);
+    const its = years.get(year);
+    if (its) {
+      its.push(track);
+    } else {
+      years.set(year, [track]);
+    }
+  }
+  return [...years].sort((a, b) => b[0] - a[0]);
+};
 
 // An episode's words, as they are looked for: no capitals nor accents (made once each)
 const fold = (text: string) => {
@@ -147,6 +173,7 @@ export function PodcastsView({
   } | null>(null);
   const [open, setOpen] = useState<Set<string>>(new Set());
   const [looked, setLooked] = useState<Record<string, string>>({}); // by feed: what is looked for in an open show
+  const [years, setYears] = useState<Record<string, number[]>>({}); // by feed: the years open (unset: the newest)
   const [busy, setBusy] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [lan, setLan] = useState(false); // Find on my LAN…
@@ -420,14 +447,38 @@ export function PodcastsView({
             of: episodes.length,
           });
         }
-        left.forEach(track =>
+        const put = (track: Track) =>
           rows.push({
             kind: 'episode',
             key: `${show.feed}|${track.rel}`,
             track,
             named: false,
-          }),
-        );
+          });
+        // by year, when they are of several: the newest open (all of them, looking for an episode)
+        const groups = byYear(left);
+        if (groups.length < 2) {
+          left.forEach(put);
+        } else {
+          const shown = years[show.feed] || [groups[0][0]];
+          for (const [year, its] of groups) {
+            const yearOpen =
+              !!text_ ||
+              shown.includes(year) ||
+              (!!target && its.some(track => track.rel === target));
+            rows.push({
+              kind: 'year',
+              key: `${show.feed}|year ${year}`,
+              feed: show.feed,
+              year,
+              count: its.length,
+              open: yearOpen,
+              fresh: its.some(isNew),
+            });
+            if (yearOpen) {
+              its.forEach(put);
+            }
+          }
+        }
       }
     }
   };
@@ -451,6 +502,8 @@ export function PodcastsView({
     add(myShows());
   }
 
+  const rowsNow = useRef(rows);
+  rowsNow.current = rows;
   // the episode looked for, once its show's are there
   const at = target
     ? rows.findIndex(
@@ -460,6 +513,16 @@ export function PodcastsView({
   useEffect(() => {
     if (at < 0) {
       return;
+    }
+    // (its year stays open after)
+    const shown = rowsNow.current;
+    const row = shown[at];
+    const feed = row?.kind === 'episode' ? row.track.podcast || '' : '';
+    const opened = shown.flatMap(r =>
+      r.kind === 'year' && r.feed === feed && r.open ? [r.year] : [],
+    );
+    if (opened.length) {
+      setYears(all => ({ ...all, [feed]: opened }));
     }
     const timer = setTimeout(() => {
       list.current?.scrollToIndex({
@@ -518,6 +581,61 @@ export function PodcastsView({
             {value ? `${item.left} of ${item.of}` : `${item.of} episodes`}
           </Text>
         </View>
+      );
+    }
+    if (item.kind === 'year') {
+      const { feed, year, count, open: isOpen, fresh } = item;
+      return (
+        <Pressable
+          onPress={() => {
+            ui(isOpen ? 'podcast year close' : 'podcast year open', year);
+            const shown = rows
+              .filter(
+                (r): r is Extract<Row, { kind: 'year' }> =>
+                  r.kind === 'year' && r.feed === feed && r.open,
+              )
+              .map(r => r.year);
+            setTarget(null);
+            setYears(all => ({
+              ...all,
+              [feed]: isOpen ? shown.filter(y => y !== year) : [...shown, year],
+            }));
+          }}
+          disabled={!!looked[feed]}
+          accessibilityRole="button"
+          accessibilityState={{ expanded: isOpen }}
+          accessibilityLabel={`${year || 'No date'}, ${count} episodes`}
+          style={({ pressed }) => [
+            styles.row,
+            styles.inside,
+            {
+              backgroundColor: pressed ? p.highlight : p.base,
+              borderBottomColor: p.line,
+            },
+          ]}
+        >
+          <View
+            style={{
+              transform: [{ rotate: isOpen ? '90deg' : '0deg' }],
+              marginRight: 8,
+            }}
+          >
+            <Icon name="chevron" size={12} color={p.dim} />
+          </View>
+          <Text
+            style={[
+              styles.words,
+              {
+                color: p.text,
+                fontSize: 15,
+                fontWeight: fresh ? '700' : '500',
+              },
+            ]}
+          >
+            {year || 'No date'}
+          </Text>
+          <Text style={[styles.detail, { color: p.dim }]}>{count}</Text>
+        </Pressable>
       );
     }
     if (item.kind === 'reading') {

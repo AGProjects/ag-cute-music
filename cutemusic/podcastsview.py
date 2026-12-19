@@ -1,12 +1,15 @@
-"""The Podcasts tab: the shows subscribed to (those starred first), each opening onto its episodes (the newest first; in bold those
+"""The Podcasts tab: the shows subscribed to (those starred first), each opening onto its episodes (the newest first, by year
+when they are of several: the newest year open; in bold those
 come out since it was subscribed to, dimmed those played); or, after a search, the shows and the episodes found (podcasts.py). The field takes words, or a link: Spotify's,
-Apple Podcasts' or a feed's address. A double click plays an episode, as a song in the Library. Find on my LAN...: the shows
+Apple Podcasts' or a feed's address. With a show selected it looks in that show's episodes instead, as it is typed (All
+podcasts: everywhere again). A double click plays an episode, as a song in the Library. Find on my LAN...: the shows
 that other devices share, to pick from (LanPodcastsDialog)."""
 
 import os
 import re
 import threading
 import time
+import unicodedata
 
 from PyQt6.QtCore import Qt, QTimer, QUrl, pyqtSignal
 from PyQt6.QtGui import QAction, QDesktopServices, QFont, QKeySequence
@@ -26,10 +29,26 @@ __all__ = ['PodcastsView']
 
 SHOW = Qt.ItemDataRole.UserRole             # a show's item: the show
 TRACK = Qt.ItemDataRole.UserRole + 1        # an episode's item: its Track
+YEAR = Qt.ItemDataRole.UserRole + 2         # a year's item, in a show: the year (0: its episodes have no date)
 
 
 def _date(stamp):
     return time.strftime('%d %b %Y', time.localtime(stamp)) if stamp else ''
+
+
+def _by_year(episodes):
+    """[(year, its episodes)], the newest first; those without a date last (0)."""
+    years = {}
+    for episode in episodes:
+        stamp = episode.get('published')
+        years.setdefault(time.localtime(stamp).tm_year if stamp else 0, []).append(episode)
+    return sorted(years.items(), reverse=True)
+
+
+def _plain(text):
+    """As words are looked for: no capitals, no accents."""
+    text = (text or '').casefold()
+    return text if text.isascii() else ''.join(c for c in unicodedata.normalize('NFKD', text) if not unicodedata.combining(c))
 
 
 def _tip(*lines):
@@ -53,6 +72,11 @@ class PodcastsView(QWidget):
         self.positions = positions          # (where an episode was left: "left at 23:41")
         self.found = None                   # what was searched for: {title, shows, episodes}; None: the shows subscribed to
         self._previews = {}                 # {feed: (show, episodes)}: shows read without being subscribed to
+        self._years = {}                    # {feed: the years open}, of the shows opened since the start
+        self._scope = None                  # the show the field looks in, while there are words in it; None: everywhere
+        self._everywhere = False            # All podcasts: the show selected left aside, till another is
+        self._words = []                    # what is looked for in _scope
+        self._plain = {}                    # {an episode's path: its title and notes, _plain}
         self._reading = set()
         self._asked = 0                     # the last search: an older one's answer is dropped
         self.discovery = None               # the players on the LAN (sync.PlayerDiscovery), set by the window
@@ -73,7 +97,16 @@ class PodcastsView(QWidget):
         self.field.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
         self.field.setProperty('space_plays_when_empty', True)      # (as the Library's search field)
         self.field.returnPressed.connect(self._search)
+        self.field.textChanged.connect(self._typed)
+        self._typing = QTimer(self, singleShot=True, interval=150)
+        self._typing.timeout.connect(self._look_inside)
         top.addWidget(self.field, 1)
+        self.everywhere = QPushButton('All podcasts')
+        self.everywhere.setToolTip('Search for podcasts again, not in the one selected')
+        self.everywhere.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.everywhere.clicked.connect(self._search_everywhere)
+        self.everywhere.hide()
+        top.addWidget(self.everywhere)
         self.collapse = collapse_button(self.collapse_all)
         top.addWidget(self.collapse)
         layout.addLayout(top)
@@ -90,7 +123,7 @@ class PodcastsView(QWidget):
         self.tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.tree.customContextMenuRequested.connect(self._context_menu)
         self.tree.itemExpanded.connect(self._expanded)
-        self.tree.itemCollapsed.connect(lambda item: self._fit_columns())
+        self.tree.itemCollapsed.connect(self._collapsed)
         self.tree.itemActivated.connect(self._activated)
         self.tree.itemSelectionChanged.connect(self._selection_changed)
         self.tree.currentItemChanged.connect(self._current_changed)
@@ -152,7 +185,9 @@ class PodcastsView(QWidget):
                 opened.add(item.data(0, SHOW)['feed'])
         self.tree.blockSignals(True)
         self.tree.clear()
-        if self.found is None:
+        if self._scope is not None:     # (looked in: it alone)
+            self._add_show(self.tree, self._scope, {self._scope['feed']})
+        elif self.found is None:
             for show in sorted(self.podcasts.shows, key=lambda show: (not show.get('starred'), show['title'].casefold())):
                 self._add_show(self.tree, show, opened)
         else:
@@ -180,7 +215,11 @@ class PodcastsView(QWidget):
         self.back.setVisible(self.found is not None)
         self.lan_button.setVisible(self.found is None)
         self._selection_changed()
-        if self.found is None:
+        if self._scope is not None:
+            known = self._known_episodes(self._scope['feed'])
+            if known is not None:
+                self.say(f'{len(self._matching(known))} of {len(known)} episodes of {self._scope["title"]}')
+        elif self.found is None:
             count = len(self.podcasts.shows)
             new = sum(self.podcasts.is_new(episode) for show in self.podcasts.shows
                       for episode in self.podcasts.episodes(show['feed']))
@@ -213,6 +252,8 @@ class PodcastsView(QWidget):
     def _identity(item):
         if item.data(0, TRACK) is not None:
             return item.data(0, TRACK).path
+        if item.data(0, YEAR) is not None:
+            return item.parent().data(0, SHOW)['feed'], item.data(0, YEAR)
         return item.data(0, SHOW)['feed'] if item.data(0, SHOW) is not None else item.text(0)
 
     def _picked(self):
@@ -245,8 +286,38 @@ class PodcastsView(QWidget):
             QTreeWidgetItem(item, ['Reading...']).setFlags(Qt.ItemFlag.NoItemFlags)
             self._read(item.data(0, SHOW))
             return
+        looking = self._scope is not None
+        episodes = self._matching(episodes)
+        if looking and not episodes:
+            QTreeWidgetItem(item, ['No episode with these words: Enter searches all podcasts']).setFlags(Qt.ItemFlag.NoItemFlags)
+            return
+        years = _by_year(episodes)
+        if len(years) < 2:
+            for episode in episodes:
+                self._add_episode(item, episode)
+            return
+        opened = dict(years) if looking else self._years.setdefault(item.data(0, SHOW)['feed'], {years[0][0]})
+        for year, its in years:
+            row = QTreeWidgetItem(item, [f'{year or "No date"}  ({len(its)})'])
+            row.setData(0, YEAR, year)
+            row.setChildIndicatorPolicy(QTreeWidgetItem.ChildIndicatorPolicy.ShowIndicator)
+            if any(self.podcasts.is_new(episode) for episode in its):
+                font = QFont(self.tree.font())
+                font.setBold(True)
+                row.setFont(0, font)
+            if year in opened:
+                self._fill_year(row, its)
+                row.setExpanded(True)
+
+    def _fill_year(self, item, episodes=None):
+        if episodes is None:
+            episodes = self._of_year(item)
         for episode in episodes:
             self._add_episode(item, episode)
+
+    def _of_year(self, item):
+        """The episodes of a year's item."""
+        return dict(_by_year(self._matching(self._known_episodes(item.parent().data(0, SHOW)['feed']) or []))).get(item.data(0, YEAR), [])
 
     def _add_episode(self, parent, track, with_show=False):
         left = self.positions.get(track) if self.positions is not None else 0
@@ -268,14 +339,16 @@ class PodcastsView(QWidget):
     def show_mine(self):
         self._asked += 1
         self.found = None
+        self._leave_scope()
         self.field.clear()
+        self._typing.stop()
         self.refresh()
 
     def show_track(self, track):
         """The episode selected in its show, in the shows subscribed to; False when it is not there."""
         if self.podcasts.show(track.get('podcast')) is None:
             return False
-        if self.found is not None:
+        if self.found is not None or self._scope is not None:
             self.show_mine()
         return self._select(track['podcast'], track.path)
 
@@ -285,9 +358,15 @@ class PodcastsView(QWidget):
             if show is None or show['feed'] != feed:
                 continue
             item.setExpanded(True)
-            target = item if path is None else next((item.child(index) for index in range(item.childCount())
-                                                     if item.child(index).data(0, TRACK) is not None and
-                                                     item.child(index).data(0, TRACK).path == path), None)
+            target = item if path is None else None
+            parents = [item]
+            if path is not None and item.childCount() and item.child(0).data(0, YEAR) is not None:
+                year = next((year for year, its in _by_year(self._known_episodes(feed) or []) if any(track.path == path for track in its)), None)
+                parents = [item.child(index) for index in range(item.childCount()) if item.child(index).data(0, YEAR) == year]
+            for parent in parents if path is not None else ():
+                parent.setExpanded(True)
+                target = next((parent.child(index) for index in range(parent.childCount())
+                               if parent.child(index).data(0, TRACK) is not None and parent.child(index).data(0, TRACK).path == path), None)
             if target is None:
                 return False
             self.tree.clearSelection()
@@ -303,6 +382,18 @@ class PodcastsView(QWidget):
         if not text:
             self.show_mine()
             return
+        if self._looks_in() is not None and not is_link(text):      # (looked for as typed: on to what was found)
+            self._typing.stop()
+            self._look_inside()
+            first = next((item for item in self._items() if item.data(0, TRACK) is not None), None)
+            if first is not None:
+                self.tree.setCurrentItem(first)
+                self.tree.setFocus()
+                return
+            if self._known_episodes(self._scope['feed']) is None:       # (its feed being read)
+                return
+            self._everywhere = True     # (none there)
+        self._leave_scope()
         self._asked += 1
         asked, link = self._asked, is_link(text)
         self.say('Looking it up...' if link else f'Searching for {text}...')
@@ -316,6 +407,65 @@ class PodcastsView(QWidget):
                 log.info(f'[podcasts] {text}: {e!r}')
             util.call_in_gui_thread(self._answered, asked, text, link, result, error)
         threading.Thread(target=look, name='podcast search', daemon=True).start()
+
+    # In the show selected
+
+    def _looks_in(self):
+        """The show the field looks in: the one being looked in, else the one selected; None: everywhere."""
+        return self._scope or (None if self._everywhere else self._shown_show())
+
+    def _typed(self):
+        if self._looks_in() is not None:
+            self._typing.start()
+
+    def _look_inside(self):
+        text = self.field.text().strip()
+        show = self._looks_in()
+        if show is None:
+            return
+        if not text or is_link(text):       # (a link: Enter looks it up)
+            if self._scope is not None:
+                self._leave_scope()
+                self.refresh()
+                self._select(show['feed'])
+            return
+        self._scope, self._words = show, _plain(text).split()
+        self.refresh()
+
+    def _leave_scope(self):
+        self._typing.stop()
+        self._scope, self._words = None, []
+
+    def _matching(self, episodes):
+        """Those with all the words looked for, in their title or their notes."""
+        if self._scope is None:
+            return episodes
+        found = []
+        for episode in episodes:
+            text = self._plain.get(episode.path)
+            if text is None:
+                text = self._plain[episode.path] = _plain(f'{episode.display_title}\n{episode.get("description") or ""}')
+            if all(word in text for word in self._words):
+                found.append(episode)
+        return found
+
+    def _search_everywhere(self):
+        text = self.field.text().strip()
+        self._everywhere = True
+        self._leave_scope()
+        if text:
+            self._search()
+        else:
+            self.refresh()
+        self._scope_shown()
+        self.field.setFocus()
+
+    def _scope_shown(self):
+        show = self._looks_in()
+        title = show['title'] if show is not None else ''
+        self.field.setPlaceholderText(f'Search in {title if len(title) <= 40 else title[:39] + "…"}' if show is not None else
+                                      'Search podcasts, or paste a Spotify link')
+        self.everywhere.setVisible(show is not None)
 
     def _answered(self, asked, text, link, result, error):
         if asked != self._asked:
@@ -402,11 +552,14 @@ class PodcastsView(QWidget):
             return None
         if item.data(0, SHOW) is not None:
             return item.data(0, SHOW)
-        track = item.data(0, TRACK)
+        track, parent = item.data(0, TRACK), item.parent()
+        while parent is not None and parent.data(0, SHOW) is None:      # (its year)
+            parent = parent.parent()
+        if parent is not None:
+            return parent.data(0, SHOW)
         if track is None:
             return None
-        parent = item.parent().data(0, SHOW) if item.parent() is not None else None
-        return parent or dict(feed=track['podcast'], title=track['album'], author='', image=track.get('image'), description='')
+        return dict(feed=track['podcast'], title=track['album'], author='', image=track.get('image'), description='')
 
     def _selection_changed(self):
         for button in (self.play_button, self.next_button, self.add_button):
@@ -417,9 +570,12 @@ class PodcastsView(QWidget):
         self.star_button.setEnabled(show is not None and self.podcasts.show(show['feed']) is not None)
         self.star_button.setText('★' if starred else '☆')
         self.star_button.setToolTip('Remove the star' if starred else 'Star: this show on top of the list')
+        self._scope_shown()
         self.subscribe_button.setText('Unsubscribe' if show is not None and self.podcasts.show(show['feed']) else 'Subscribe')
 
     def _current_changed(self, item, previous):
+        if item is not None:
+            self._everywhere = False
         self._selection_changed()
         track = item.data(0, TRACK) if item is not None else None
         show = item.data(0, SHOW) if item is not None else None
@@ -432,6 +588,16 @@ class PodcastsView(QWidget):
     def _expanded(self, item):
         if item.data(0, SHOW) is not None and not item.childCount():
             self._fill(item)
+        elif item.data(0, YEAR) is not None:
+            if self._scope is None:
+                self._years.setdefault(item.parent().data(0, SHOW)['feed'], set()).add(item.data(0, YEAR))
+            if not item.childCount():
+                self._fill_year(item)
+        self._fit_columns()
+
+    def _collapsed(self, item):
+        if item.data(0, YEAR) is not None and self._scope is None:
+            self._years.get(item.parent().data(0, SHOW)['feed'], set()).discard(item.data(0, YEAR))
         self._fit_columns()
 
     def _fit_columns(self):
@@ -470,7 +636,10 @@ class PodcastsView(QWidget):
             menu.addSeparator()
         if show is not None:
             subscribed = self.podcasts.show(show['feed']) is not None
-            if subscribed and not tracks:
+            if subscribed and not tracks and item.data(0, YEAR) is not None:
+                its = self._of_year(item)
+                menu.addAction(f'Mark {item.data(0, YEAR) or "those without a date"} as played', lambda: self.podcasts.set_played(its, True))
+            elif subscribed and not tracks:
                 menu.addAction('Mark all as played', lambda: self.podcasts.set_played(self.podcasts.episodes(show['feed']), True))
             if subscribed:
                 menu.addAction('Remove the star' if self.podcasts.is_starred(show['feed']) else 'Star (on top of the list)',

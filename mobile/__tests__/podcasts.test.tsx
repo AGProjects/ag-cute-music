@@ -416,3 +416,42 @@ test('what was kept is there in the next run', async () => {
     expect(again.episodesOf(FEED)).toHaveLength(3);
   });
 });
+
+test("an open show's episodes by year", async () => {
+  const other = 'https://feeds.test/years.xml';
+  const many = [
+    ['a', '20 Jun 2026'],
+    ['b', '19 Jun 2026'],
+    ['c', '20 Jun 2025'],
+    ['d', '20 Jun 2023'],
+  ]
+    .map(([id, date]) =>
+      item(
+        `y${id}`,
+        `Ep ${id}.`,
+        `Sat, ${date} 12:00:00 GMT`,
+        `https://cdn.test/y${id}.mp3`,
+      ),
+    )
+    .join('');
+  podcasts.preview(podcasts.parseFeed(feed(many), other));
+  const all = podcasts.episodesOf(other)!;
+  let tree: any;
+  await act(async () => {
+    tree = ReactTestRenderer.create(
+      <PodcastsView reveal={{ track: all[2], seq: 1 }} />,
+    );
+    await new Promise<void>(r => setTimeout(() => r(), 20));
+  });
+  const root = tree.root;
+  // the newest, and that of the episode shown
+  expect(words(root)).toMatch(/2026.*Ep a\..*Ep b\..*2025.*Ep c\..*2023/s);
+  expect(words(root)).not.toContain('Ep d.');
+  await press(root, '2023, 1 episodes');
+  expect(words(root)).toContain('Ep d.');
+  expect(words(root)).toContain('Ep c.');
+  await press(root, '2026, 2 episodes');
+  expect(words(root)).not.toContain('Ep a.');
+  expect(words(root)).toContain('Ep d.');
+  await act(async () => tree.unmount());
+});
