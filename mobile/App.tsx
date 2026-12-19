@@ -1120,6 +1120,7 @@ function Main() {
         <PodcastsView
           playingRel={active?.library === PODCASTS ? active.rel : undefined}
           reveal={episode}
+          onPlay={() => setView('player')}
         />
       ) : tab === 'queue' ? (
         <QueueView />

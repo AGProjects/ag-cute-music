@@ -134,10 +134,11 @@ def main():
 
     def interrupted(*args):
         interrupts.append(1)
-        if len(interrupts) > 1:         # the second ^C: closing did not end it, so gone at once
+        if len(interrupts) > 1:         # the second ^C (or kill): closing did not end it, so gone at once
             os._exit(130)
         window.close()
     signal.signal(signal.SIGINT, interrupted)
+    signal.signal(signal.SIGTERM, interrupted)      # (killed, the session ended: a Sonos room stopped too)
     from PyQt6.QtCore import QTimer
     signals = QTimer(application)       # Python runs its signal handlers only between Qt's calls into it
     signals.timeout.connect(lambda: None)
@@ -153,6 +154,7 @@ def main():
     # end of this frame, Python (3.14) may free the application first, and the window's wrapper then reaches into
     # Qt objects already gone: a segmentation fault at quit
     signal.signal(signal.SIGINT, signal.SIG_DFL)        # the handler held the window
+    signal.signal(signal.SIGTERM, signal.SIG_DFL)
     signals.stop()
     from PyQt6 import sip
     for widget in (window.dock, window):     # the dock is a window of its own (no parent): not deleted with it

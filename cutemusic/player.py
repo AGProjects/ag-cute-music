@@ -339,10 +339,12 @@ class Player(QObject):
     finished = pyqtSignal()
     error = pyqtSignal(str)
     volume_reported = pyqtSignal(int)   # a Sonos room's volume (0..100): when chosen, and changed there
+    waiting_changed = pyqtSignal(str)   # waiting: what is waited for before anything is heard ('' heard, or nothing to)
     remote_status = pyqtSignal(str)     # what a Sonos room is doing before it does what was asked ('' once it does)
 
     _renderer = None        # the Sonos room played on (sonos.Renderer: the playbin left at NULL), None: here
     _ticks = 0
+    room_driven = None      # (room) -> whether another player on the LAN drives that Sonos room (the window's)
     room_queue = None       # () -> the queue from the song playing on, as a Sonos room is given it (the window's:
                             # [{path, url, title, artist, album, duration, cover, levels}], sonos.Renderer)
 
@@ -731,8 +733,11 @@ class Player(QObject):
         renderer.ended.connect(self._room_ended)
         renderer.lost.connect(self._room_lost)
         renderer.failed.connect(self._room_failed)
+        renderer.taken.connect(self._room_taken)
+        renderer.driven = lambda room: self.room_driven is not None and self.room_driven(room)
         renderer.volume.connect(self.volume_reported)
         renderer.status.connect(self.remote_status)
+        renderer.status.connect(lambda text: text and self._waits is not None and self._say_waiting(text.rstrip('.')))
         renderer.set_muted(self.muted or all(self.channel_mutes))
         self.output = name
         log.info(f'[player] output: {name}' + (f', from {position:.1f} s' if uri and state != 'stopped' else ''))
@@ -753,7 +758,7 @@ class Player(QObject):
 
     def _leave_room(self):
         renderer, self._renderer = self._renderer, None
-        for signal in (renderer.playing, renderer.ended, renderer.lost, renderer.failed, renderer.volume, renderer.status):
+        for signal in (renderer.playing, renderer.ended, renderer.lost, renderer.failed, renderer.taken, renderer.volume, renderer.status):
             signal.disconnect()
         renderer.close()
         self.remote_status.emit('')
@@ -766,6 +771,49 @@ class Player(QObject):
         if path:
             self.uri = QUrl.fromLocalFile(path).toString(QUrl.ComponentFormattingOption.FullyEncoded)
             self.started.emit(self.uri)
+
+    # What is waited for between Play and the sound (a podcast's hosts, a Sonos room: seconds), told at once
+
+    waiting = ''
+    _waits = None       # (since when, the position it starts from)
+
+    def _wait(self, position, text):
+        self._waits = (time.monotonic(), position)
+        self._say_waiting(text)
+
+    def _say_waiting(self, text):
+        if text != self.waiting:
+            self.waiting = text
+            self.waiting_changed.emit(text)
+
+    def _heard(self):
+        self._waits = None
+        self._say_waiting('')
+
+    def _look_waiting(self):
+        """(5 times a second) Heard by now? The position going on, not only asked to play."""
+        since, position = self._waits
+        if self._renderer is not None:
+            heard = self._renderer.playing_now()
+        else:
+            stream = self._stream
+            if stream is not None and stream.size is not None and self.waiting.startswith('Connecting'):
+                self._say_waiting('Loading')
+            heard = False
+            if self._start is None and not self._seeking and self.pipeline.get_state(0)[1] == Gst.State.PLAYING:
+                ok, at = self.pipeline.query_position(Gst.Format.TIME)
+                heard = ok and at / Gst.SECOND > position + 0.1
+        if heard:
+            log.info(f'[player] heard {time.monotonic() - since:.1f} s after Play')
+            self._heard()
+
+    def _room_taken(self, path, playing):
+        # the room was playing the queue already (this player started again, the room out of reach for a while)
+        if self._renderer is None or self._renderer.path != path:       # (stopped, another song chosen meanwhile)
+            return
+        self.uri = QUrl.fromLocalFile(path).toString(QUrl.ComponentFormattingOption.FullyEncoded)
+        self.started.emit(self.uri)
+        self._set_state('playing' if playing else 'paused')
 
     def _room_ended(self):
         self.uri = None
@@ -801,6 +849,8 @@ class Player(QObject):
             else:
                 self.levels.emit([], [])
         if self._ticks % 10 == 0:
+            if self._waits is not None:
+                self._look_waiting()
             self.position.emit(position, renderer.duration)
 
     def _sink_of(self, name):
@@ -1020,6 +1070,10 @@ class Player(QObject):
             self.uri = uri
             self._start = None
             self._renderer.play(self._room_entries(_local_path(uri)), start, paused)
+            if paused:
+                self._heard()
+            else:
+                self._wait(start, f'Loading on {self._renderer.room}')
             self._set_state('paused' if paused else 'playing')
             return
         if not self.available:
@@ -1033,6 +1087,10 @@ class Player(QObject):
         self.uri = uri
         self._start = start if start > 0 else None
         self._stream_url = self._streamed(_local_path(uri))
+        if self._stream_url and not paused:
+            self._wait(start, f'Connecting to {QUrl(self._stream_url).host()}')
+        else:
+            self._heard()
         self.pipeline.set_property('uri', 'appsrc://' if self._stream_url else uri)
         if self._start is not None:
             self.pipeline.set_state(Gst.State.PAUSED)       # the seek at ASYNC_DONE, then PLAYING unless paused
@@ -1043,6 +1101,20 @@ class Player(QObject):
 
     def play_file(self, path, start=0.0, paused=False):
         self.play_uri(QUrl.fromLocalFile(path).toString(QUrl.ComponentFormattingOption.FullyEncoded), start, paused)
+
+    def hold_file(self, path, start=0.0):
+        """At start, on a Sonos room: path paused at start here, the room left alone till resume(); playing it already
+        (the app quit or was killed meanwhile): gone on with (_room_taken)."""
+        self.uri = QUrl.fromLocalFile(path).toString(QUrl.ComponentFormattingOption.FullyEncoded)
+        self._renderer.hold(self._room_entries(path), start)
+        self._set_state('paused')
+
+    def quit(self):
+        """The app quits: stopped, a Sonos room too (waited for, a few seconds at most)."""
+        renderer = self._renderer
+        self.stop()
+        if renderer is not None:
+            renderer.quit()
 
     def set_next_file(self, path):
         if self._renderer is not None:      # (the queue changed: the room's made the same)
@@ -1137,6 +1209,8 @@ class Player(QObject):
             return
         if self.available and self.state != 'stopped':
             self._clear_meters()
+            if self._stream is not None and self.state == 'playing':
+                self._wait(max(0.0, seconds), 'Loading')
             self.pipeline.seek_simple(Gst.Format.TIME, Gst.SeekFlags.FLUSH | Gst.SeekFlags.KEY_UNIT, int(max(0, seconds) * Gst.SECOND))
 
     muted = False
@@ -1216,6 +1290,8 @@ class Player(QObject):
     # GStreamer
 
     def _set_state(self, state):
+        if state != 'playing' and self._waits is not None:
+            self._heard()
         if state != self.state:
             self.state = state
             self.state_changed.emit(state)
@@ -1310,6 +1386,8 @@ class Player(QObject):
         self._ticks += 1
         if self._ticks % 100 == 0:          # every 2 s: outputs plugged in or gone
             self._watch_outputs()
+        if self._waits is not None and self._ticks % 10 == 0:
+            self._look_waiting()
         if self._ticks % 10 == 0 and self.state != 'stopped':
             ok, position = self.pipeline.query_position(Gst.Format.TIME)
             ok2, duration = self.pipeline.query_duration(Gst.Format.TIME)

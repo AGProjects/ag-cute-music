@@ -9,6 +9,9 @@ import ReactTestRenderer, { act } from 'react-test-renderer';
 
 const mockFiles = new Map<string, string>();
 const mockDownload = jest.fn();
+const mockNow: any = { playing: false };
+jest.mock('../src/now', () => ({ useNowPlaying: () => mockNow }));
+jest.mock('../src/waiting', () => ({ useWaiting: () => null }));
 jest.mock('@dr.pogodin/react-native-fs', () => ({
   DocumentDirectoryPath: '/docs',
   exists: async (p: string) => mockFiles.has(p),

@@ -26,6 +26,7 @@ import Svg, {
 } from 'react-native-svg';
 import Slider from '@react-native-community/slider';
 import { useNowPlaying, useNowProgress, useNowTrack } from './now';
+import { useWaiting } from './waiting';
 import { useFollowed } from './follow';
 import { useVolume } from './volume';
 
@@ -658,6 +659,7 @@ export function Amp({
 }) {
   const p = usePalette();
   const track = useNowTrack() as QueuedTrack | undefined;
+  const waiting = useWaiting();
   const colors = p.dark ? PLATES.dark : PLATES.aluminium;
   const [area, setArea] = useState({ width: 0, height: 0 });
   const [below, setBelow] = useState(80);
@@ -765,7 +767,11 @@ export function Amp({
                 fontWeight: '600',
               }}
             >
-              {track
+              {waiting
+                ? [waiting.title || track?.title, waiting.text]
+                    .filter(Boolean)
+                    .join('  ·  ')
+                : track
                 ? [track.title, track.artist].filter(Boolean).join('  ·  ')
                 : ''}
             </Text>

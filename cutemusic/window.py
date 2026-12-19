@@ -804,7 +804,18 @@ class MainWindow(QMainWindow):
         self.player.started.connect(self._started)
         self.player.volume_reported.connect(self._room_volume)
         self.player.remote_status.connect(self._room_status)
+        self.player.waiting_changed.connect(lambda text: self.show_waiting())
+        # between Play and the sound (a podcast, a Sonos room): said over the view and in the play bar
+        self._waiting_label = QLabel(self.visuals)
+        self._waiting_label.setStyleSheet('color: #f0a030; background: rgba(0, 0, 0, 190); border-radius: 14px; '
+                                          'padding: 6px 16px; font-weight: bold;')
+        self._waiting_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self._waiting_label.hide()
+        self._waiting_timer = QTimer(self)
+        self._waiting_timer.setInterval(500)
+        self._waiting_timer.timeout.connect(self.show_waiting)
         self.player.room_queue = self._room_queue
+        self.player.room_driven = self._room_driven
         self.player.finished.connect(self._finished)
         self.player.error.connect(self._error)
         self.scanner.progress.connect(self.browser.status.setText)
@@ -3729,6 +3740,14 @@ class MainWindow(QMainWindow):
             self._update_track(self.queue.current)
             self._prepare_next()
             self._played(self.queue.current)
+        elif self.player.remote_output:     # (a Sonos room further on in its queue: it went on while this one was away)
+            for step in range(2, min(self.ROOM_QUEUE, len(self.queue.order) - self.queue.position)):
+                if self.queue.peek(step).path == path:
+                    self.queue.move(step)
+                    self._update_track(self.queue.current)
+                    self._prepare_next()
+                    self._played(self.queue.current)
+                    break
 
     def _finished(self):
         # the end of the last track queued (the next ones go gapless): repeat or nothing more
@@ -5196,7 +5215,50 @@ class MainWindow(QMainWindow):
         util.settings().setValue('player/output_volumes', json.dumps(volumes))
         self._mpris_update()
 
+    _waiting_text = ''      # what is waited for, as last shown
+    _waiting_since = 0.0
+
+    def show_waiting(self):
+        """What is waited for before anything is heard (Player.waiting, the followed player's), with the seconds it takes."""
+        following = self.mirror.active and self.mirror.entry
+        text = str(self.mirror._state.get('waiting') or '') if following else self.player.waiting
+        if text and following:
+            text = f'{self.mirror.entry["name"]}: {text}'
+        before, self._waiting_text = self._waiting_text, text
+        if not text:
+            self._waiting_timer.stop()
+            self._waiting_label.hide()
+            if before:
+                self._show_now_playing(*getattr(self, '_now_playing_shown', (None, False)))
+            return
+        if not before:
+            self._waiting_since = time.monotonic()
+            self._waiting_timer.start()
+        seconds = int(time.monotonic() - self._waiting_since)
+        said = text + '...' + (f' {seconds} s' if seconds >= 2 else '')
+        self._waiting_label.setText(said)
+        self._waiting_label.adjustSize()
+        view = self.visuals.stack.geometry()        # (under the views' buttons)
+        self._waiting_label.move(view.center().x() - self._waiting_label.width() // 2, view.top() + 14)
+        self._waiting_label.show()
+        self._waiting_label.raise_()
+        if text != before:
+            self._show_now_playing(*getattr(self, '_now_playing_shown', (None, False)))
+
     _room_said = ''
+
+    def _room_driven(self, room):
+        """(not in the GUI thread) Whether another player on the LAN plays on that Sonos room now."""
+        from cutemusic import sonos
+        from cutemusic.sync import remote_state
+        if self.mirror.active:
+            return True
+        for entry in list(self.player_discovery.players.values()):
+            state = remote_state(entry['address']) or {}
+            theirs = sonos.room_of((state.get('output') or {}).get('output_id'))
+            if state.get('state') == 'playing' and state.get('owner', entry['dev']) == entry['dev'] and sonos.same_room(theirs, room):
+                return True
+        return False
 
     ROOM_QUEUE = 300        # songs a Sonos room is given at most
 
@@ -5414,6 +5476,8 @@ class MainWindow(QMainWindow):
                 f'\u21c4 Following {_html(following)}</span>' if following else '')
         self.now_playing.setToolTip(f'Following {following}: its songs, play and pause, volume and output'
                                     if following else '')
+        if self._waiting_text:
+            lead += (' \u00b7 ' if lead else '') + f'<span style="color: #f0a030">{_html(self._waiting_text)}...</span>'
         if track is None:
             self.now_playing.setText(lead)
             return
@@ -5490,7 +5554,9 @@ class MainWindow(QMainWindow):
         self._position_seconds = seconds
         self._reveal = track        # shown in the library once it is there (the scan may still be going)
         self._reveal_track()
-        if streamed and not play:       # a podcast: nothing fetched until Play (_play_current starts it there)
+        if self.player.remote_output and not play:      # a Sonos room: not touched, maybe playing this already
+            self.player.hold_file(track.path, seconds)
+        elif streamed and not play:     # a podcast: nothing fetched until Play (_play_current starts it there)
             self._start_at = (track.path, seconds, False)
         else:
             self.player.play_file(track.path, seconds, paused=not play)
@@ -5547,7 +5613,7 @@ class MainWindow(QMainWindow):
             settings.setValue('window/geometry', self.saveGeometry())
             settings.setValue('window/splitter', self.splitter.saveState())
         self._save_queue()
-        self.player.stop()
+        self.player.quit()
         self.scanner.stop()
         self.negative_scanner.stop()
         self.negatives.detach()     # the worker goes on making them (negatives.py)

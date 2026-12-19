@@ -11,7 +11,7 @@ import TrackPlayer, {
   useIsPlaying,
 } from 'react-native-track-player';
 import { useEffect, useState } from 'react';
-import { AppState, NativeModules } from 'react-native';
+import { AppState, NativeModules, Platform } from 'react-native';
 
 import { isLocal, localCopy, localCover, sameSong } from './local';
 import { PODCASTS, isPodcast, keepEpisodes, podcastLibrary } from './episodes';
@@ -46,6 +46,7 @@ import {
   useFollowed,
 } from './follow';
 import { useNowPlaying, useNowTrack } from './now';
+import { askedFor, playFailed } from './waiting';
 
 // Following a player on the LAN (follow.ts): what is played or queued here goes to its queue, the transport to it
 const following = () => !!followed();
@@ -91,7 +92,13 @@ export function setupPlayer(): Promise<void> {
   if (!ready) {
     ready = (async () => {
       try {
-        await TrackPlayer.setupPlayer({ autoHandleInterruptions: true });
+        await TrackPlayer.setupPlayer({
+          autoHandleInterruptions: true,
+          // (Android: heard with 1 s of it there, not 2.5; the other two as they are by default, asked for with it)
+          ...(Platform.OS === 'android'
+            ? { minBuffer: 50, maxBuffer: 50, playBuffer: 1 }
+            : {}),
+        });
       } catch (e: any) {
         // already set up (a reload in development)
         if (!String(e?.message || e).includes('already')) {
@@ -262,9 +269,21 @@ export async function playTracks(
   index = 0,
   shuffled = shuffle,
 ) {
+  const chosen = tracks[index];
+  if (chosen && isPodcast(library)) {
+    // (seconds may pass till it is heard: said from now on)
+    askedFor(
+      `${library.address}|${chosen.rel}`,
+      displayTitle(chosen),
+      fileUrl(library, chosen.rel),
+    );
+  }
   if (following()) {
     ui('play', `${tracks.length} songs on the player followed`);
-    await sendTracks('play_tracks', library, tracks, { index });
+    const answer = await sendTracks('play_tracks', library, tracks, { index });
+    if (isPodcast(library) && answer && !answer.ok) {
+      playFailed(`Not played: ${answer.error || 'no answer'}`);
+    }
     return;
   }
   try {
@@ -295,6 +314,7 @@ export async function playTracks(
     await TrackPlayer.play();
   } catch (e: any) {
     console.warn(`[player] play failed: ${e?.code || ''} ${e?.message || e}`);
+    playFailed(`Cannot play: ${e?.message || e}`);
   }
 }
 

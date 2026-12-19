@@ -49,6 +49,7 @@ import { IconName } from './icons';
 import { ui } from './log';
 import { foundLibrary } from './discovery';
 import { isLocal, localCopy } from './local';
+import { waitingNow } from './waiting';
 import { hereLevels, liveLevels, rawLevels } from './levels';
 import { isPodcast, podcastLibrary } from './episodes';
 import { episodeOfRef } from './podcastRefs';
@@ -102,6 +103,7 @@ import {
   sonosPosition,
   sonosResume,
   sonosRoom,
+  sonosStatus,
   sonosSetMuted,
   sonosSetVolume,
   sonosToggle,
@@ -237,6 +239,7 @@ async function snapshot(outputs = false) {
     track: tagsOf(current?.source),
     queue_seq: queueSeq,
     queue: refs,
+    waiting: await waitingNow(),
     ...(outputs ? { outputs: [], kinds: {} } : {}),
   };
 }
@@ -1116,7 +1119,7 @@ function watching() {
         .map(item => item.id)
         .join(
           '\n',
-        )}|${volume}|${muted}|${control}|${sonosRoom()}|${sonosPlaying()}|${sonosVolume()}`;
+        )}|${volume}|${muted}|${control}|${sonosRoom()}|${sonosPlaying()}|${sonosStatus()}|${sonosVolume()}`;
       if (key !== lastPoll) {
         lastPoll = key;
         publish();

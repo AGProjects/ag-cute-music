@@ -1,5 +1,6 @@
 // The playback service: the lock screen, the notification, headphones and the car.
 
+import { playFailed } from './waiting';
 import { NativeModules } from 'react-native';
 import TrackPlayer, { Event, State } from 'react-native-track-player';
 import { exists } from '@dr.pogodin/react-native-fs';
@@ -62,6 +63,7 @@ export default async function PlaybackService() {
   // updated: its folder moved)
   TrackPlayer.addEventListener(Event.PlaybackError, async event => {
     console.warn(`[player] error ${JSON.stringify(event)}`);
+    playFailed(`Cannot play: ${event.message || event.code || 'an error'}`);
     const now = await playingNow();
     const url = ((await TrackPlayer.getActiveTrack()) as any)?.url;
     let file = '';

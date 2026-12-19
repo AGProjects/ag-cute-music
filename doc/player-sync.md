@@ -92,6 +92,10 @@ Hooks in the code:
   other leaves the room to it without pausing it (`Mirror.follow`, `Renderer.release`; the phone's `follow`). A phone
   that lost the player it follows asks it once more before taking over, waits again when the app slept meanwhile, and
   follows whoever plays on that room already; started again, it takes its kept room up only when no player plays there.
+- A Sonos room plays its queue by itself: quitting (SIGTERM too) waits up to 3 s for it to stop. Started again, a player
+  whose room still plays its queue takes it up where it is, unless another player drives it (`Renderer.hold`); else the
+  room is not touched before Play. A room out of reach is tried again for 15 min: taken up, or paused or stopped when
+  that was asked here meanwhile.
 - Owner gone (no events for ~10 s): followers keep the last snapshot as paused. Pressing play on any of them makes
   it the owner, picking up from the anchor and resolving the tracks itself.
 - Mixer/Recorder/Blink see only the local pipeline. While playback is elsewhere the Local Library strip shows

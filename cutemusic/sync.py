@@ -207,6 +207,7 @@ class PlayerSync(QObject):
         self._poll.timeout.connect(self._look)
         player = window.player
         player.state_changed.connect(lambda state: self._changed())
+        player.waiting_changed.connect(lambda text: self._changed())
         player.started.connect(lambda uri: QTimer.singleShot(0, self._changed))      # (after the window moved the queue)
         player.position.connect(self._position)
 
@@ -257,7 +258,7 @@ class PlayerSync(QObject):
                     index=queue.position, shuffle=queue.shuffle, repeat=queue.repeat,
                     volume=round(getattr(player, '_volume', 1.0), 3), muted=bool(player.muted),
                     track=_shown(current), queue_seq=self.queue_seq, queue=self._queue_refs,
-                    together=self.window.together.state(),
+                    together=self.window.together.state(), waiting=getattr(player, 'waiting', ''),
                     **(self._outputs() if outputs else {}))
 
     def _outputs(self):
@@ -1372,6 +1373,7 @@ class Mirror(QObject):
             window._refresh_queue_view()
         self._note_played(index)
         window._state_changed(state.get('state') or 'stopped')
+        window.show_waiting()
         window.show_followed_volume(float(state.get('volume') or 0), bool(state.get('muted')))
         output = (state.get('output') or {}).get('output_id') or None
         if output != self.output or self.outputs is None:

@@ -26,7 +26,9 @@ import { isDownloaded, podcastLibrary, secure } from './episodes';
 import { Icon } from './icons';
 import { LanPodcasts } from './LanPodcasts';
 import { ui } from './log';
+import { useNowPlaying } from './now';
 import { enqueue, playTracks } from './player';
+import { useWaiting } from './waiting';
 import {
   OnlySpotify,
   Show,
@@ -127,13 +129,17 @@ export type ShowEpisode = { track: Track; seq: number };
 
 export function PodcastsView({
   playingRel,
+  onPlay,
   reveal,
 }: {
   playingRel?: string;
+  onPlay?: () => void; // an episode pressed: what plays shown
   reveal?: ShowEpisode; // the episode to show (the player's menu), seq: once each
 }) {
   const p = usePalette();
   usePodcasts();
+  const { playing } = useNowPlaying();
+  const waiting = useWaiting();
   const [text, setText] = useState('');
   const [found, setFound] = useState<{
     shows: Show[];
@@ -386,6 +392,10 @@ export function PodcastsView({
 
   const play = (track: Track) => {
     ui('podcast play', `${track.album}: ${track.title}`);
+    onPlay?.();
+    if (track.rel === playingRel && (playing || waiting?.busy)) {
+      return; // (it plays, or is about to: its view, not started again)
+    }
     playTracks(podcastLibrary, [track], 0, false);
   };
 

@@ -3,9 +3,16 @@
 // Artist / Album / Year / Song menu (NowPlayingMenu), each opening the browser on it.
 
 import React, { useState } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import {
+  ActivityIndicator,
+  Pressable,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
 import Slider from '@react-native-community/slider';
 import { useNowPlaying, useNowProgress, useNowTrack } from './now';
+import { useWaiting } from './waiting';
 
 import { IconName } from './icons';
 import { NowPlayingMenu, RevealWhat } from './NowPlayingMenu';
@@ -20,6 +27,8 @@ import { useVolume } from './volume';
 import { useOutputName } from './output';
 import { useFollowed } from './follow';
 import { roomOf } from './sonos';
+
+export const WAITING = '#f0a030';
 
 export function Transport({
   left,
@@ -42,6 +51,7 @@ export function Transport({
   const track = useNowTrack() as QueuedTrack | undefined;
   const { playing } = useNowPlaying();
   const { position, duration } = useNowProgress(500);
+  const waiting = useWaiting(); // (a podcast pressed, not heard yet)
   const [seeking, setSeeking] = useState<number | null>(null);
   const [menu, setMenu] = useState(false);
   const shown = seeking ?? position;
@@ -62,13 +72,18 @@ export function Transport({
             numberOfLines={1}
             style={[styles.title, { color: p.visualText }]}
           >
-            {track ? track.title : 'Nothing playing'}
+            {waiting?.title || (track ? track.title : 'Nothing playing')}
           </Text>
           <Text
             numberOfLines={1}
-            style={[styles.subtitle, { color: p.visualDim }]}
+            style={[
+              styles.subtitle,
+              { color: waiting ? WAITING : p.visualDim },
+            ]}
           >
-            {track
+            {waiting
+              ? waiting.text
+              : track
               ? [track.artist, track.album].filter(Boolean).join(' · ')
               : ' '}
           </Text>
@@ -129,14 +144,22 @@ export function Transport({
             onPress={previous}
             label="Previous"
           />
-          <IconButton
-            name={playing ? 'pause' : 'play'}
-            size={34}
-            color={p.visualText}
-            onPress={() => togglePlay(!!playing)}
-            label="Play or pause"
-            style={{ marginHorizontal: 18 }}
-          />
+          <View style={styles.play}>
+            {waiting?.busy && (
+              <ActivityIndicator
+                size={58}
+                color={WAITING}
+                style={StyleSheet.absoluteFill}
+              />
+            )}
+            <IconButton
+              name={playing || waiting?.busy ? 'pause' : 'play'}
+              size={34}
+              color={p.visualText}
+              onPress={() => togglePlay(!!playing)}
+              label="Play or pause"
+            />
+          </View>
           <IconButton
             name="next"
             size={28}
@@ -247,6 +270,13 @@ const styles = StyleSheet.create({
     marginTop: 8, // (the seek bar and the buttons apart)
   },
   middle: { flexDirection: 'row', alignItems: 'center' },
+  play: {
+    marginHorizontal: 10,
+    width: 58,
+    height: 58,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   side: { width: 34 },
   volume: { flex: 1, marginHorizontal: 4 },
   outputName: { fontSize: 11, textAlign: 'center', marginTop: -2 },
