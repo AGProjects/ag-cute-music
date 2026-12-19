@@ -5218,7 +5218,7 @@ class MainWindow(QMainWindow):
             elif not os.path.exists(track.path):
                 if not track.get('stream'):
                     continue
-                entry.update(url=track['stream'], cover=track.get('image') or None)     # (the room streams it itself)
+                entry.update(url=track['stream'], stream=track['stream'], cover=track.get('image') or None)     # (the room streams it itself)
             entries.append(entry)
         return entries
 

@@ -12,6 +12,12 @@ const mockDownload = jest.fn();
 jest.mock('@dr.pogodin/react-native-fs', () => ({
   DocumentDirectoryPath: '/docs',
   exists: async (p: string) => mockFiles.has(p),
+  appendFile: async (p: string, text: string) => {
+    mockFiles.set(p, mockFiles.get(p)! + text);
+  },
+  stat: async (p: string) => ({ size: mockFiles.get(p)!.length }),
+  read: async (p: string, length: number, at: number) =>
+    mockFiles.get(p)!.slice(at, at + length),
   mkdir: async () => {},
   moveFile: async (a: string, b: string) => {
     mockFiles.set(b, mockFiles.get(a)!);
@@ -193,6 +199,40 @@ test('a feed read', () => {
   expect(() => podcasts.parseFeed('<html></html>', FEED)).toThrow('feed');
 });
 
+test('a very long feed read without holding the app up, the same', async () => {
+  const many = Array.from({ length: 3000 }, (_, i) =>
+    item(
+      `id-${i}`,
+      `No. ${i} é`,
+      new Date(Date.UTC(2011, 0, 1) + i * 1e8).toUTCString(),
+      `https://cdn.test/${i}.mp3`,
+      `<description><![CDATA[<p>${'words &amp; more '.repeat(
+        150,
+      )}</p>]]></description>`,
+    ),
+  ).join('');
+  const long = feed(many + OLD);
+  expect(long.length).toBeGreaterThan(7e6);
+  let turns = 0;
+  const timer = setInterval(() => (turns += 1), 1);
+  const read = await podcasts.parseGently(long, FEED);
+  clearInterval(timer);
+  expect(read.episodes).toHaveLength(3001);
+  expect(turns).toBeGreaterThan(1);
+  expect(read).toEqual(podcasts.parseFeed(long, FEED));
+  expect(read.episodes.find(e => e.guid === 'id-7')).toMatchObject({
+    title: 'No. 7 é',
+    stream: 'https://cdn.test/7.mp3',
+  });
+  // self-closed, missing and cut short: no harm
+  expect(
+    podcasts.parseFeed(
+      '<rss><channel><title/><item><enclosure url="http://a/b.mp3"/></item><item><title>cut',
+      FEED,
+    ).episodes,
+  ).toHaveLength(1);
+});
+
 test('a Spotify link found in the feed of its show; one only there told so', async () => {
   const found = await podcasts.findLink(
     `https://open.spotify.com/episode/${ID}?si=5b99`,
@@ -323,6 +363,45 @@ test('the tab: searched, subscribed, starred, played, kept', async () => {
   const kept = JSON.parse(mockFiles.get('/docs/.podcasts/state.json')!);
   expect(kept.shows[0]).toMatchObject({ feed: FEED, starred: true });
   expect(kept.played[man.rel]).toBeTruthy();
+  await act(async () => tree.unmount());
+});
+
+test("an open show's episodes searched", async () => {
+  const other = 'https://feeds.test/many.xml';
+  const many = Array.from({ length: 9 }, (_, i) =>
+    item(
+      `m${i}`,
+      i === 4 ? 'Café talk with Élodie' : `No. ${i}`,
+      'Tue, 08 Dec 2026 12:43:59 GMT',
+      `https://cdn.test/m${i}.mp3`,
+      i === 6 ? '<description>About elodie and tea</description>' : '',
+    ),
+  ).join('');
+  podcasts.preview(podcasts.parseFeed(feed(many), other));
+  let tree: any;
+  await act(async () => {
+    tree = ReactTestRenderer.create(
+      <PodcastsView
+        reveal={{ track: podcasts.episodesOf(other)![0], seq: 1 }}
+      />,
+    );
+    await new Promise<void>(r => setTimeout(() => r(), 20));
+  });
+  const root = tree.root;
+  const field = () =>
+    root.findAll(
+      (n: any) =>
+        n.props.onChangeText && /episodes of/.test(n.props.accessibilityLabel),
+    )[0];
+  expect(words(root)).toContain('9 episodes');
+  await act(async () => field().props.onChangeText('ELODIE'));
+  expect(words(root)).toContain('2 of 9');
+  expect(words(root)).toContain('Café talk');
+  expect(words(root)).not.toContain('No. 1');
+  await act(async () => field().props.onChangeText('elodie cafe'));
+  expect(words(root)).toContain('1 of 9');
+  await act(async () => field().props.onChangeText('zzz'));
+  expect(words(root)).toContain('0 of 9'); // (the field still there)
   await act(async () => tree.unmount());
 });
 

@@ -119,6 +119,8 @@ class Resolver(object):
 #   GET /player/position     {state, song: [library id, path there], pos}: for those playing along (together.py)
 #   GET /player/podcasts     {dev, name, shows: [{feed, title, author, image}]}: the shows subscribed to here, for the
 #                            others to pick from (podcastsview.py); 403 unless shared (Share my podcasts on the LAN)
+#   GET /player/live         ?from=<frame>: {song: rel, interval: ms, first, rms, peak: base64}: the levels of what plays as they are
+#                            measured (or worked out so far), for a follower nobody else has any for
 #   GET /player/info         {sections: [[title, [[label, value]]]]}: what plays, for a follower's Info panel (playinginfo.py)
 #   GET /player/time         {now}: for the followers' clock offset (NTP-style ping/pong)
 # Announced as _agcuteplayer._tcp (TXT: dev, name, control, version).
@@ -551,6 +553,15 @@ class PlayerSync(QObject):
                     shows=[{key: show.get(key) or '' for key in ('feed', 'title', 'author', 'image')}
                            for show in self.window.podcasts.shows if '@' not in urllib.parse.urlsplit(show['feed']).netloc])
 
+    def live(self, first):
+        """The levels of what plays here from frame first on, as far as they are known now; {}: none yet."""
+        track = self.window.queue.current
+        levels = self.window.player.live_levels(first) if track is not None and not self.window.mirror.active else None
+        if levels is None:
+            return {}
+        return dict(song=self.window.track_ref(track).get('rel'), interval=round(levels['interval'] * 1000), first=first,
+                    **{key: base64.b64encode(levels[key]).decode() for key in ('rms', 'peak')})
+
     def levels_entry(self, path):
         """Where to find the levels of a song of the queue (levels.find)."""
         for track in self.window.queue.tracks:
@@ -732,6 +743,12 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 self.send_header('Content-Length', str(len(body)))
                 self._headers_buffer.append(b'\r\n' + body)
                 self.flush_headers()
+            elif url.path == '/player/live':
+                try:
+                    first = max(0, int((query.get('from') or ['0'])[0]))
+                except ValueError:
+                    first = 0
+                self._json(sync.ask(sync.live, first) or {})
             elif url.path == '/player/info':
                 from cutemusic.playinginfo import facts, played
                 known = sync.ask(facts, sync.window)
@@ -1180,6 +1197,8 @@ class Mirror(QObject):
         self._queue_seq = None
         self._shown = None          # (queue_seq, index) of the track shown
         self._levels = None
+        self._live = None           # the followed player's as it measures them: [rel, interval (s), rms, peak]
+        self._live_asked = 0.0      # when they were last asked; inf: that player has none to tell (an older version)
         self._levels_for = None
         self._levels_known = {}     # _levels_key: the levels found, the next songs' ahead
         self._levels_lock = threading.Lock()
@@ -1231,6 +1250,7 @@ class Mirror(QObject):
         self._stream, self.entry = None, None
         self._timer.stop()
         self._state, self._queue, self._queue_seq, self._shown, self._levels, self._levels_for = {}, [], None, None, None, None
+        self._live, self._live_asked = None, 0.0
         self._told = None
         self.outputs, self.kinds, self.output = None, None, None
         self._followed = None
@@ -1425,6 +1445,7 @@ class Mirror(QObject):
         window.browser.status.setText(f'Following {name}' + ('' if here else f': {track.display_title} is not available here'))
         self._levels_for = wanted = (state.get('queue_seq'), index)
         key = self._levels_key(index)
+        self._live, self._live_asked = None, 0.0
         self._levels = self._levels_known.get(key)      # (found ahead: there from its first second)
         self._ahead_again = False
         job = None if self._levels is not None else self._levels_job(index, track, here, ref_)
@@ -1434,7 +1455,7 @@ class Mirror(QObject):
             if job is not None:
                 levels = self._find_levels(*job)
                 if levels is None and wanted == self._levels_for:
-                    log.warning(f'[levels] {job[1]}: NONE, meters dead (following {name})')
+                    log.info(f'[levels] {job[1]}: none worked out: live from {name}, if it tells them')
                 util.call_in_gui_thread(self._got_levels, wanted, levels)
             self._find_ahead(ahead, wanted)
         threading.Thread(target=fetch, name='levels followed', daemon=True).start()
@@ -1526,8 +1547,58 @@ class Mirror(QObject):
                         self._levels_locks.pop(oldest, None)
             return levels
 
+    LIVE = 0.7              # s between two looks at them
+
+    def _live_levels(self):
+        """Nobody has the levels of the song playing: those the followed player measures as it plays it, asked for the
+        next moments again and again; as _decode_levels', None while there are none."""
+        ref_ = self._queue[self._state.get('index', -1)] if 0 <= self._state.get('index', -1) < len(self._queue) else {}
+        now = time.monotonic()
+        if now - self._live_asked > self.LIVE:
+            self._live_asked = now
+            interval = self._live[1] if self._live else 0.05
+            wanted, address = max(0, int(self._position() / interval) - 10), self.entry['address']
+
+            def ask():
+                try:
+                    with _get(address, f'/player/live?from={wanted}', timeout=5) as response:
+                        answer = json.loads(response.read())
+                except urllib.error.HTTPError as e:
+                    answer = None if e.code == 404 else {}
+                except Exception:
+                    answer = {}
+                util.call_in_gui_thread(self._got_live, ref_.get('rel'), answer)
+            threading.Thread(target=ask, name='levels live', daemon=True).start()
+        return None if self._live is None else dict(interval=self._live[1], frames=len(self._live[2]) // 2, rms=self._live[2],
+                                                    peak=self._live[3])
+
+    def _got_live(self, rel, answer):
+        if answer is None:
+            self._live_asked = float('inf')         # (not again for this song)
+            return
+        index = self._state.get('index', -1)
+        playing = self._queue[index].get('rel') if 0 <= index < len(self._queue) else None
+        if not answer.get('rms') or answer.get('song') != rel or rel != playing:
+            return
+        try:
+            first, rms, peak = int(answer['first']), base64.b64decode(answer['rms']), base64.b64decode(answer['peak'])
+            interval = float(answer['interval']) / 1000
+        except (KeyError, TypeError, ValueError):
+            return
+        if not 0 <= first < 10 ** 7 or interval <= 0:
+            return
+        if self._live is None or self._live[0] != rel:
+            self._live = [rel, interval, bytearray(), bytearray()]
+            log.info(f'[levels] {rel}: live from {self.entry["name"]}')
+        for kept, came in ((self._live[2], rms), (self._live[3], peak)):
+            if len(kept) < first * 2:
+                kept.extend(b'\x78' * (first * 2 - len(kept)))
+            kept[first * 2:first * 2 + len(came)] = came
+
     def levels_told(self):
         """Where the meters' levels come from, for the Info panel."""
+        if self._levels is None and self._live is not None:
+            return f'Live from {self.entry["name"]}, as it plays'
         if self._levels is None:
             return 'None: nobody on the LAN has them yet (the meters are dead)'
         key = self._levels_key(self._state.get('index', -1))
@@ -1566,7 +1637,7 @@ class Mirror(QObject):
         # (docked: the window hidden, the dock's meter shown)
         if not window.dock.isVisible() and (window.isMinimized() or not window.isVisible()):
             return
-        levels = self._levels
+        levels = self._levels or self._live_levels()
         if levels is None:
             return
         frame = int(self._position() / levels['interval'])

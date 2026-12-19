@@ -53,6 +53,10 @@ Port 47102 (`sync.PORT`; taken: any free one, announced). Implemented in `cutemu
   versions: both mean "not sharing".
 - `GET /player/info` -- `{sections: [[title, [[label, value]...]]...]}`, where the music playing comes from, its format and
   how it is played there, for a follower's Info panel (`playinginfo.py`); file names only, no folders of that computer.
+- `GET /player/live?from=<frame>` -- `{song, interval, first, rms, peak}`, the levels of the song playing from that frame
+  on, as far as they are known there (60 s at most): measured as it plays, or worked out so far. `song` is its ref's
+  `rel`, `interval` in ms, rms and peak base64 as in `/levels`. `{}`: none yet. Asked by a follower every second or so
+  while nobody has the song's levels whole; 404 from older versions.
 - `GET /player/time` -- `{now}`, for the followers' clock offset.
 - `GET /player/events` -- SSE: a `state` event (everything but the queue) on each change, a `queue` event
   (`{seq, queue_seq, queue, index}`) only when the queue changed; both at once on connect; a keepalive comment

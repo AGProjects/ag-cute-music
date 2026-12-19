@@ -1,11 +1,12 @@
 // The Podcasts tab, as the desktop's (cutemusic/podcastsview.py): the shows subscribed to (those starred first), each
 // opening in place onto its episodes, the newest first: in bold those come out since it was subscribed to, dimmed
 // those played; or, after a search, the shows and the episodes found. The field takes words, or a link: Spotify's,
-// Apple Podcasts' or a feed's address. A tap plays an episode; a long press: its other actions, a show's too.
+// Apple Podcasts' or a feed's address; an open show has one of its own, for its episodes. A tap plays an episode; a long press: its other actions, a show's too.
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  Alert,
   BackHandler,
   FlatList,
   Image,
@@ -58,7 +59,32 @@ type Row =
   | { kind: 'section'; key: string; title: string }
   | { kind: 'show'; key: string; show: Show; open: boolean }
   | { kind: 'episode'; key: string; track: Track; named: boolean }
+  | { kind: 'filter'; key: string; show: Show; left: number; of: number }
   | { kind: 'reading'; key: string };
+
+// An episode's words, as they are looked for: no capitals nor accents (made once each)
+const fold = (text: string) => {
+  const low = text.toLowerCase();
+  return /[^\x20-\x7e\n]/.test(low)
+    ? low.normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+    : low;
+};
+const folded = new WeakMap<Track, string>();
+const wordsOf = (track: Track) => {
+  let words = folded.get(track);
+  if (words === undefined) {
+    words = fold(`${track.title}\n${track.description || ''}`);
+    folded.set(track, words);
+  }
+  return words;
+};
+// the episodes with all of the words looked for, in their title or their notes
+const matching = (episodes: Track[], looked: string) => {
+  const words = fold(looked).split(/\s+/).filter(Boolean);
+  return words.length
+    ? episodes.filter(track => words.every(w => wordsOf(track).includes(w)))
+    : episodes;
+};
 
 const day = (at?: number) =>
   at
@@ -71,6 +97,31 @@ const day = (at?: number) =>
             : 'numeric',
       })
     : '';
+
+// The (i) of the search field
+const aboutSearch = () => {
+  ui('podcast search info');
+  // (the system's dialog: the sheet shows two lines of it)
+  Alert.alert(
+    'Where podcasts come from',
+    [
+      "Search looks in Apple's public podcast directory, by name. No account is needed; Apple receives the words you type.",
+      "Episodes come from each podcast's own feed and play from its publisher's server, not from Apple or Spotify.",
+      'You can also paste a link: from Spotify, from Apple Podcasts, or a feed address. A podcast that is only on Spotify cannot be played here.',
+      'The search under an open podcast looks only in its episodes, on this device.',
+    ].join('\n\n'),
+    [
+      {
+        text: 'Apple Podcasts',
+        onPress: () => {
+          Linking.openURL('https://podcasts.apple.com').catch(() => {});
+        },
+      },
+      { text: 'OK' },
+    ],
+    { cancelable: true },
+  );
+};
 
 export type ShowEpisode = { track: Track; seq: number };
 
@@ -89,6 +140,7 @@ export function PodcastsView({
     episodes: Track[];
   } | null>(null);
   const [open, setOpen] = useState<Set<string>>(new Set());
+  const [looked, setLooked] = useState<Record<string, string>>({}); // by feed: what is looked for in an open show
   const [busy, setBusy] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [lan, setLan] = useState(false); // Find on my LAN…
@@ -148,6 +200,7 @@ export function PodcastsView({
       read(show);
     }
     setOpen(shown => new Set(shown).add(feed));
+    setLooked(all => ({ ...all, [feed]: '' }));
     setTarget(reveal.track.rel);
   }, [reveal]);
 
@@ -231,6 +284,7 @@ export function PodcastsView({
     const next = new Set(open);
     if (next.has(show.feed)) {
       next.delete(show.feed);
+      setLooked(all => ({ ...all, [show.feed]: '' }));
     } else {
       next.add(show.feed);
       read(show);
@@ -345,7 +399,18 @@ export function PodcastsView({
         if (!episodes) {
           rows.push({ kind: 'reading', key: `${show.feed}|reading` });
         }
-        episodes?.forEach(track =>
+        const text_ = looked[show.feed] || '';
+        const left = matching(episodes || [], text_);
+        if (episodes && (episodes.length > 5 || text_)) {
+          rows.push({
+            kind: 'filter',
+            key: `${show.feed}|filter`,
+            show,
+            left: left.length,
+            of: episodes.length,
+          });
+        }
+        left.forEach(track =>
           rows.push({
             kind: 'episode',
             key: `${show.feed}|${track.rel}`,
@@ -412,6 +477,37 @@ export function PodcastsView({
         >
           {item.title.toUpperCase()}
         </Text>
+      );
+    }
+    if (item.kind === 'filter') {
+      const { feed, title } = item.show;
+      const value = looked[feed] || '';
+      return (
+        <View
+          style={[
+            styles.row,
+            styles.inside,
+            { backgroundColor: p.alternate, borderBottomColor: p.line },
+          ]}
+        >
+          <Icon name="search" size={14} color={p.placeholder} />
+          <TextInput
+            value={value}
+            onChangeText={now => setLooked(all => ({ ...all, [feed]: now }))}
+            onEndEditing={() => ui('podcast episodes filter', value)}
+            placeholder="Search its episodes"
+            placeholderTextColor={p.placeholder}
+            accessibilityLabel={`Search the episodes of ${title}`}
+            autoCorrect={false}
+            autoCapitalize="none"
+            returnKeyType="search"
+            clearButtonMode="while-editing"
+            style={[styles.input, { color: p.text }]}
+          />
+          <Text style={[styles.detail, { color: p.dim }]}>
+            {value ? `${item.left} of ${item.of}` : `${item.of} episodes`}
+          </Text>
+        </View>
       );
     }
     if (item.kind === 'reading') {
@@ -595,7 +691,7 @@ export function PodcastsView({
             onChangeText={setText}
             onSubmitEditing={go}
             returnKeyType="search"
-            placeholder="Search, or paste a Spotify link"
+            placeholder="Search podcasts"
             placeholderTextColor={p.placeholder}
             autoCorrect={false}
             autoCapitalize="none"
@@ -603,6 +699,17 @@ export function PodcastsView({
             style={[styles.input, { color: p.text }]}
           />
           {busy && <ActivityIndicator size="small" color={p.dim} />}
+          <Pressable
+            onPress={aboutSearch}
+            hitSlop={10}
+            style={[styles.about, { borderColor: p.dim }]}
+            accessibilityRole="button"
+            accessibilityLabel="Where podcasts are searched"
+          >
+            <Text allowFontScaling={false} style={[styles.i, { color: p.dim }]}>
+              i
+            </Text>
+          </Pressable>
         </View>
         {anyOpen && (
           <Pressable
@@ -729,6 +836,22 @@ const styles = StyleSheet.create({
     paddingVertical: Platform.OS === 'ios' ? 7 : 3,
     paddingHorizontal: 6,
     fontSize: 15,
+  },
+  about: {
+    width: 18,
+    height: 18,
+    borderRadius: 9,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginLeft: 6,
+  },
+  i: {
+    fontSize: 12,
+    lineHeight: 15,
+    includeFontPadding: false,
+    textAlign: 'center',
+    fontWeight: '700',
   },
   button: {
     marginLeft: 8,

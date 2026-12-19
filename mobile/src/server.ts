@@ -7,6 +7,7 @@
 //   GET /player/levels    ?index=: the precomputed levels of a queued song (looked for around: levels.ts);
 //                         ?ref=: of a song of this phone's own or saved here
 //   GET /player/time      {now}: the followers' clock offset
+//   GET /player/live      ?from=<frame>: the levels of what plays, those known so far (levels.ts liveLevels)
 //   GET /player/podcasts  {dev, name, shows}: the podcasts subscribed to here, for another device to pick from
 //                         (LanPodcasts.tsx); 403 unless shared (Settings…: Share my podcasts on the LAN)
 //   GET /player/info      {sections}: what plays, in detail, for a follower's Info (playingInfo.ts)
@@ -48,7 +49,7 @@ import { IconName } from './icons';
 import { ui } from './log';
 import { foundLibrary } from './discovery';
 import { isLocal, localCopy } from './local';
-import { hereLevels, rawLevels } from './levels';
+import { hereLevels, liveLevels, rawLevels } from './levels';
 import { isPodcast, podcastLibrary } from './episodes';
 import { episodeOfRef } from './podcastRefs';
 import { leaveAt, loadPodcasts, sharedShows } from './podcasts';
@@ -1031,6 +1032,24 @@ async function request(r: {
       } else {
         reply(r.id, 403, { error: 'podcasts not shared' });
       }
+    } else if (path === '/player/live') {
+      const item = (await TrackPlayer.getActiveTrack()) as
+        | QueuedTrack
+        | undefined;
+      const told =
+        item && !followed()
+          ? await liveLevels(item, Math.max(0, Math.floor(+args.from) || 0))
+          : null;
+      reply(
+        r.id,
+        200,
+        told
+          ? {
+              song: refOf(libraryAt(item!.library), item!.source).rel,
+              ...told,
+            }
+          : {},
+      );
     } else if (path === '/player/info') {
       reply(r.id, 200, { sections: await toldSections() });
     } else if (path === '/player/time') {

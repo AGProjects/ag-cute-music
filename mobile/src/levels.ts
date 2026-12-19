@@ -96,6 +96,92 @@ function grown(id: string, part: any) {
   g.frames += add.frames;
 }
 
+// For a player following this phone (server.ts GET /player/live, as cutemusic/sync.py's): the levels of what plays here
+// from frame first on, those known so far; null: none yet
+const LIVE_FRAMES = 1200;
+declare function btoa(data: string): string;
+export async function liveLevels(track: QueuedTrack, first: number) {
+  const id = String(track.id);
+  const known =
+    growing.get(id) ||
+    (await Promise.race([cache.get(id), Promise.resolve(null)]));
+  if (!known || first >= known.frames) {
+    return null;
+  }
+  const end = Math.min(known.frames, first + LIVE_FRAMES) * 2;
+  const text = (bytes: Uint8Array) =>
+    btoa(String.fromCharCode(...bytes.subarray(first * 2, end)));
+  return {
+    interval: known.interval,
+    first,
+    rms: text(known.rms),
+    peak: text(known.peak),
+  };
+}
+
+// Following, nobody having the song's levels: those the followed player measures as it plays, the next moments' asked
+// each second. null: none (yet, or a version that does not tell them)
+let heard: { id: string; levels: Levels } | null = null;
+async function heardLive(track: QueuedTrack): Promise<Levels | null> {
+  const f = followed();
+  if (!f) {
+    return null;
+  }
+  const id = String(track.id);
+  const now = heard?.id === id ? heard.levels : null;
+  const from = Math.max(
+    0,
+    Math.floor((followedPosition() * 1000) / (now?.interval || 50)) - 10,
+  );
+  const abort = new AbortController();
+  const timer = setTimeout(() => abort.abort(), 4000);
+  try {
+    const response = await fetch(
+      `${f.player.address}/player/live?from=${from}`,
+      { signal: abort.signal },
+    );
+    const told = response.ok ? await response.json() : null;
+    if (!told?.rms || told.song !== f.queue[f.index]?.rel) {
+      return now;
+    }
+    const rms = decode(told.rms);
+    const peak = decode(told.peak);
+    const frames = Math.max(now?.frames || 0, told.first + rms.length / 2);
+    const merged = (before: Uint8Array | undefined, add: Uint8Array) => {
+      const all =
+        before && before.length >= frames * 2
+          ? before
+          : new Uint8Array(frames * 2 + LIVE_FRAMES * 2).fill(120); // (120: silence, not told)
+      if (before && all !== before) {
+        all.set(before);
+      }
+      all.set(add, told.first * 2);
+      return all;
+    };
+    if (!now) {
+      console.log(`[levels] ${track.title}: live from ${f.player.name}`);
+    }
+    const levels: Levels = {
+      interval: told.interval,
+      frames,
+      rms: merged(now?.rms, rms),
+      peak: merged(now?.peak, peak),
+      bands: 0,
+      low: 0,
+      high: 0,
+      spectrum: new Uint8Array(0),
+      partial: true,
+    };
+    heard = { id, levels };
+    searchOf(track).live = f.player.name;
+    return levels;
+  } catch {
+    return now;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 // Where a song's levels were looked for and come from, for the meters' "i" (VUMeter.tsx: LevelsInfo): by track id;
 // a few kept
 export type Search = {
@@ -110,6 +196,7 @@ export type Search = {
   length?: number; // s of the song they cover
   ended?: string; // found, but the song plays past them
   moving?: boolean; // the meters go by those worked out so far
+  live?: string; // ...or by those the player of this name measures as it plays
 };
 const searches = new Map<string, Search>();
 const watchers = new Set<() => void>();
@@ -176,7 +263,9 @@ export function levelsTold(track: QueuedTrack): string {
     : search.found
     ? `${search.from || 'Found'}${search.ended ? `: ${search.ended}` : ''}`
     : search.moving
-    ? 'Worked out on this phone as it plays'
+    ? search.live
+      ? `Live from ${search.live}, as it plays`
+      : 'Worked out on this phone as it plays'
     : search.done
     ? `None: ${search.tried.join('; ')}`
     : `Looked for: ${search.now || '…'}`;
@@ -632,7 +721,7 @@ export function useLiveLevels() {
         followed() ? followedIndex : undefined,
       ).then(found => {
         if (live) {
-          levels.current = found;
+          levels.current = found || levels.current; // (none: those told live stay)
         }
       });
       // then the next ones', not waiting long for this one's
@@ -673,12 +762,29 @@ export function useLiveLevels() {
         again = true;
         findAhead(() => live);
       }
+      // following: the player's own as it plays, till the song's whole are there
+      if (
+        live &&
+        track &&
+        followed() &&
+        (!levels.current || levels.current === heard?.levels)
+      ) {
+        const before = levels.current;
+        const told_ = await heardLive(track);
+        if (live && told_ && levels.current === before) {
+          levels.current = told_;
+        }
+      }
       // being worked out on this phone: those so far (growing), until they are all there
       if (live && !levels.current && track) {
         levels.current = growing.get(String(track.id)) || null;
       }
       // no levels yet (the song's library loaded after it was queued, nobody had them): asked again
-      if (live && !levels.current && track) {
+      if (
+        live &&
+        track &&
+        (!levels.current || levels.current === heard?.levels)
+      ) {
         const found = await fetchLevels(
           track,
           followed() ? followedIndex : undefined,
@@ -704,7 +810,11 @@ export function useLiveLevels() {
     if (levels.current.partial) {
       // (not yet worked out as far as it plays, started in its middle: told as still looking)
       const search = trackNow.current && searchOf(trackNow.current);
-      if (search && !search.done && !!search.moving !== !!frame) {
+      if (
+        search &&
+        (!search.done || (search.live && !search.found)) &&
+        !!search.moving !== !!frame
+      ) {
         search.moving = !!frame;
         told();
       }

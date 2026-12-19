@@ -970,14 +970,19 @@ class Renderer(QObject):
         def work():
             from cutemusic.levels import find
             from cutemusic.sync import _decode_levels
-            data = find(entry)
+
+            def partly(levels):         # (an episode's, worked out while it plays)
+                with self._lock:
+                    if self.path == path:
+                        self.levels, self.levels_partial = levels, True
+            data = find(entry, partly=partly, wanted=lambda: self.path == path)
             decoded = _decode_levels(data) if data else None
             if data and decoded is None:
                 log.warning(f'[levels] {os.path.basename(path or "")}: not readable, meters dead')
             with self._lock:
                 if self.path != path:
                     return
-                self.levels = decoded
+                self.levels, self.levels_partial = decoded, False
             self._levels_ahead()
         threading.Thread(target=work, name='sonos levels', daemon=True).start()
 

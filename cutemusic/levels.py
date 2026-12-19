@@ -334,12 +334,49 @@ def _fetch_and_work_out(url):
     return data
 
 
-def find(entry, ahead=False, near=False):
+def _stream_levels(url, partly, wanted):
+    """The levels of an episode streamed elsewhere (a Sonos room plays it itself), its sound fetched into a temporary file.
+    Its host may put other advertisements in it for this one than for the room: the meters then a little off from there."""
+    import glob
+    import tempfile
+    import time
+    from cutemusic.streaming import fetch
+    if not available():
+        raise OSError('no GStreamer to work them out')
+    for left in glob.glob(os.path.join(tempfile.gettempdir(), 'cute-levels-*')):       # (the app quit in the middle of one)
+        try:
+            if time.time() - os.path.getmtime(left) > 86400:
+                os.unlink(left)
+        except OSError:
+            pass
+    handle, temporary = tempfile.mkstemp(prefix='cute-levels-')
+    os.close(handle)
+    try:
+        why = fetch(url, temporary, stopped=lambda: not wanted())
+        if why is not None:
+            raise OSError(why)
+
+        def so_far(frames):
+            if not wanted():
+                raise OSError('no longer wanted')
+            if partly is not None:
+                partly(dict(interval=INTERVAL / 1000.0, frames=len(frames.rms) // 2, rms=bytes(frames.rms), peak=bytes(frames.peak)))
+        # (without numpy: all at once, at the end)
+        return json.dumps(_analyze_numpy(temporary, so_far) if _numpy_ready() else _analyze(temporary), separators=(',', ':')).encode()
+    finally:
+        for left in (temporary, temporary + '.part'):
+            if os.path.exists(left):
+                os.unlink(left)
+
+
+def find(entry, ahead=False, near=False, partly=None, wanted=None):
     """The levels of a song as JSON bytes, wherever they are (None: nowhere), in a thread of the caller's. entry: path
     (its file, if here), duration, and from the window (levels_entry) copy: the same song in this computer's library;
     levels: where the library or the player it comes from gives them; others: [(name, url)] the same song in the
     other libraries read; libraries: [(name, address)] those on the LAN, asked by ref; players: [(name, address)] asked by ref; url: its file, fetched as the last resort (on the
     LAN only). Always one line in the log: where they are from, else what was tried. ahead: for the next song.
+    stream: an episode's address: fetched whole, only to work them out (not ahead), partly(levels so far: {interval (s), frames,
+    rms, peak}) told as they come, as long as wanted() says so.
     near: only where it is quick (here, its library, the other libraries), nothing logged when not found."""
     path = entry.get('path') or ''
     with _finding_lock:
@@ -347,7 +384,7 @@ def find(entry, ahead=False, near=False):
         mine[1] += 1
     try:
         with mine[0]:
-            return _find(entry, path, ahead, near)
+            return _find(entry, path, ahead, near, partly, wanted)
     finally:
         with _finding_lock:
             mine[1] -= 1
@@ -355,7 +392,7 @@ def find(entry, ahead=False, near=False):
                 _finding.pop(path, None)
 
 
-def _find(entry, path, ahead, near):
+def _find(entry, path, ahead, near, partly=None, wanted=None):
     import time
     import urllib.parse
     from cutemusic.sharing import on_lan
@@ -436,11 +473,20 @@ def _find(entry, path, ahead, near):
         else:
             found(f'worked out here, its file fetched from {who}')
             return keep(data)
+    if entry.get('stream') and not ahead:
+        log.info(f'[levels] {name}: worked out from its stream, read here for them: {entry["stream"]}')
+        try:
+            data = _stream_levels(entry['stream'], partly, wanted or (lambda: True))
+        except Exception as e:          # (the network, a decoder)
+            tried.append(f'its stream: {e}')
+        else:
+            found('worked out here from its stream')
+            return keep(data)
     (log.info if ahead else log.warning)(f'[levels] {name}: {"none yet" if ahead else "NONE, meters dead"} ({"; ".join(tried)}), {time.monotonic() - started:.1f} s')
     return None
 
 
-def _analyze_numpy(path):
+def _analyze_numpy(path, so_far=None):
     """path decoded by GStreamer to RATE stereo floats, pulled from an appsink and worked out with numpy (_Frames):
     the same JSON as _analyze, from the samples rather than thousands of messages parsed as text."""
     pipeline = Gst.parse_launch(
@@ -476,6 +522,8 @@ def _analyze_numpy(path):
             if size >= frames.size * 200:          # 10 s of audio a block
                 frames.add(numpy.concatenate(chunks))
                 chunks, size = [], 0
+                if so_far is not None:
+                    so_far(frames)
         if chunks:
             frames.add(numpy.concatenate(chunks))
     finally:

@@ -6,17 +6,20 @@
 //
 // An episode is a Track of podcastLibrary (episodes.ts): streamed from its address, or downloaded and played from
 // the phone. Kept in the app's documents, .podcasts/: state.json (the shows, what was played and where each episode
-// was left, what is downloaded), episodes/<show>.json (a show's, as last read), files/<rel>.
+// was left, what is downloaded), episodes/<show>.jsonl (a show's, as last read), files/<rel>.
 
 import { useEffect, useState } from 'react';
 import { AppState, NativeModules, Platform } from 'react-native';
 import TrackPlayer from 'react-native-track-player';
 import {
+  appendFile,
   downloadFile,
   exists,
   mkdir,
   moveFile,
+  read as readPiece,
   readFile,
+  stat,
   stopDownload,
   unlink,
   writeFile,
@@ -126,39 +129,82 @@ const unescape = (text: string) =>
     return NAMED[name.toLowerCase()] ?? all;
   });
 
-// A description's text (HTML in most feeds), without its tags
+// The XML read by searching for its tags (indexOf): no regular expression over more than a few hundred characters. On
+// a feed of 14 MB (2500 episodes) the phone's JavaScript engine took more than a minute with them.
+
+// A description's text (HTML in most feeds), without its tags; of its beginning only
 const plain = (text: string) =>
   unescape(
-    text.replace(/<(br|\/p|\/li|\/div)\s*\/?>/gi, '\n').replace(/<[^>]*>/g, ''),
+    text
+      .slice(0, 4000)
+      .replace(/<(br|\/p|\/li|\/div)\s*\/?>/gi, '\n')
+      .replace(/<[^>]*>/g, ''),
   )
     .replace(/\n\s*\n+/g, '\n\n')
     .trim();
 
-// What an XML element holds: CDATA as it is, the rest unescaped
-const content = (xml: string) =>
-  xml
-    .split(/(<!\[CDATA\[[\s\S]*?\]\]>)/)
-    .map(part =>
-      part.startsWith('<![CDATA[') ? part.slice(9, -3) : unescape(part),
-    )
-    .join('')
-    .trim();
-const element = (xml: string, name: string) => {
-  const found = xml.match(
-    new RegExp(`<${name}(?:\\s[^>]*)?>([\\s\\S]*?)</${name}\\s*>`, 'i'),
-  );
-  return found ? content(found[1]) : '';
-};
-const attribute = (tag: string, name: string) => {
-  const found = tag.match(
-    new RegExp(`\\s${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`, 'i'),
-  );
-  return found ? unescape(found[1] ?? found[2] ?? '').trim() : '';
+// What an XML element holds: CDATA as it is, the rest unescaped; its first most characters
+const plainly = (text: string) => (text.includes('&') ? unescape(text) : text);
+function content(xml: string, most = 100000): string {
+  let found = '';
+  for (let at = 0; at < xml.length && found.length < most; ) {
+    const open = xml.indexOf('<![CDATA[', at);
+    if (open < 0) {
+      found += plainly(xml.slice(at, at + most));
+      break;
+    }
+    found += plainly(xml.slice(at, Math.min(open, at + most)));
+    const close = xml.indexOf(']]>', open);
+    const end = close < 0 ? xml.length : close;
+    found += xml.slice(open + 9, Math.min(end, open + 9 + most));
+    at = end + 3;
+  }
+  return found.trim();
+}
+
+// Where <name ...> begins from at on, -1: nowhere (not <names>)
+function tagAt(xml: string, name: string, at = 0): number {
+  for (;;) {
+    at = xml.indexOf(`<${name}`, at);
+    if (at < 0) {
+      return -1;
+    }
+    const after = xml[at + name.length + 1];
+    if (after === '>' || after === '/' || after <= ' ') {
+      return at;
+    }
+    at += 1;
+  }
+}
+function element(xml: string, name: string, most?: number): string {
+  const at = tagAt(xml, name);
+  const open = at < 0 ? -1 : xml.indexOf('>', at);
+  if (open < 0 || xml[open - 1] === '/') {
+    return '';
+  }
+  const end = xml.indexOf(`</${name}`, open);
+  return end < 0 ? '' : content(xml.slice(open + 1, end), most);
+}
+// <name ...>, as it is written; from at on
+function tag(xml: string, name: string, at = 0): string {
+  const from = tagAt(xml, name, at);
+  const end = from < 0 ? -1 : xml.indexOf('>', from);
+  return end < 0 ? '' : xml.slice(from, end + 1);
+}
+const attributes = new Map<string, RegExp>();
+const attribute = (text: string, name: string) => {
+  let wanted = attributes.get(name);
+  if (!wanted) {
+    wanted = new RegExp(`\\s${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`, 'i');
+    attributes.set(name, wanted);
+  }
+  const found = text.match(wanted);
+  return found ? plainly(found[1] ?? found[2] ?? '').trim() : '';
 };
 const web = (url: any) =>
   typeof url === 'string' && /^https?:\/\//i.test(url.trim()) ? url.trim() : '';
 const picture = (xml: string) =>
-  web(attribute(xml.match(/<itunes:image\b[^>]*>/i)?.[0] || '', 'href'));
+  web(attribute(tag(xml, 'itunes:image'), 'href'));
 
 // itunes:duration: seconds, m:ss or h:mm:ss
 const seconds = (text: string) => {
@@ -282,65 +328,121 @@ function episode(
   };
 }
 
-// An RSS feed: its show and its episodes, newest first; throws when it is not a podcast's
-export function parseFeed(xml: string, feed: string): ReadShow {
-  if (!/<channel[\s>]/i.test(xml)) {
+// An RSS feed: its show and its episodes, newest first; throws when it is not a podcast's. A step an episode, for
+// those who must not hold the app up meanwhile (parseGently)
+const WINDOW = 200000; // characters looked at at once: a whole feed is never searched again and again
+function* parsing(xml: string, feed: string): Generator<void, ReadShow> {
+  const channel = tagAt(xml.slice(0, WINDOW), 'channel');
+  if (channel < 0) {
     throw new Error('not a podcast feed');
   }
-  const first = xml.search(/<item[\s>]/i);
-  const head = first < 0 ? xml : xml.slice(0, first);
-  const bare = head.replace(/<image[\s>][\s\S]*?<\/image>/gi, '');
+  const first = tagAt(xml, 'item', channel);
+  const head = xml.slice(channel, first < 0 ? undefined : first);
+  // (<image> has a title and a link of its own)
+  const from = tagAt(head, 'image');
+  const to = from < 0 ? -1 : head.indexOf('</image', from);
+  const image = to < 0 ? '' : head.slice(from, to);
+  const bare = to < 0 ? head : head.slice(0, from) + head.slice(to);
+  const about = (xml_: string, length: number) =>
+    plain(
+      element(xml_, 'description', 4000) ||
+        element(xml_, 'itunes:summary', 4000),
+    ).slice(0, length);
   const show: Show = {
     feed,
     title: element(bare, 'title') || feed,
     author: element(bare, 'itunes:author'),
-    image:
-      picture(head) ||
-      web(
-        element(head.match(/<image[\s>][\s\S]*?<\/image>/i)?.[0] || '', 'url'),
-      ),
-    description: plain(
-      element(bare, 'description') || element(bare, 'itunes:summary'),
-    ).slice(0, 1000),
+    image: picture(head) || web(element(image, 'url')),
+    description: about(bare, 1000),
     link: web(element(bare, 'link')),
   };
   const episodes = new Map<string, Track>();
-  const items = /<item(?:\s[^>]*)?>([\s\S]*?)<\/item\s*>/gi;
-  for (let m = items.exec(xml); m; m = items.exec(xml)) {
-    const item = m[1];
-    const enclosure = (item.match(/<enclosure\b[^>]*>/gi) || []).find(tag => {
-      const url = web(attribute(tag, 'url'));
-      return (
-        url &&
-        (/^(audio|video)\//i.test(attribute(tag, 'type')) ||
-          AUDIO.test(url.split(/[?#]/)[0]))
-      );
-    });
-    if (!enclosure) {
-      continue;
+  let at = first;
+  while (at >= 0 && at < xml.length) {
+    // a piece of the feed, up to the end of its last whole episode
+    let part = '';
+    let end = -1;
+    for (let size = WINDOW; end < 0; size *= 2) {
+      part = xml.slice(at, at + size);
+      end = part.lastIndexOf('</item');
+      if (at + size >= xml.length) {
+        break;
+      }
     }
-    const t = episode(show, {
-      title: element(item, 'title') || element(item, 'itunes:title'),
-      url: web(attribute(enclosure, 'url')),
-      type: attribute(enclosure, 'type'),
-      guid: element(item, 'guid'),
-      published: feedDate(element(item, 'pubDate')),
-      duration: seconds(element(item, 'itunes:duration')),
-      description: plain(
-        element(item, 'description') || element(item, 'itunes:summary'),
-      ),
-      image: picture(item),
-      link: web(element(item, 'link')),
-    });
-    if (!episodes.has(t.rel)) {
-      episodes.set(t.rel, t);
+    if (end < 0) {
+      break;
     }
+    for (let open = tagAt(part, 'item'); open >= 0 && open < end; ) {
+      const close = part.indexOf('</item', open);
+      const item = part.slice(part.indexOf('>', open) + 1, close);
+      let enclosure = '';
+      for (let e = tagAt(item, 'enclosure'); e >= 0 && !enclosure; ) {
+        const found = tag(item, 'enclosure', e);
+        const url = web(attribute(found, 'url'));
+        if (
+          url &&
+          (/^(audio|video)\//i.test(attribute(found, 'type')) ||
+            AUDIO.test(url.split(/[?#]/)[0]))
+        ) {
+          enclosure = found;
+        }
+        e = tagAt(item, 'enclosure', e + 1);
+      }
+      if (enclosure) {
+        const t = episode(show, {
+          title: element(item, 'title') || element(item, 'itunes:title'),
+          url: web(attribute(enclosure, 'url')),
+          type: attribute(enclosure, 'type'),
+          guid: element(item, 'guid'),
+          published: feedDate(element(item, 'pubDate')),
+          duration: seconds(element(item, 'itunes:duration')),
+          description: about(item, 500),
+          image: picture(item),
+          link: web(element(item, 'link')),
+        });
+        if (!episodes.has(t.rel)) {
+          episodes.set(t.rel, t);
+        }
+        yield;
+      }
+      open = tagAt(part, 'item', close);
+    }
+    at += end + '</item'.length;
   }
   const list = [...episodes.values()].sort(
     (a, b) => (b.published || 0) - (a.published || 0),
   );
   show.newest = list[0]?.published;
   return { show, episodes: list };
+}
+
+export function parseFeed(xml: string, feed: string): ReadShow {
+  const steps = parsing(xml, feed);
+  for (;;) {
+    const step = steps.next();
+    if (step.done) {
+      return step.value;
+    }
+  }
+}
+
+// The same a few milliseconds at a time, the app drawing and answering in between
+const BUSY = 8; // ms
+export async function parseGently(
+  xml: string,
+  feed: string,
+): Promise<ReadShow> {
+  const steps = parsing(xml, feed);
+  for (let began = Date.now(); ; ) {
+    const step = steps.next();
+    if (step.done) {
+      return step.value;
+    }
+    if (Date.now() - began >= BUSY) {
+      await pause();
+      began = Date.now();
+    }
+  }
 }
 
 // known: the show as read before; null when its feed has not changed since
@@ -355,11 +457,20 @@ export async function readFeed(
   if (before?.modified) {
     headers['If-Modified-Since'] = before.modified;
   }
+  const began = Date.now();
   const { text, response } = await get(feed, headers);
   if (response.status === 304) {
     return null;
   }
-  const read = parseFeed(text, feed);
+  const here = Date.now();
+  const read = await parseGently(text, feed);
+  console.log(
+    `[podcasts] ${read.show.title}: ${read.episodes.length} episodes, ${(
+      text.length / 1e6
+    ).toFixed(1)} MB fetched in ${here - began} ms, read in ${
+      Date.now() - here
+    } ms`,
+  );
   read.show.etag = response.headers.get('etag') || undefined;
   read.show.modified = response.headers.get('last-modified') || undefined;
   return read;
@@ -643,6 +754,71 @@ async function write(path: string, data: unknown) {
     console.warn(`[podcasts] cannot keep ${path}: ${e?.message || e}`);
   }
 }
+// A show's episodes: a line (a JSON list) for every few of them, ASCII only, written and read a piece at a time: a
+// file goes through JavaScript byte by byte, and a show of thousands (2 MB and more) held the app up
+const EPISODES = 50; // a line
+const PIECE = 65536; // bytes
+const listFile = (feed: string) =>
+  episodesFile(feed).replace(/\.json$/, '.jsonl');
+const pause = () =>
+  new Promise<void>(resolve => setTimeout(() => resolve(), 0));
+let filing: Promise<void> = Promise.resolve(); // (one after the other)
+function writeEpisodes(feed: string, episodes: Track[]): Promise<void> {
+  filing = filing.then(async () => {
+    const path = listFile(feed);
+    const part = `${path}.part`;
+    try {
+      await mkdir(path.slice(0, path.lastIndexOf('/')));
+      for (let at = 0; at === 0 || at < episodes.length; at += EPISODES) {
+        const line = `${JSON.stringify(
+          episodes.slice(at, at + EPISODES),
+        ).replace(
+          /[\u007f-\uffff]/g,
+          c => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`,
+        )}\n`;
+        await (at ? appendFile : writeFile)(part, line, 'ascii');
+        await pause();
+      }
+      if (await exists(path)) {
+        await unlink(path);
+      }
+      await moveFile(part, path);
+      await unlink(episodesFile(feed)).catch(() => {}); // (a version before's)
+    } catch (e: any) {
+      console.warn(`[podcasts] cannot keep ${path}: ${e?.message || e}`);
+    }
+  });
+  return filing;
+}
+async function readEpisodes(feed: string): Promise<Track[]> {
+  const path = listFile(feed);
+  if (!(await exists(path))) {
+    return JSON.parse(await readFile(episodesFile(feed), 'utf8')); // (a version before's)
+  }
+  const size = Number((await stat(path)).size);
+  const episodes: Track[] = [];
+  let rest = '';
+  for (let at = 0; at < size; ) {
+    const piece = await readPiece(
+      path,
+      Math.min(PIECE, size - at),
+      at,
+      'ascii',
+    );
+    if (!piece) {
+      break;
+    }
+    at += piece.length;
+    const lines = (rest + piece).split('\n');
+    rest = lines.pop()!;
+    for (const line of lines) {
+      episodes.push(...JSON.parse(line));
+    }
+    await pause();
+  }
+  return episodes;
+}
+
 let saving: ReturnType<typeof setTimeout> | null = null;
 let writing: Promise<void> = Promise.resolve(); // (one write after the other)
 const saveNow = () => {
@@ -699,9 +875,7 @@ export function loadPodcasts(): Promise<void> {
       }
       for (const show of state.shows) {
         try {
-          const list = JSON.parse(
-            await readFile(episodesFile(show.feed), 'utf8'),
-          );
+          const list = await readEpisodes(show.feed);
           episodesBy.set(show.feed, list);
           keepEpisodes(list);
           if (list.some((t: Track) => t.guid === undefined)) {
@@ -807,7 +981,7 @@ export async function subscribe(show: Show) {
   ui('podcast subscribe', show.title);
   state.shows.push({ ...show, ...read?.show, since: Date.now() });
   saveNow();
-  write(episodesFile(show.feed), episodesBy.get(show.feed));
+  writeEpisodes(show.feed, episodesBy.get(show.feed) || []);
   changed();
 }
 
@@ -815,7 +989,9 @@ export function unsubscribe(feed: string) {
   ui('podcast unsubscribe', subscribed(feed)?.title || feed);
   state.shows = state.shows.filter(show => show.feed !== feed);
   saveNow();
-  unlink(episodesFile(feed)).catch(() => {});
+  [episodesFile(feed), listFile(feed)].forEach(path =>
+    unlink(path).catch(() => {}),
+  );
   changed();
 }
 
@@ -901,7 +1077,7 @@ export async function refreshPodcasts(force = false) {
         fresh += read.episodes.filter(t => !had.has(t.rel)).length;
         Object.assign(show, read.show); // (since and the star are not in it: kept)
         preview(read);
-        await write(episodesFile(show.feed), read.episodes);
+        await writeEpisodes(show.feed, read.episodes);
       } catch (e: any) {
         console.log(`[podcasts] ${known.title} not read: ${e?.message || e}`);
       }

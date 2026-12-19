@@ -13,6 +13,12 @@ const mockFiles = new Map<string, string>();
 jest.mock('@dr.pogodin/react-native-fs', () => ({
   DocumentDirectoryPath: '/docs',
   exists: async (p: string) => mockFiles.has(p),
+  appendFile: async (p: string, text: string) => {
+    mockFiles.set(p, mockFiles.get(p)! + text);
+  },
+  stat: async (p: string) => ({ size: mockFiles.get(p)!.length }),
+  read: async (p: string, length: number, at: number) =>
+    mockFiles.get(p)!.slice(at, at + length),
   mkdir: async () => {},
   moveFile: async (a: string, b: string) => {
     mockFiles.set(b, mockFiles.get(a)!);
@@ -134,6 +140,8 @@ jest.mock('../src/sonos', () => ({
 }));
 
 const mockAnswers = new Map<number, (answer: [number, any]) => void>();
+const mockLibrary: any = {};
+(NativeModules as any).MediaLibrary = mockLibrary;
 (NativeModules as any).PlayerServer = {
   start: async () => 47102,
   stop: async () => {},
@@ -358,6 +366,45 @@ test('an episode moved here from a computer: streamed from its own address, wher
     'Format',
     'Playback',
   ]);
+});
+
+declare function btoa(data: string): string;
+
+test('its levels told to its followers while they are worked out', async () => {
+  const item = mockPlayer.queue[mockPlayer.index];
+  const { rawLevels } =
+    require('../src/levels') as typeof import('../src/levels');
+  const bytes = (...b: number[]) => btoa(String.fromCharCode(...b));
+  expect((await ask('/player/live?from=0'))[1]).toEqual({});
+  let finish: (text: string) => void;
+  let told = 0;
+  const part = {
+    interval: 50,
+    frames: 3,
+    rms: bytes(1, 2, 3, 4, 5, 6),
+    peak: bytes(6, 5, 4, 3, 2, 1),
+    bands: 0,
+    low: 0,
+    high: 0,
+    spectrum: '',
+  };
+  Object.assign(mockLibrary, {
+    levelsOf: () => new Promise<string>(r => (finish = r)),
+    levelsOfSoFar: async () => (told++ ? null : JSON.stringify(part)),
+    levels: () => new Promise<string>(r => (finish = r)),
+  });
+  require('react-native').Platform.OS = 'android';
+  const whole = rawLevels(item);
+  await wait(600);
+  expect((await ask('/player/live?from=1'))[1]).toEqual({
+    song: DESKTOP[2][1],
+    interval: 50,
+    first: 1,
+    rms: bytes(3, 4, 5, 6),
+    peak: bytes(4, 3, 2, 1),
+  });
+  finish!(JSON.stringify(part));
+  expect((await whole).frames).toBe(3);
 });
 
 test('an episode played on the player followed', async () => {

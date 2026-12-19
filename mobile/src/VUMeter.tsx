@@ -564,7 +564,11 @@ export function LevelsInfo({
       }`,
     );
   } else if (search?.moving) {
-    lines.push('Worked out on this phone while it plays');
+    lines.push(
+      search.live
+        ? `Live from ${search.live}, as it plays`
+        : 'Worked out on this phone while it plays',
+    );
   } else if (search?.done) {
     lines.push('Looked for in:', ...search.tried.map(line => `•  ${line}`));
   } else if (search) {

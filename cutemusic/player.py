@@ -968,6 +968,48 @@ class Player(QObject):
             done.append(f'{self._extra:+.1f} dB over the top')
         return done
 
+    # The levels of what plays, kept as they are measured for the players following this one (sync.py GET /player/live):
+    # exact, where a stream read once more may have other advertisements in it. Only while somebody asks
+
+    LIVE_FRAME = 50         # ms a frame, as levels.py's
+    LIVE_KEPT = 10.0        # s they are measured on after the last one asked
+    _live = None            # [uri, rms, peak]: a byte a channel a frame from the start (-dB x 2; 120: silence, not measured)
+    _live_until = 0.0
+
+    def live_levels(self, first, most=1200):
+        """{interval (s), first, rms, peak (bytes)} from frame first on, of what plays here; on a Sonos room, those worked
+        out for it so far; None: none yet."""
+        if self._renderer is not None:
+            levels = self._renderer.levels
+            if levels is None:
+                return None
+            rms, peak, interval = levels['rms'], levels['peak'], levels['interval']
+        else:
+            self._live_until = time.monotonic() + self.LIVE_KEPT
+            if self._live is None or self._live[0] != self.uri:
+                return None
+            (_, rms, peak), interval = self._live, self.LIVE_FRAME / 1000
+        return dict(interval=interval, first=first, rms=bytes(rms[first * 2:(first + most) * 2]),
+                    peak=bytes(peak[first * 2:(first + most) * 2]))
+
+    def _keep_live(self, structure, rms, peak):
+        if time.monotonic() > self._live_until:
+            self._live = None
+            return
+        ok, at = structure.get_clock_time('stream-time')
+        if not ok or not rms or not peak:
+            return
+        if self._live is None or self._live[0] != self.uri:
+            self._live = [self.uri, bytearray(), bytearray()]
+        frame = int(at // (self.LIVE_FRAME * Gst.MSECOND))
+        if frame > 24 * 3600 * 1000 // self.LIVE_FRAME:
+            return
+        for kept, values in ((self._live[1], rms), (self._live[2], peak)):
+            if len(kept) < (frame + 1) * 2:
+                kept.extend(b'\x78' * ((frame + 1) * 2 - len(kept)))
+            for channel, value in enumerate((values * 2)[:2]):      # (the louder of the two measures a frame)
+                kept[frame * 2 + channel] = min(kept[frame * 2 + channel], int(max(0, min(120, -2 * value)))) if value == value else 120
+
     # Control
 
     def play_uri(self, uri, start=0.0, paused=False):
@@ -1302,7 +1344,10 @@ class Player(QObject):
                 ok, running = structure.get_clock_time('running-time')
                 if not ok:
                     ok, running = structure.get_clock_time('endtime')
-                self._levels.append((running if ok else 0, _doubles(structure, 'rms'), _doubles(structure, 'peak')))
+                rms, peak = _doubles(structure, 'rms'), _doubles(structure, 'peak')
+                self._levels.append((running if ok else 0, rms, peak))
+                if self._live_until:
+                    self._keep_live(structure, rms, peak)
                 while len(self._levels) > 400:
                     self._levels.popleft()
             elif structure is not None and structure.get_name() == 'spectrum':

@@ -1,6 +1,6 @@
 // The library: by Year, Artist, Album or Folder, the desktop's tree (a group opened in place, the others still
 // there), with a filter, the genres and the color markers. A song: its group played from it; long press: Play, Play next, Add to queue, Save to or Remove from this phone.
-// A− A+ beside Play all / Shuffle all: the list's text size (kept; bigger by default on an iPad).
+// A− A+ under the list: its text size (kept; bigger by default on an iPad).
 // Asked from the play bar (reveal): the playing song's artist, album, year or the song itself, opened and scrolled to.
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
@@ -839,46 +839,6 @@ export function Browser({
         <Text numberOfLines={1} style={[styles.count, { color: p.dim }]}>
           {shown.length} songs{filtering ? ' match' : ''}
         </Text>
-        {/* the list's text size: A− | A+, one control, as the lyrics' were */}
-        <View
-          style={[
-            styles.sizes,
-            { backgroundColor: p.button, borderColor: p.line },
-          ]}
-        >
-          {(
-            [
-              ['A−', -1, zoom <= SIZES[0]],
-              ['A+', 1, zoom >= SIZES[SIZES.length - 1]],
-            ] as [string, number, boolean][]
-          ).map(([label, step, end], i) => (
-            <Pressable
-              key={label}
-              hitSlop={4}
-              disabled={end}
-              accessibilityLabel={step > 0 ? 'Bigger text' : 'Smaller text'}
-              onPress={() => resize(step)}
-              style={({ pressed }) => [
-                styles.size,
-                i > 0 && {
-                  borderLeftWidth: StyleSheet.hairlineWidth,
-                  borderLeftColor: p.line,
-                },
-                pressed && { backgroundColor: p.highlight },
-              ]}
-            >
-              <Text
-                style={{
-                  color: end ? p.placeholder : p.text,
-                  fontSize: 13,
-                  fontWeight: '700',
-                }}
-              >
-                {label}
-              </Text>
-            </Pressable>
-          ))}
-        </View>
         <IconButton
           name="play"
           size={18}
@@ -925,6 +885,48 @@ export function Browser({
           </Text>
         }
       />
+      <View style={[styles.foot, { borderTopColor: p.line }]}>
+        {/* the list's text size: A− | A+, one control, as the lyrics' were */}
+        <View
+          style={[
+            styles.sizes,
+            { backgroundColor: p.button, borderColor: p.line },
+          ]}
+        >
+          {(
+            [
+              ['A−', -1, zoom <= SIZES[0]],
+              ['A+', 1, zoom >= SIZES[SIZES.length - 1]],
+            ] as [string, number, boolean][]
+          ).map(([label, step, end], i) => (
+            <Pressable
+              key={label}
+              hitSlop={4}
+              disabled={end}
+              accessibilityLabel={step > 0 ? 'Bigger text' : 'Smaller text'}
+              onPress={() => resize(step)}
+              style={({ pressed }) => [
+                styles.size,
+                i > 0 && {
+                  borderLeftWidth: StyleSheet.hairlineWidth,
+                  borderLeftColor: p.line,
+                },
+                pressed && { backgroundColor: p.highlight },
+              ]}
+            >
+              <Text
+                style={{
+                  color: end ? p.placeholder : p.text,
+                  fontSize: 13,
+                  fontWeight: '700',
+                }}
+              >
+                {label}
+              </Text>
+            </Pressable>
+          ))}
+        </View>
+      </View>
     </View>
   );
 }
@@ -973,7 +975,13 @@ const styles = StyleSheet.create({
     borderRadius: 12,
     borderWidth: StyleSheet.hairlineWidth,
     overflow: 'hidden',
-    marginRight: 6,
+  },
+  foot: {
+    flexDirection: 'row',
+    justifyContent: 'flex-end',
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderTopWidth: StyleSheet.hairlineWidth,
   },
   size: { paddingHorizontal: 11, paddingVertical: 3 },
   crumbs: {
