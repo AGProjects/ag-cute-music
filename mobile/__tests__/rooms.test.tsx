@@ -380,6 +380,22 @@ test('followed when nobody drives it, controlled, its queue shown; left as it is
   room.state = 'PLAYING';
 });
 
+test('off the LAN: no longer followed, songs played here; back on it, followed again', async () => {
+  await lookForRooms();
+  await lookForRooms();
+  await until(() => follow.followed()?.queue.length === 2);
+  room.log = [];
+  follow.startFollowing(false);
+  expect(follow.followed()).toBeNull();
+  await playItems([own('here', 'https://host.test/here.mp3')], 0);
+  expect([mockPlayer.state, mockPlayer.queue.length]).toEqual(['playing', 1]);
+  expect(room.log).toEqual([]);
+  mockPlayer.state = 'paused';
+  await lookForRooms();
+  await until(() => follow.followed()?.queue.length === 2);
+  follow.startFollowing(false);
+});
+
 test('a song added: its queue taken over, the room going on', async () => {
   await lookForRooms();
   await lookForRooms();

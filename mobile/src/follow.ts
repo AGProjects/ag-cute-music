@@ -406,14 +406,16 @@ export async function command(
   }
   ui('to player', `${f.player.name}: ${op}`);
   if (f.player.room) {
-    const done = await require('./rooms').roomCommand(op, args);
-    if (done) {
-      return done;
+    const answer =
+      (await require('./rooms').roomCommand(op, args)) ||
+      // (other songs, another output, its queue edited: driven from here from now on, server.ts)
+      (roomTaker
+        ? await roomTaker(f, op, args)
+        : { ok: false, error: 'not on a room' });
+    if (!answer.ok) {
+      console.warn(`[follow] ${f.player.name}: ${op}: ${answer.error}`);
     }
-    // (other songs, another output, its queue edited: driven from here from now on, server.ts)
-    return roomTaker
-      ? roomTaker(f, op, args)
-      : { ok: false, error: 'not on a room' };
+    return answer;
   }
   try {
     const response = await fetch(`${f.player.address}/player/command`, {
@@ -1044,6 +1046,15 @@ export function startFollowing(lan: boolean) {
     zeroconf = null;
     for (const dev of Object.keys(streams)) {
       stopWatching(dev);
+    }
+    if (followedPlayer?.room) {
+      // a Sonos room going on by itself: no Bonjour service brings it back, as a player's does; found again by
+      // rooms.ts once back on the LAN, if it still plays
+      console.log(
+        `[follow] ${followedPlayer.name}: off the LAN: no longer followed`,
+      );
+      followedDev = null;
+      followedPlayer = null;
     }
     players = {};
     notify();
