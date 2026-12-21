@@ -122,6 +122,7 @@ class Resolver(object):
 #   GET /player/live         ?from=<frame>: {song: rel, interval: ms, first, rms, peak: base64}: the levels of what plays as they are
 #                            measured (or worked out so far), for a follower nobody else has any for
 #   GET /player/info         {sections: [[title, [[label, value]]]]}: what plays, for a follower's Info panel (playinginfo.py)
+#   GET, POST /player/transcribe   a phone's memo written down here, control allowed (phonetranscribe.py)
 #   GET /player/time         {now}: for the followers' clock offset (NTP-style ping/pong)
 # Announced as _agcuteplayer._tcp (TXT: dev, name, control, version).
 
@@ -752,6 +753,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     self.send_error(503)
                 else:
                     self._json(shared)
+            elif url.path == '/player/transcribe':
+                self._transcription((query.get('id') or [''])[0])
             elif url.path == '/player/time':
                 self._json(dict(now=time.time()))
             elif url.path == '/player/state':
@@ -794,7 +797,11 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         if not _on_lan(self.client_address[0]):
             self.send_error(403, 'LAN only')
             return
-        if urllib.parse.urlsplit(self.path).path != '/player/command':
+        url = urllib.parse.urlsplit(self.path)
+        if url.path == '/player/transcribe':
+            self._transcribe((urllib.parse.parse_qs(url.query).get('name') or [''])[0])
+            return
+        if url.path != '/player/command':
             self.send_error(404)
             return
         try:
@@ -808,6 +815,30 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             return
         answer = sync.ask(sync.command, command, self.client_address[0])
         self._json(answer or dict(ok=False, error='no answer'), 200 if answer and answer.get('ok') else 400)
+
+    # A phone's memo written down here (phonetranscribe.py)
+    def _transcribe(self, name):
+        from cutemusic import phonetranscribe
+        self.close_connection = True        # (refused with its audio not read: nothing else on this connection)
+        if not control_allowed():
+            self._json(dict(ok=False, error='control from the LAN not allowed'), 403)
+            return
+        try:
+            length = int(self.headers.get('Content-Length') or 0)
+        except ValueError:
+            length = 0
+        identifier, why = phonetranscribe.add(self.rfile, length, name)
+        self._json(dict(ok=False, error=why) if why else dict(ok=True, id=identifier), 400 if why else 200)
+
+    def _transcription(self, identifier):
+        from cutemusic import phonetranscribe
+        if not control_allowed():
+            self._json(dict(ok=False, error='control from the LAN not allowed'), 403)
+        elif not identifier:
+            self._json(dict(ok=True))
+        else:
+            job = phonetranscribe.job(identifier)
+            self._json(dict(job, ok=True) if job else dict(ok=False, error='not known here'), 200 if job else 404)
 
     def _file(self, path):
         from cutemusic.sharing import CHUNK, TYPES

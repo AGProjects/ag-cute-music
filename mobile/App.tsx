@@ -141,6 +141,8 @@ import {
   recorderSettings,
   recordingAt,
   recordingsByPath,
+  askPlace,
+  recoverRecordings,
   useRecordings,
 } from './src/recorder';
 import { ui } from './src/log';
@@ -295,12 +297,15 @@ function Main() {
   // at again when the user comes back from Android's page for it)
   const [silenceRecording, setSilenceRecording] = useState(false);
   const [dndOk, setDndOk] = useState(false);
+  const [savePlace, setSavePlace] = useState(true); // Settings…: the recordings' location
+  const [placeRefused, setPlaceRefused] = useState(false);
   useEffect(() => {
     if (!settingsOpen) {
       return;
     }
     recorderSettings.artist().then(setMyName);
     recorderSettings.silence().then(setSilenceRecording);
+    recorderSettings.place().then(setSavePlace);
     dndAllowed().then(setDndOk);
     const sub = AppState.addEventListener(
       'change',
@@ -678,6 +683,12 @@ function Main() {
   const reloadLocalRef = useRef(reloadLocal);
   reloadLocalRef.current = reloadLocal;
   useEffect(() => startShared(() => reloadLocalRef.current()), []);
+  // a recording left unsaved by a crash: saved now (src/recorder.ts), and shown
+  useEffect(() => {
+    recoverRecordings()
+      .then(n => n && reloadLocalRef.current())
+      .catch(e => ui('recordings not recovered', e?.message || String(e)));
+  }, []);
 
   // A server's songs changed there (it gave this phone write rights: Browser's Edit tags…, Rename…): asked here,
   // sent to it (protocol.ts editTags, renameSong), the library shown with them as they are now
@@ -1277,6 +1288,7 @@ function Main() {
           // Settings…: a view of its own, as Libraries
           <SettingsView
             p={palette}
+            title="Cute Music settings"
             theme={theme}
             onTheme={value => {
               ui('theme', value);
@@ -1352,6 +1364,24 @@ function Main() {
                 onChange={on => {
                   ui('always show memos', on ? 'on' : 'off');
                   setAlwaysMemos(on);
+                }}
+              />
+            )}
+            {recorderAvailable && (
+              <SwitchRow
+                p={palette}
+                label="Save the location"
+                detail={
+                  savePlace && placeRefused
+                    ? 'Allow Location in this app’s settings'
+                    : 'Where each recording was made, kept on this device'
+                }
+                value={savePlace}
+                onChange={async on => {
+                  ui('recorder location', on ? 'on' : 'off');
+                  setSavePlace(on);
+                  recorderSettings.setPlace(on);
+                  setPlaceRefused(on && !(await askPlace(true)));
                 }}
               />
             )}

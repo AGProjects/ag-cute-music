@@ -20,7 +20,10 @@ package com.agprojects.cutemusic
 // Recording (record(path, format)): the same samples written as 16 bit WAV ("wav"), 24 bit WAV ("wav24": nature,
 // what a quiet microphone gives below 16 bits' -96 dBFS kept), or AAC in an MP4 (.m4a: voice), the
 // last PREROLL seconds measured before it first (what was heard before Record was pressed), while
-// RecorderService keeps the app running with the screen off. Saved (publish): moved into the phone's public
+// RecorderService keeps the app running with the screen off. Every CHECKPOINT seconds what is recorded so far is made
+// good on the storage, should the app crash or the phone go off: a WAV's header told its length; AAC also written as
+// it comes as ADTS (audio.aac beside the .m4a, which has no index until it is closed: useless before), removed once
+// the .m4a is whole. recover(path): the file made whole again from those, at the next start. Saved (publish): moved into the phone's public
 // Recordings folder through MediaStore, where the library finds it (local.ts: the Recordings source). Played back
 // (play: a path or a content:// URI) with MediaPlayer, "NoiseMeterPlayback" at its end.
 // Monitor (monitor(id)): what is measured also played, as it comes, on an output (a headset: wired, USB, Bluetooth),
@@ -32,6 +35,9 @@ import android.app.NotificationManager
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.location.Location
+import android.location.LocationListener
+import android.location.LocationManager
 import android.media.AudioAttributes
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
@@ -49,6 +55,7 @@ import android.media.MediaRecorder
 import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
@@ -67,6 +74,7 @@ import com.facebook.react.bridge.WritableMap
 import com.facebook.react.modules.core.DeviceEventManagerModule
 import com.facebook.react.uimanager.ViewManager
 import java.io.File
+import java.io.FileOutputStream
 import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -91,6 +99,10 @@ class NoiseMeterModule(context: ReactApplicationContext) : ReactContextBaseJavaM
         const val LOW_CUT = 90.0
         const val PREROLL = 30.0     // s heard before Record is pressed, kept and written first
         const val FLOOR = -120.0
+        const val CHECKPOINT = 10.0  // s of recording between two
+        const val GOOD_PLACE = 25f       // m: a fix good enough to stop at
+        const val FRESH_PLACE = 60000L   // ms: a fix this old is where the phone is
+        const val WAIT_PLACE = 30000L    // ms
         const val BOTH = -2             // the input id of the built-in microphones together
         const val MONITOR_READ = 5      // ms a read while monitoring (25 otherwise): what the monitor adds, at least
         val MONITORS = setOf(
@@ -620,13 +632,14 @@ class NoiseMeterModule(context: ReactApplicationContext) : ReactContextBaseJavaM
             var before = 0.0
             synchronized(this) {
                 written = 0
+                checked = 0
                 sampleBytes = if (format == "wav24") 3 else 2
                 if (format == "aac") {
-                    aac = Aac(path, rate, channels)
+                    aac = Aac(path, File(adtsOf(path)), rate, channels)
                 } else {
                     val file = RandomAccessFile(path, "rw")
                     file.setLength(0)
-                    file.write(ByteArray(44))
+                    file.write(wavHeader(0, sampleBytes, channels, rate))
                     wav = file
                 }
                 // what was heard just before, first
@@ -670,23 +683,129 @@ class NoiseMeterModule(context: ReactApplicationContext) : ReactContextBaseJavaM
         val seconds = written.toDouble() / rate
         try {
             if (file != null) {
-                val block = sampleBytes * channels
-                val bytes = written * block
-                val header = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN).apply {
-                    put("RIFF".toByteArray()); putInt((36 + bytes).toInt()); put("WAVE".toByteArray())
-                    put("fmt ".toByteArray()); putInt(16); putShort(1); putShort(channels.toShort()); putInt(rate)
-                    putInt(rate * block); putShort(block.toShort()); putShort((sampleBytes * 8).toShort())
-                    put("data".toByteArray()); putInt(bytes.toInt())
-                }
                 file.seek(0)
-                file.write(header.array())
+                file.write(wavHeader(written * sampleBytes * channels, sampleBytes, channels, rate))
                 file.close()
             }
             encoder?.finish()
         } catch (e: Exception) {
             Log.w(TAG, "closing the recording: $e")
+            if (encoder != null) {
+                try { recoverAac(File(encoder.path)) } catch (e: Exception) { Log.w(TAG, "not recovered: $e") }
+            }
         }
         return seconds
+    }
+
+    private fun wavHeader(bytes: Long, sampleBytes: Int, channels: Int, rate: Int): ByteArray {
+        val block = sampleBytes * channels
+        return ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN).apply {
+            put("RIFF".toByteArray()); putInt((36 + bytes).toInt()); put("WAVE".toByteArray())
+            put("fmt ".toByteArray()); putInt(16); putShort(1); putShort(channels.toShort()); putInt(rate)
+            putInt(rate * block); putShort(block.toShort()); putShort((sampleBytes * 8).toShort())
+            put("data".toByteArray()); putInt(bytes.toInt())
+        }.array()
+    }
+
+    @Volatile private var checked = 0L      // samples a channel at the last checkpoint
+
+    // What is recorded so far, good on the storage (@Synchronized held; the storage waited for in a thread of its own:
+    // the microphone's samples do not wait)
+    private fun checkpoint() {
+        if (written - checked < CHECKPOINT * rate) return
+        checked = written
+        val file = wav
+        val encoder = aac
+        if (file != null) {
+            file.seek(0)
+            file.write(wavHeader(written * sampleBytes * channels, sampleBytes, channels, rate))
+            file.seek(file.length())
+        }
+        Thread {
+            try {
+                file?.fd?.sync()
+                encoder?.sync()
+            } catch (e: Exception) {
+                // (closed meanwhile)
+            }
+        }.start()
+    }
+
+    // A recording the app did not close (a crash) made whole at path: a WAV's header after its real length, an .m4a
+    // from the ADTS beside it. Its length (s); 0: nothing in it. Rejected: not readable, left as it is
+    @ReactMethod
+    fun recover(path: String, promise: Promise) {
+        Thread {
+            try {
+                val file = File(path)
+                promise.resolve(if (path.endsWith(".m4a")) recoverAac(file) else recoverWav(file))
+            } catch (e: Exception) {
+                Log.w(TAG, "recovering $path: $e")
+                promise.reject("recover", "cannot recover $path: $e")
+            }
+        }.start()
+    }
+
+    private fun recoverWav(file: File): Double {
+        if (file.length() <= 44) return 0.0
+        return RandomAccessFile(file, "rw").use {
+            val header = ByteArray(44)
+            it.readFully(header)
+            if (String(header, 0, 4) != "RIFF") throw Exception("no header")
+            val format = ByteBuffer.wrap(header).order(ByteOrder.LITTLE_ENDIAN)
+            val channels = format.getShort(22).toInt()
+            val rate = format.getInt(24)
+            val block = format.getShort(32).toInt()
+            val frames = (it.length() - 44) / block
+            it.setLength(44 + frames * block)
+            it.seek(0)
+            it.write(wavHeader(frames * block, block / channels, channels, rate))
+            frames.toDouble() / rate
+        }
+    }
+
+    private fun recoverAac(file: File): Double {
+        val safe = File(adtsOf(file.path))
+        if (!safe.exists()) return if (file.exists()) lengthOf(file) else 0.0      // (closed as it should)
+        if (safe.length() == 0L) return 0.0
+        val out = File(file.path + ".recovered")
+        val extractor = MediaExtractor()
+        var last = 0L
+        try {
+            extractor.setDataSource(safe.path)
+            extractor.selectTrack(0)
+            val muxer = MediaMuxer(out.path, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            val track = muxer.addTrack(extractor.getTrackFormat(0))
+            muxer.start()
+            val buffer = ByteBuffer.allocate(256 * 1024)
+            val info = MediaCodec.BufferInfo()
+            while (true) {
+                val size = extractor.readSampleData(buffer, 0)
+                if (size < 0) break
+                last = extractor.sampleTime
+                info.set(0, size, last, MediaCodec.BUFFER_FLAG_KEY_FRAME)
+                muxer.writeSampleData(track, buffer, info)
+                extractor.advance()
+            }
+            muxer.stop()
+            muxer.release()
+        } finally {
+            extractor.release()
+        }
+        file.delete()
+        if (!out.renameTo(file)) throw Exception("cannot replace ${file.name}")
+        safe.delete()
+        return last / 1_000_000.0
+    }
+
+    private fun lengthOf(file: File): Double {
+        val extractor = MediaExtractor()
+        try {
+            extractor.setDataSource(file.path)
+            return extractor.getTrackFormat(0).getLong(MediaFormat.KEY_DURATION) / 1_000_000.0
+        } finally {
+            extractor.release()
+        }
     }
 
     @Synchronized
@@ -707,6 +826,7 @@ class NoiseMeterModule(context: ReactApplicationContext) : ReactContextBaseJavaM
             wav?.write(pcm(count, sampleBytes) { samples[it] })
             aac?.encode(pcm(count, 2) { samples[it] })
             written += count / channels
+            checkpoint()
         } catch (e: Exception) {
             Log.w(TAG, "recording: $e")
             wav = null
@@ -714,14 +834,35 @@ class NoiseMeterModule(context: ReactApplicationContext) : ReactContextBaseJavaM
         }
     }
 
-    // AAC LC in an MP4, from 16 bit PCM
-    private class Aac(path: String, private val rate: Int, private val channels: Int) {
+    private fun adtsOf(path: String) = path.removeSuffix(".m4a") + ".aac"
+
+    // AAC LC in an MP4, from 16 bit PCM; each of its frames in safe too, as ADTS (whole at any moment), until finished
+    private class Aac(val path: String, private val safe: File, private val rate: Int, private val channels: Int) {
         private val codec: MediaCodec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC)
         private val muxer = MediaMuxer(path, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
         private var track = -1
         private var started = false
         private var samples = 0L
         private val info = MediaCodec.BufferInfo()
+        private val adts = FileOutputStream(safe)
+        private val rateIndex = when (rate) { 48000 -> 3; 44100 -> 4; else -> throw Exception("$rate Hz: not an ADTS rate of ours") }
+
+        fun sync() = adts.fd.sync()
+
+        // a frame's ADTS header (7 bytes: AAC LC, its rate and channels, its size), then the frame
+        private fun keep(output: ByteBuffer) {
+            val size = output.remaining() + 7
+            val frame = ByteArray(size)
+            frame[0] = 0xff.toByte()
+            frame[1] = 0xf1.toByte()
+            frame[2] = ((1 shl 6) or (rateIndex shl 2) or (channels shr 2)).toByte()
+            frame[3] = (((channels and 3) shl 6) or (size shr 11)).toByte()
+            frame[4] = ((size shr 3) and 0xff).toByte()
+            frame[5] = (((size and 7) shl 5) or 0x1f).toByte()
+            frame[6] = 0xfc.toByte()
+            output.get(frame, 7, size - 7)
+            adts.write(frame)
+        }
 
         init {
             val format = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, rate, channels).apply {
@@ -765,6 +906,8 @@ class NoiseMeterModule(context: ReactApplicationContext) : ReactContextBaseJavaM
             codec.release()
             if (started) muxer.stop()
             muxer.release()
+            adts.close()
+            safe.delete()
         }
 
         private fun drain(end: Boolean) {
@@ -782,6 +925,7 @@ class NoiseMeterModule(context: ReactApplicationContext) : ReactContextBaseJavaM
                         if (info.size > 0 && started) {
                             output.position(info.offset)
                             output.limit(info.offset + info.size)
+                            keep(output.duplicate())
                             muxer.writeSampleData(track, output, info)
                         }
                         codec.releaseOutputBuffer(index, false)
@@ -905,6 +1049,58 @@ class NoiseMeterModule(context: ReactApplicationContext) : ReactContextBaseJavaM
                 promise.reject("publish", "cannot save $name: ${e.message}")
             }
         }.start()
+    }
+
+    // Where the phone is (a memo's place), from Android's own location service: the last fix when it is fresh, else the
+    // best one in WAIT_PLACE ms, at once when it is good; null: none (off, no permission, no fix)
+    @ReactMethod
+    fun location(promise: Promise) {
+        main.post {
+            val manager = reactApplicationContext.getSystemService(Context.LOCATION_SERVICE) as LocationManager
+            var best: Location? = null
+            var answered = false
+            val listeners = mutableListOf<LocationListener>()
+            fun answer() {
+                if (answered) return
+                answered = true
+                for (listener in listeners) manager.removeUpdates(listener)
+                val at = best
+                promise.resolve(if (at == null) null else Arguments.createMap().apply {
+                    putDouble("latitude", at.latitude)
+                    putDouble("longitude", at.longitude)
+                    putDouble("accuracy", at.accuracy.toDouble())
+                    if (at.hasAltitude()) putDouble("altitude", at.altitude)
+                })
+            }
+            fun take(fix: Location) {
+                val now = best
+                if (now == null || fix.accuracy <= now.accuracy) best = fix
+                if (fix.accuracy <= GOOD_PLACE) answer()
+            }
+            try {
+                val providers = manager.getProviders(true).filter { it != LocationManager.PASSIVE_PROVIDER }
+                for (provider in providers) {
+                    val last = manager.getLastKnownLocation(provider) ?: continue
+                    if (System.currentTimeMillis() - last.time < FRESH_PLACE) take(last)
+                    if (answered) return@post
+                }
+                for (provider in providers) {
+                    val listener = object : LocationListener {
+                        override fun onLocationChanged(location: Location) = take(location)
+                        override fun onProviderEnabled(provider: String) {}
+                        override fun onProviderDisabled(provider: String) {}
+                        @Deprecated("Deprecated in Java")
+                        override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) {}
+                    }
+                    listeners.add(listener)
+                    manager.requestLocationUpdates(provider, 0L, 0f, listener, Looper.getMainLooper())
+                }
+                if (listeners.isEmpty()) answer() else main.postDelayed({ answer() }, WAIT_PLACE)
+            } catch (e: Exception) {
+                Log.i(TAG, "no location: $e")
+                answer()
+            }
+        }
     }
 
     // Free room where recordings are made (bytes)

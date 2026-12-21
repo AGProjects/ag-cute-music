@@ -213,12 +213,14 @@ export const THEMES: [ThemeName, string][] = [
 // Settings…: the theme, then the app's own (children: SettingRow, SwitchRow under a Section)
 export function SettingsView({
   p,
+  title = 'Settings',
   theme,
   onTheme,
   onClose,
   children,
 }: {
   p: ViewPalette;
+  title?: string; // the app's own ("Cute Music settings")
   theme: ThemeName;
   onTheme: (theme: ThemeName) => void;
   onClose: () => void;
@@ -226,7 +228,7 @@ export function SettingsView({
 }) {
   return (
     <View style={[styles.view, { backgroundColor: p.window }]}>
-      <ViewHeader p={p} title="Settings" onClose={onClose} />
+      <ViewHeader p={p} title={title} onClose={onClose} />
       <ScrollView keyboardShouldPersistTaps="handled">
         <Section p={p} title="Appearance" />
         <SettingRow p={p} label="Theme">

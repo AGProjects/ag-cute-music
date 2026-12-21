@@ -7,25 +7,29 @@
 //   Nature    field recording: stereo where the input has it, lossless, the spectrum, peak and clipping, markers
 //             while recording, an optional low cut, the room left for recording
 // Every recording starts PREROLL seconds before Record was pressed: what was heard just before (the native side
-// keeps them), its levels too. Saving, they are kept (where Record was pressed remembered: played from there) or
-// left out (the audio cut, the levels and marks from the press); a Quietest take never has them (measured from
-// the press: the 30 s before are walking to the spot).
-// From the top: the microphone and the profile, the meters, the reading, Record / Stop (Mark). Stopped: named,
-// given an album (the profile's last one offered), saved into the phone's library (recorder.ts), a photo offered
-// (its cover there). Under it the profile's recordings: a tap compares with one (Loudest, Quietest) or plays it
-// (Voice, Nature); a long press: play from its MAX or its marks, compare, add a photo. A long press on the reading:
-// the microphone's calibration. Recording goes on with the screen off (Android's RecorderService); closed while
-// recording: stopped and saved under a default name, not lost.
+// keeps them), its levels too (where Record was pressed remembered: played from there); a Quietest take never has
+// them (measured from the press: the 30 s before are walking to the spot).
+// From the top: the microphone and the profile, the meters, the reading, Record / Stop (Mark). Stopped: saved at once
+// into the phone's library (recorder.ts), under a name of its own in the album of the day, nothing asked; a photo
+// offered (its cover there). While recording, what is measured is kept every KEEP seconds, its audio too: after a
+// crash it is saved at the next start. Under it the profile's recordings, each with its buttons: Rename (its album too),
+// Transcribe (transcribe.ts; Transcript once done), Delete; a
+// tap compares with one (Loudest, Quietest) or plays it (Voice, Nature); a long press: play from its MAX or its
+// marks, compare, add a photo. A long press on the reading: the microphone's calibration. Recording goes on with the
+// screen off (Android's RecorderService); closed while recording: stopped and saved, not lost. Opened: what this
+// phone plays (here, or on a Sonos room) paused first, before anything is measured.
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   FlatList,
   Image,
+  Linking,
   Modal,
+  Platform,
   Pressable,
   ScrollView,
+  Share,
   StyleSheet,
-  Switch,
   Text,
   TextInput,
   View,
@@ -40,7 +44,7 @@ import Svg, {
   Stop,
   Text as SvgText,
 } from 'react-native-svg';
-import TrackPlayer from 'react-native-track-player';
+import TrackPlayer, { State } from 'react-native-track-player';
 
 import { Action, showActions } from './ActionSheet';
 import { ViewHeader } from './CuteView';
@@ -57,10 +61,15 @@ import {
   Recording,
   Weighting,
   addPhoto,
+  askPlace,
+  Place,
+  updateRecording,
+  whereNow,
   deleteRecording,
   renameRecording,
-  discardRecording,
-  encodeFrames,
+  dayOf,
+  KEEP,
+  keepTake,
   formatOf,
   freeSpace,
   liveFrame,
@@ -69,7 +78,8 @@ import {
   playback,
   recorderAvailable,
   recorderSettings,
-  saveRecording,
+  saveTake,
+  Take,
   startRecording,
   stopRecording,
   unitOf,
@@ -80,6 +90,15 @@ import {
   useLive,
   useRecordings,
 } from './recorder';
+import { sonosPause, sonosPlaying, sonosRoom } from './sonos';
+import { Player } from './follow';
+import {
+  plainText,
+  resumeTranscribing,
+  transcribe,
+  transcribers,
+  useTranscribing,
+} from './transcribe';
 import { usePalette } from './theme';
 import { Segmented } from './ui';
 import { VUMeter } from './VUMeter';
@@ -132,14 +151,6 @@ export const when = (ms: number) =>
     hour: '2-digit',
     minute: '2-digit',
   });
-// a recording's album: the day it was made ("Friday, 11 December"; its year is the library's year)
-const today = () =>
-  new Date().toLocaleDateString(undefined, {
-    weekday: 'long',
-    day: 'numeric',
-    month: 'long',
-  });
-const clock = () => new Date().toTimeString().slice(0, 5);
 const clockOf = (ms: number) => new Date(ms).toTimeString().slice(0, 8);
 
 // The energy average of the last n seconds' Leq, null before the first second
@@ -176,27 +187,22 @@ export function Prompt({
   title,
   message,
   fields,
-  option,
   ok,
+  cancel,
   onDone,
 }: {
   title: string;
   message?: string;
   fields: Field[];
-  option?: { label: string; initial: boolean }; // a switch under the fields
   ok?: string;
-  onDone: (values: string[] | null, option: boolean) => void;
+  cancel?: string;
+  onDone: (values: string[] | null) => void;
 }) {
   const p = usePalette();
   const { height } = useWindowDimensions();
   const [values, setValues] = useState(fields.map(f => f.initial));
-  const [on, setOn] = useState(!!option?.initial);
   return (
-    <Modal
-      transparent
-      animationType="fade"
-      onRequestClose={() => onDone(null, on)}
-    >
+    <Modal transparent animationType="fade" onRequestClose={() => onDone(null)}>
       <View style={styles.dim}>
         <View style={[styles.dialog, { backgroundColor: p.window }]}>
           <Text style={[styles.dialogTitle, { color: p.text }]}>{title}</Text>
@@ -228,7 +234,7 @@ export function Prompt({
                   placeholder={field.placeholder}
                   placeholderTextColor={p.dim}
                   onSubmitEditing={() =>
-                    i === fields.length - 1 && onDone(values, on)
+                    i === fields.length - 1 && onDone(values)
                   }
                   style={[
                     styles.input,
@@ -242,27 +248,19 @@ export function Prompt({
               </View>
             ))}
           </ScrollView>
-          {!!option && (
-            <View style={styles.option}>
-              <Text style={[styles.optionText, { color: p.text }]}>
-                {option.label}
-              </Text>
-              <Switch value={on} onValueChange={setOn} />
-            </View>
-          )}
           <View style={styles.dialogButtons}>
             <Pressable
               hitSlop={8}
-              onPress={() => onDone(null, on)}
+              onPress={() => onDone(null)}
               style={styles.dialogButton}
             >
               <Text style={[styles.dialogText, { color: p.dim }]}>
-                {fields.length > 1 ? 'Discard' : 'Cancel'}
+                {cancel || (fields.length > 1 ? 'Discard' : 'Cancel')}
               </Text>
             </Pressable>
             <Pressable
               hitSlop={8}
-              onPress={() => onDone(values, on)}
+              onPress={() => onDone(values)}
               style={styles.dialogButton}
             >
               <Text
@@ -271,6 +269,97 @@ export function Prompt({
                 {ok || 'OK'}
               </Text>
             </Pressable>
+          </View>
+        </View>
+      </View>
+    </Modal>
+  );
+}
+
+// A button under a recording
+function ItemButton({
+  text,
+  onPress,
+  color,
+  disabled,
+}: {
+  text: string;
+  onPress: () => void;
+  color?: string;
+  disabled?: boolean;
+}) {
+  const p = usePalette();
+  return (
+    <Pressable
+      accessibilityRole="button"
+      disabled={disabled}
+      hitSlop={4}
+      onPress={onPress}
+      style={({ pressed }) => [
+        styles.itemButton,
+        {
+          backgroundColor: p.button,
+          opacity: disabled ? 0.4 : pressed ? 0.6 : 1,
+        },
+      ]}
+    >
+      <Text style={[styles.itemButtonText, { color: color || p.text }]}>
+        {text}
+      </Text>
+    </Pressable>
+  );
+}
+
+// What is said in a recording: read, copied (selected), shared; written down again
+function Transcript({
+  r,
+  onClose,
+  onAgain,
+}: {
+  r: Recording;
+  onClose: () => void;
+  onAgain: () => void;
+}) {
+  const p = usePalette();
+  const { height } = useWindowDimensions();
+  const text = plainText(r.transcript || '');
+  return (
+    <Modal transparent animationType="fade" onRequestClose={onClose}>
+      <View style={styles.dim}>
+        <View style={[styles.dialog, { backgroundColor: p.window }]}>
+          <Text style={[styles.dialogTitle, { color: p.text }]}>{r.name}</Text>
+          <ScrollView style={{ maxHeight: height * 0.6 }}>
+            <Text selectable style={[styles.said, { color: p.text }]}>
+              {text}
+            </Text>
+          </ScrollView>
+          <View style={styles.dialogButtons}>
+            {(
+              [
+                ['Again', onAgain],
+                [
+                  'Share',
+                  () => {
+                    ui('recording transcript shared', r.name);
+                    Share.share({ title: r.name, message: text }).catch(
+                      () => {},
+                    );
+                  },
+                ],
+                ['Close', onClose],
+              ] as [string, () => void][]
+            ).map(([label, onPress]) => (
+              <Pressable
+                key={label}
+                hitSlop={8}
+                onPress={onPress}
+                style={styles.dialogButton}
+              >
+                <Text style={[styles.dialogText, { color: p.highlight }]}>
+                  {label}
+                </Text>
+              </Pressable>
+            ))}
           </View>
         </View>
       </View>
@@ -591,15 +680,24 @@ function Train({
   );
 }
 
-type Stopped = {
-  duration: number;
-  preroll: number; // s of what was heard before Record, at its start (Quietest: in the audio only)
-  reading: Reading;
-  frames: number[];
-  markers: number[];
-  channels: number;
-  profile: Profile;
-};
+// What plays on this phone, or on the Sonos room it is the remote of, paused: it would be measured and recorded
+async function hush() {
+  try {
+    if (sonosRoom() && sonosPlaying()) {
+      ui('recorder', `${sonosRoom()} paused`);
+      await sonosPause();
+    }
+  } catch {}
+  try {
+    const { state } = await TrackPlayer.getPlaybackState();
+    if (state === State.Playing || state === State.Buffering) {
+      ui('recorder', 'the music paused');
+    }
+    await TrackPlayer.pause();
+  } catch {
+    // (the player not set up: nothing plays)
+  }
+}
 
 export function RecorderView({
   onClose,
@@ -626,12 +724,14 @@ export function RecorderView({
   const [baseline, setBaseline] = useState<{ db: number; at: number } | null>(
     null,
   );
-  const [artist, setArtist] = useState(''); // the user's name (Settings…), asked at a save while none
+  const [artist, setArtist] = useState(''); // the user's name (Settings…)
   const [recording, setRecording] = useState(false);
   const [channels, setChannels] = useState(1);
-  const [naming, setNaming] = useState<Stopped | null>(null);
+  const [quiet, setQuiet] = useState(false); // what played paused: measured from then on
   const [calibrating, setCalibrating] = useState(false);
   const [renaming, setRenaming] = useState<Recording | null>(null);
+  const [transcriptOf, setTranscriptOf] = useState<string | null>(null); // the recording whose transcript is read
+  const going = useTranscribing();
   const [free, setFree] = useState(0);
   const [playing, setPlaying] = useState<string | null>(null);
   const [, redraw] = useState(0);
@@ -646,10 +746,14 @@ export function RecorderView({
     recorderSettings.lowCut().then(setLowCut);
     recorderSettings.reference().then(setReferenceId);
     recorderSettings.artist().then(setArtist);
+    hush().finally(() => setQuiet(true));
   }, []);
   useEffect(() => {
     freeSpace().then(setFree);
   }, [recording, profile]);
+
+  // (those asked of a computer when the app was last open)
+  useEffect(() => resumeTranscribing(all), [all]);
 
   const input = inputs.find(i => i.name === inputName);
   const inputId = input ? input.id : -1;
@@ -669,7 +773,15 @@ export function RecorderView({
     stereo: profile === 'nature' || inputId === BOTH,
     lowCut: profile === 'nature' && lowCut,
   };
-  const live = useLive(true, inputId, weighting, options, recording);
+  const live = useLive(quiet, inputId, weighting, options, recording);
+
+  // the location's permission, once the microphone's is given (one question at a time)
+  const measuringNow = live.measuring !== null;
+  useEffect(() => {
+    if (measuringNow) {
+      askPlace().catch(() => {});
+    }
+  }, [measuringNow]);
 
   // the reading, the recording's frames and markers, the last clipping
   const reading = useRef(new Reading());
@@ -678,6 +790,8 @@ export function RecorderView({
   const clipped = useRef(0);
   const before = useRef<number[]>([]); // the last PREROLL seconds' frames (dB), for a recording's start
   const last = useRef(0);
+  const kept = useRef(0); // when what is recorded was kept last (keepTake)
+  const keepNow = useRef<() => void>(() => {});
   useEffect(() => {
     const listener = (db: number, level: { peak: number }) => {
       const now = Date.now();
@@ -693,6 +807,11 @@ export function RecorderView({
       }
       if (level.peak > CLIP) {
         clipped.current = now;
+      }
+      // (from here, not a timer: those stop with the screen off, the levels do not)
+      if (frames.current && now - kept.current >= KEEP * 1000) {
+        kept.current = now;
+        keepNow.current();
       }
     };
     const set = live.listeners.current;
@@ -714,72 +833,59 @@ export function RecorderView({
   const spectral = profile === 'quietest' || profile === 'nature';
   const meter = useMeter(read, spectral ? 32 : 0, true, METER_FLOOR);
 
-  // what was measured, into the library
-  const save = useCallback(
-    async (
-      stopped: Stopped,
-      name: string,
-      inAlbum: string,
-      keep: boolean,
-      by: string,
-    ) => {
-      // what was heard before Record: kept (where it was pressed remembered), else left out of the audio and,
-      // when they hold it (not Quietest), of the levels and the marks
-      const quietest = stopped.profile === 'quietest';
-      const trim = quietest || !keep ? stopped.preroll : 0;
-      let r = stopped.reading;
-      let levels = stopped.frames;
-      let marks = stopped.markers;
-      if (trim && !quietest) {
-        levels = levels.slice(Math.round(trim / FRAME));
-        r = new Reading();
-        levels.forEach(db => r.add(db, FRAME));
-        marks = marks.map(at => at - trim).filter(at => at >= 0);
-      }
-      const length = Math.max(0, stopped.duration - trim);
-      const cal = (v: number | null) => (v === null ? null : v + calibration);
-      const seconds = r.seconds.map(v => v + calibration);
-      const saved = await saveRecording(
-        {
-          name: name.trim() || `Recording ${when(Date.now())}`,
-          album: inAlbum.trim() || today(),
-          started: Date.now() - length * 1000,
-          duration: length,
-          input: live.measuring || inputName || 'Default input',
-          weighting,
-          calibration,
-          frames: encodeFrames(levels),
-          seconds,
-          leq: cal(r.leq),
-          min: cal(r.low),
-          max: cal(r.high),
-          maxAt: r.highAt,
-          l10: percentile(seconds, 10),
-          l50: percentile(seconds, 50),
-          l90: percentile(seconds, 90),
-          profile: stopped.profile,
-          markers: marks,
-          artist: by || undefined,
-          pressedAt: trim ? undefined : stopped.preroll || undefined,
-          channels: stopped.channels,
-        },
-        trim,
-      );
-      forgetRows();
-      // a Quietest take: the lowest this microphone has read, its own noise maybe
-      const background = percentile(r.seconds, 90);
-      if (stopped.profile === 'quietest' && background !== null) {
-        const next = {
-          ...floors,
-          [inputKey]: Math.min(floors[inputKey] ?? Infinity, background),
-        };
-        setFloors(next);
-        recorderSettings.setFloors(next);
-      }
-      return saved;
-    },
-    [calibration, floors, inputKey, inputName, live.measuring, weighting],
-  );
+  // the recording as it is now; its name of its own until it is renamed
+  const pressed = useRef(0); // ms: when Record was pressed
+  const place = useRef<Place | null>(null); // where, once known
+  const placing = useRef<Promise<Place | null>>(Promise.resolve(null));
+  const takeNow = (length: number): Take => ({
+    profile,
+    name:
+      profile === 'quietest'
+        ? `Spot ${recordings.length + 1}`
+        : profile === 'voice'
+        ? `Memo ${new Date(pressed.current).toTimeString().slice(0, 5)}`
+        : `Recording ${when(pressed.current)}`,
+    album: dayOf(pressed.current),
+    artist: artist || undefined,
+    pressed: pressed.current,
+    duration: length,
+    preroll: preroll.current,
+    frames: frames.current || [],
+    markers: markers.current,
+    channels,
+    input: live.measuring || inputName || 'Default input',
+    weighting,
+    calibration,
+    place: place.current || undefined,
+  });
+  keepNow.current = () => {
+    keepTake(takeNow(reading.current.time)).catch(e =>
+      ui('recording not kept', e?.message || String(e)),
+    );
+  };
+
+  // what was measured, into the library at once
+  const save = async (take: Take, measured: Reading) => {
+    const known = placing.current; // (this recording's: another may start meanwhile)
+    const saved = await saveTake(take, measured);
+    forgetRows();
+    if (!take.place) {
+      known
+        .then(at => at && updateRecording(saved, { place: at }))
+        .catch(() => {}); // (stopped before the phone knew where it is; deleted since)
+    }
+    // a Quietest take: the lowest this microphone has read, its own noise maybe
+    const background = percentile(measured.seconds, 90);
+    if (take.profile === 'quietest' && background !== null) {
+      const next = {
+        ...floors,
+        [inputKey]: Math.min(floors[inputKey] ?? Infinity, background),
+      };
+      setFloors(next);
+      recorderSettings.setFloors(next);
+    }
+    return saved;
+  };
 
   const preroll = useRef(0); // s heard before Record in this recording's audio
   const stopping = useRef(false); // (a timed take's end and a tap at once: stopped once)
@@ -794,23 +900,30 @@ export function RecorderView({
       });
       setRecording(false);
       ui('recorder stop', `${profile} ${length.toFixed(1)} s`);
-      setNaming({
-        duration: length,
-        preroll: preroll.current,
-        reading: reading.current,
-        frames: frames.current || [],
-        markers: markers.current,
-        channels,
-        profile,
-      });
+      const take = takeNow(length);
+      const measured = reading.current;
       frames.current = null;
       markers.current = [];
       reset();
+      try {
+        const saved = await save(take, measured);
+        if (take.profile !== 'voice') {
+          offerPhoto(saved, `Saved: ${saved.name}. A photo?`);
+        }
+      } catch (e: any) {
+        // (its folder kept: saved at the next start)
+        ui('recording not saved', e?.message || String(e));
+        showActions(
+          'Not saved yet',
+          [{ text: 'OK', onPress: () => {} }],
+          `${
+            e?.message || e
+          }. The recording is kept: saved when the app starts again.`,
+        );
+      }
       return;
     }
-    try {
-      await TrackPlayer.pause(); // (the music would be measured too)
-    } catch {}
+    await hush();
     playback.stop();
     setPlaying(null);
     const heard = before.current.slice();
@@ -826,6 +939,16 @@ export function RecorderView({
           ? heard.slice(-Math.round(started.preroll / FRAME))
           : [];
       preroll.current = started.preroll;
+      pressed.current = Date.now();
+      kept.current = 0; // (kept with its first levels)
+      place.current = null;
+      const mine = whereNow();
+      placing.current = mine;
+      mine.then(at => {
+        if (placing.current === mine) {
+          place.current = at;
+        }
+      });
       reset();
       pre.forEach(db => reading.current.add(db, FRAME));
       frames.current = pre;
@@ -863,26 +986,15 @@ export function RecorderView({
     if (!recording) {
       return;
     }
-    const stopped: Stopped = {
-      preroll: preroll.current,
-      reading: reading.current,
-      frames: frames.current || [],
-      markers: markers.current,
-      duration: 0,
-      channels,
-      profile,
-    };
+    const take = takeNow(0);
+    const measured = reading.current;
     // (the measuring's cleanup may have closed the file first: its length then the reading's)
-    stopRecording().then(closed => {
-      ui('recorder closed while recording: saved');
-      save(
-        { ...stopped, duration: closed || stopped.reading.time },
-        '',
-        today(),
-        true,
-        artist,
-      );
-    });
+    stopRecording()
+      .then(closed => {
+        ui('recorder closed while recording: saved');
+        return save({ ...take, duration: closed || measured.time }, measured);
+      })
+      .catch(e => ui('recording not saved', e?.message || String(e)));
   };
   useEffect(() => () => closing.current(), []);
 
@@ -952,6 +1064,60 @@ export function RecorderView({
   };
   useEffect(() => playback.onEnded(() => setPlaying(null)), []);
 
+  const remove = (r: Recording) =>
+    showActions(
+      `Delete “${r.name}”?`,
+      [
+        {
+          text: 'Delete recording',
+          destructive: true,
+          onPress: async () => {
+            if (playing === r.id) {
+              stopPlaying();
+            }
+            if (referenceId === r.id) {
+              setReference(null);
+            }
+            try {
+              await deleteRecording(r);
+              forgetRows();
+            } catch (e: any) {
+              ui('recording not deleted', e?.message || String(e));
+            }
+          },
+        },
+      ],
+      'Its audio, levels and photos are removed from the phone. This cannot be undone.',
+    );
+
+  // written down on a nearby computer: the one there is, else the one chosen
+  const looking = useRef(false);
+  const askTranscript = async (r: Recording) => {
+    if (looking.current) {
+      return;
+    }
+    looking.current = true;
+    const able = await transcribers().finally(() => {
+      looking.current = false;
+    });
+    if (able.length === 1) {
+      transcribe(r, able[0]);
+      return;
+    }
+    showActions(
+      'Transcribe',
+      able.length
+        ? able.map((player: Player) => ({
+            text: player.name,
+            onPress: () => transcribe(r, player),
+          }))
+        : [{ text: 'OK', onPress: () => {} }],
+      able.length
+        ? 'On which computer?'
+        : 'No nearby computer to do it. Open AG CuteMusic on a computer on this Wi-Fi, with Allow control from the LAN turned on there.',
+    );
+  };
+
   const actions = (r: Recording) => {
     const list: Action[] = [
       playing === r.id
@@ -982,44 +1148,31 @@ export function RecorderView({
         onPress: () => setReference(r.id === referenceId ? null : r.id),
       });
     }
-    list.push({ text: 'Rename…', onPress: () => setRenaming(r) });
     list.push({ text: 'Add a photo', onPress: () => offerPhoto(r) });
-    list.push({
-      text: 'Delete recording…',
-      destructive: true,
-      onPress: () =>
-        showActions(
-          `Delete “${r.name}”?`,
-          [
-            {
-              text: 'Delete recording',
-              destructive: true,
-              onPress: async () => {
-                if (playing === r.id) {
-                  stopPlaying();
-                }
-                if (referenceId === r.id) {
-                  setReference(null);
-                }
-                try {
-                  await deleteRecording(r);
-                  forgetRows();
-                } catch (e: any) {
-                  ui('recording not deleted', e?.message || String(e));
-                }
-              },
-            },
-          ],
-          'Its audio, levels and photos are removed from the phone. This cannot be undone.',
-        ),
-    });
+    if (r.place) {
+      const { latitude, longitude } = r.place;
+      const at = `${latitude.toFixed(6)},${longitude.toFixed(6)}`;
+      list.push({
+        text: 'Show on the map',
+        onPress: () => {
+          ui('recording map', r.name);
+          Linking.openURL(
+            Platform.OS === 'ios'
+              ? `https://maps.apple.com/?ll=${at}&q=${encodeURIComponent(
+                  r.name,
+                )}`
+              : `geo:${at}?q=${at}(${encodeURIComponent(r.name)})`,
+          ).catch(e => ui('no map', e?.message || String(e)));
+        },
+      });
+    }
     showActions(r.name, list);
   };
 
   if (!recorderAvailable) {
     return (
       <View style={[styles.flex, { backgroundColor: p.window }]}>
-        <ViewHeader p={p} title="Recorder" onClose={onClose} />
+        <ViewHeader p={p} title="Cute Audio Recorder" onClose={onClose} />
         <Text style={[styles.empty, { color: p.dim }]}>
           The Recorder is not available on this device yet.
         </Text>
@@ -1113,6 +1266,7 @@ export function RecorderView({
       : recordings;
   const quietestL90 = profile === 'quietest' ? listed[0]?.l90 ?? null : null;
 
+  const transcript = all.find(item => item.id === transcriptOf);
   const head = (
     <View style={{ backgroundColor: p.visual }}>
       <View style={styles.row}>
@@ -1424,7 +1578,7 @@ export function RecorderView({
 
   return (
     <View style={[styles.flex, { backgroundColor: p.window }]}>
-      <ViewHeader p={p} title="Recorder" onClose={onClose}>
+      <ViewHeader p={p} title="Cute Audio Recorder" onClose={onClose}>
         {numbers && (
           <View style={styles.headerWeighting}>
             <Segmented
@@ -1468,156 +1622,144 @@ export function RecorderView({
                   item.markers.length > 1 ? 's' : ''
                 }`
               : '';
+          const doing = going.get(item.id);
           return (
-            <Pressable
-              onPress={() =>
-                profile === 'voice' || profile === 'nature'
-                  ? playing === item.id
-                    ? stopPlaying()
-                    : play(item)
-                  : setReference(item.id === referenceId ? null : item.id)
-              }
-              onLongPress={() => actions(item)}
+            <View
               style={[
-                styles.item,
                 { borderBottomColor: p.line },
+                styles.itemBox,
                 item.id === referenceId && { backgroundColor: p.alternate },
               ]}
             >
-              {item.photos.length ? (
-                <Image
-                  source={{ uri: `file://${photoPath(item, item.photos[0])}` }}
-                  style={styles.thumb}
-                />
-              ) : (
-                <View
+              <Pressable
+                onPress={() =>
+                  profile === 'voice' || profile === 'nature'
+                    ? playing === item.id
+                      ? stopPlaying()
+                      : play(item)
+                    : setReference(item.id === referenceId ? null : item.id)
+                }
+                onLongPress={() => actions(item)}
+                style={styles.item}
+              >
+                {item.photos.length ? (
+                  <Image
+                    source={{
+                      uri: `file://${photoPath(item, item.photos[0])}`,
+                    }}
+                    style={styles.thumb}
+                  />
+                ) : (
+                  <View
+                    style={[
+                      styles.thumb,
+                      styles.noThumb,
+                      { backgroundColor: p.button },
+                    ]}
+                  >
+                    <Text style={[styles.thumbText, { color: p.dim }]}>🎙</Text>
+                  </View>
+                )}
+                <View style={styles.flex}>
+                  <Text
+                    numberOfLines={1}
+                    style={[styles.name, { color: p.text }]}
+                  >
+                    {playing === item.id ? '▶ ' : ''}
+                    {item.id === referenceId ? '◆ ' : ''}
+                    {item.name}
+                  </Text>
+                  <Text
+                    numberOfLines={1}
+                    style={[styles.detail, { color: p.dim }]}
+                  >
+                    {item.album} · {when(item.started)}
+                    {item.place ? ' · 📍' : ''}
+                    {profile === 'voice' || profile === 'nature'
+                      ? ''
+                      : ` · ${duration(item.duration)}`}
+                  </Text>
+                </View>
+                <View style={styles.right}>
+                  <Text
+                    style={[styles.name, styles.numbers, { color: p.text }]}
+                  >
+                    {value}
+                  </Text>
+                  {!!detail && (
+                    <Text
+                      style={[styles.detail, styles.numbers, { color: p.dim }]}
+                    >
+                      {detail}
+                    </Text>
+                  )}
+                </View>
+              </Pressable>
+              {!!doing && (
+                <Text
+                  numberOfLines={2}
                   style={[
-                    styles.thumb,
-                    styles.noThumb,
-                    { backgroundColor: p.button },
+                    styles.doing,
+                    { color: doing.failed ? RED : p.accent },
                   ]}
                 >
-                  <Text style={[styles.thumbText, { color: p.dim }]}>🎙</Text>
-                </View>
+                  {doing.text}
+                </Text>
               )}
-              <View style={styles.flex}>
-                <Text
-                  numberOfLines={1}
-                  style={[styles.name, { color: p.text }]}
-                >
-                  {playing === item.id ? '▶ ' : ''}
-                  {item.id === referenceId ? '◆ ' : ''}
-                  {item.name}
-                </Text>
-                <Text
-                  numberOfLines={1}
-                  style={[styles.detail, { color: p.dim }]}
-                >
-                  {item.album} · {when(item.started)}
-                  {profile === 'voice' || profile === 'nature'
-                    ? ''
-                    : ` · ${duration(item.duration)}`}
-                </Text>
-              </View>
-              <View style={styles.right}>
-                <Text style={[styles.name, styles.numbers, { color: p.text }]}>
-                  {value}
-                </Text>
-                {!!detail && (
-                  <Text
-                    style={[styles.detail, styles.numbers, { color: p.dim }]}
-                  >
-                    {detail}
-                  </Text>
+              <View style={styles.itemButtons}>
+                <ItemButton text="Rename" onPress={() => setRenaming(item)} />
+                {item.transcript ? (
+                  <ItemButton
+                    text="Transcript"
+                    onPress={() => {
+                      ui('recording transcript', item.name);
+                      setTranscriptOf(item.id);
+                    }}
+                  />
+                ) : (
+                  <ItemButton
+                    text="Transcribe"
+                    disabled={!!item.transcribing || (!!doing && !doing.failed)}
+                    onPress={() => askTranscript(item)}
+                  />
                 )}
+                <View style={styles.flex} />
+                <ItemButton
+                  text="Delete"
+                  color={RED}
+                  onPress={() => remove(item)}
+                />
               </View>
-            </Pressable>
+            </View>
           );
         }}
       />
-      {naming && (
-        <Prompt
-          title={
-            naming.profile === 'quietest'
-              ? 'Save the take'
-              : 'Save the recording'
-          }
-          message={`${duration(
-            naming.profile === 'quietest'
-              ? naming.duration - naming.preroll
-              : naming.duration,
-          )}${
-            naming.profile === 'quietest'
-              ? `, background ${fmt(
-                  cal(percentile(naming.reading.seconds, 90)),
-                )} ${unit}`
-              : naming.profile === 'loudest'
-              ? `, MAX ${fmt(cal(naming.reading.high))} ${unit}`
-              : naming.markers.length
-              ? `, ${naming.markers.length} marks`
-              : ''
-          }: into the library's Recordings`}
-          fields={[
-            {
-              label: naming.profile === 'quietest' ? 'Spot' : 'Name',
-              initial:
-                naming.profile === 'quietest'
-                  ? `Spot ${recordings.length + 1}`
-                  : naming.profile === 'voice'
-                  ? `Memo ${clock()}`
-                  : `Recording ${when(Date.now())}`,
-            },
-            {
-              label:
-                naming.profile === 'nature' ? 'Album (the place)' : 'Album',
-              initial: today(),
-            },
-            // the user's name, once: the recordings' artist (then in Settings…)
-            ...(artist
-              ? []
-              : [{ label: 'Your name (the artist, kept)', initial: '' }]),
-          ]}
-          option={
-            naming.preroll >= 1 && naming.profile !== 'quietest'
-              ? {
-                  label: `Keep the ${Math.round(
-                    naming.preroll,
-                  )} s before Record (marked where it was pressed)`,
-                  initial: true,
-                }
-              : undefined
-          }
-          ok="Save"
-          onDone={async (values, keep) => {
-            const stopped = naming;
-            setNaming(null);
-            if (!values) {
-              ui('recording discarded');
-              await discardRecording();
-              return;
-            }
-            const by = artist || values[2]?.trim() || '';
-            if (!artist && by) {
-              ui('recorder artist', by);
-              setArtist(by);
-              await recorderSettings.setArtist(by);
-            }
-            try {
-              const saved = await save(stopped, values[0], values[1], keep, by);
-              if (stopped.profile !== 'voice') {
-                offerPhoto(saved, `Saved: ${saved.name}. A photo?`);
-              }
-            } catch (e: any) {
-              ui('recording not saved', e?.message || String(e));
-            }
+      {transcript?.transcript && (
+        <Transcript
+          r={transcript}
+          onClose={() => setTranscriptOf(null)}
+          onAgain={() => {
+            setTranscriptOf(null);
+            askTranscript(transcript);
           }}
         />
       )}
       {renaming && (
         <Prompt
           title="Rename recording"
-          fields={[{ label: 'Name', initial: renaming.name }]}
+          fields={[
+            {
+              label: renaming.profile === 'quietest' ? 'Spot' : 'Name',
+              initial: renaming.name,
+            },
+            {
+              label:
+                renaming.profile === 'nature' ? 'Album (the place)' : 'Album',
+              initial: renaming.album,
+            },
+          ]}
           ok="Rename"
+          cancel="Cancel"
           onDone={async values => {
             const r = renaming;
             setRenaming(null);
@@ -1625,7 +1767,7 @@ export function RecorderView({
               return;
             }
             try {
-              await renameRecording(r, values[0]);
+              await renameRecording(r, values[0], values[1]);
               forgetRows(); // (its title in the library, its file on iOS)
             } catch (e: any) {
               ui('recording not renamed', e?.message || String(e));
@@ -1784,14 +1926,19 @@ const styles = StyleSheet.create({
   sectionRow: { flexDirection: 'row', alignItems: 'center' },
   inLibrary: { paddingHorizontal: 12, paddingBottom: 6 },
   inLibraryText: { fontSize: 13, fontWeight: '600' },
+  itemBox: { borderBottomWidth: StyleSheet.hairlineWidth, paddingBottom: 8 },
   item: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,
     paddingHorizontal: 12,
     paddingVertical: 8,
-    borderBottomWidth: StyleSheet.hairlineWidth,
   },
+  itemButtons: { flexDirection: 'row', gap: 8, paddingHorizontal: 12 },
+  itemButton: { borderRadius: 6, paddingHorizontal: 12, paddingVertical: 6 },
+  itemButtonText: { fontSize: 13 },
+  doing: { fontSize: 12, paddingHorizontal: 12, paddingBottom: 6 },
+  said: { fontSize: 16, lineHeight: 23 },
   thumb: { width: 48, height: 48, borderRadius: 4 },
   noThumb: { alignItems: 'center', justifyContent: 'center' },
   thumbText: { fontSize: 20 },
@@ -1824,13 +1971,6 @@ const styles = StyleSheet.create({
     marginTop: 16,
   },
   dialogButton: { paddingVertical: 4 },
-  option: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    marginTop: 12,
-  },
-  optionText: { flex: 1, fontSize: 14, marginRight: 8 },
   dialogText: { fontSize: 16 },
   bold: { fontWeight: '600' },
 });

@@ -15,7 +15,10 @@
 // when an input or output comes or goes.
 // Recording (record(path, format)): the same samples written as 16 bit WAV ("wav"), 24 bit WAV ("wav24"), or AAC
 // in an MP4 (.m4a: voice), the last PREROLL seconds measured before it first; the app goes on with the screen off
-// (the audio background mode, the microphone in use). Saved (publish): moved into the app's own folder,
+// (the audio background mode, the microphone in use). Every CHECKPOINT seconds what is recorded so far is made good on
+// the storage, should the app crash: a WAV's header told its length; AAC also written as it comes as ADTS (audio.aac
+// beside the .m4a, which has no index until it is closed), removed once the .m4a is closed. recover(path): the file
+// made whole again from those, at the next start. Saved (publish): moved into the app's own folder,
 // Documents/Recordings/ (On My iPhone > AG CuteMusic > Recordings in Files), where the library finds it
 // (AGMediaLibrary.m: read always, shown with any of this device's sources). Played back (play: a file) with AVAudioPlayer, "NoiseMeterPlayback" at
 // its end.
@@ -26,6 +29,8 @@
 // No Do Not Disturb on iOS (no API for it): record's silent is ignored, dndAllowed/askDnd not offered.
 
 #import <AVFoundation/AVFoundation.h>
+#import <AudioToolbox/AudioToolbox.h>
+#import <CoreLocation/CoreLocation.h>
 #import <React/RCTBridgeModule.h>
 #import <React/RCTEventEmitter.h>
 #import <UIKit/UIKit.h>
@@ -40,6 +45,7 @@ static const double HIGH = 16000.0;
 static const double LOW_CUT = 90.0;
 static const double PREROLL = 30.0;      // s heard before Record is pressed, kept and written first
 static const double FLOOR_DB = -120.0;
+static const double CHECKPOINT = 10.0;   // s of recording between two
 static const int BOTH = -2;              // the input id of the built-in microphones together
 static const double RING_SECONDS = 2.0;  // what the sink may get ahead of the reader
 
@@ -140,7 +146,90 @@ static NSDictionary *AacSettings(double rate, int channels)
              AVEncoderBitRateKey: @(96000 * channels)};
 }
 
-@interface AGNoiseMeter : RCTEventEmitter <RCTBridgeModule, AVAudioPlayerDelegate>
+static NSString *AdtsOf(NSString *path)
+{
+    return [path.stringByDeletingPathExtension stringByAppendingPathExtension:@"aac"];
+}
+
+// (recover: the length in seconds, below 0 not readable)
+static double RecoverWav(NSString *path)
+{
+    unsigned long long size = [[NSFileManager.defaultManager attributesOfItemAtPath:path error:nil] fileSize];
+    if (size <= 44) {
+        return 0;
+    }
+    NSFileHandle *file = [NSFileHandle fileHandleForUpdatingAtPath:path];
+    NSData *head = [file readDataOfLength:44];
+    const uint8_t *h = head.bytes;
+    if (head.length < 44 || memcmp(h, "RIFF", 4)) {
+        [file closeFile];
+        return -1;
+    }
+    int channels = h[22] | (h[23] << 8);
+    int rate = h[24] | (h[25] << 8) | (h[26] << 16) | (h[27] << 24);
+    int block = h[32] | (h[33] << 8);
+    if (channels < 1 || rate < 1 || block < 1) {
+        [file closeFile];
+        return -1;
+    }
+    unsigned long long frames = (size - 44) / block;
+    [file truncateFileAtOffset:44 + frames * block];
+    [file seekToFileOffset:0];
+    [file writeData:WavHeader(channels, rate, block / channels, (uint32_t)(frames * block))];
+    [file closeFile];
+    return (double)frames / rate;
+}
+
+static double RecoverAac(NSString *path, NSError **error)
+{
+    NSFileManager *files = NSFileManager.defaultManager;
+    NSString *safe = AdtsOf(path);
+    BOOL kept = [files fileExistsAtPath:safe];
+    if (!kept && ![files fileExistsAtPath:path]) {
+        return 0;
+    }
+    if (kept && [[files attributesOfItemAtPath:safe error:nil] fileSize] == 0) {
+        return 0;
+    }
+    AVAudioFile *input = [[AVAudioFile alloc] initForReading:[NSURL fileURLWithPath:kept ? safe : path] error:error];
+    if (!input) {
+        return -1;
+    }
+    double rate = input.fileFormat.sampleRate;
+    if (!kept) {
+        return input.length / rate;     // (closed as it should)
+    }
+    NSString *temporary = [path.stringByDeletingPathExtension stringByAppendingString:@"-recovered.m4a"];
+    [files removeItemAtPath:temporary error:nil];
+    AVAudioFile *output = [[AVAudioFile alloc] initForWriting:[NSURL fileURLWithPath:temporary]
+                                                     settings:AacSettings(rate, (int)input.fileFormat.channelCount)
+                                                 commonFormat:AVAudioPCMFormatFloat32 interleaved:NO error:error];
+    if (!output) {
+        return -1;
+    }
+    AVAudioPCMBuffer *buffer = [[AVAudioPCMBuffer alloc] initWithPCMFormat:input.processingFormat frameCapacity:65536];
+    long long frames = 0;
+    // (its last frame may be cut short: what is before it is good)
+    while ([input readIntoBuffer:buffer error:nil] && buffer.frameLength) {
+        if (![output writeFromBuffer:buffer error:error]) {
+            return -1;
+        }
+        frames += buffer.frameLength;
+    }
+    output = nil;
+    input = nil;
+    if (!frames) {
+        return 0;
+    }
+    [files removeItemAtPath:path error:nil];
+    if (![files moveItemAtPath:temporary toPath:path error:error]) {
+        return -1;
+    }
+    [files removeItemAtPath:safe error:nil];
+    return frames / rate;
+}
+
+@interface AGNoiseMeter : RCTEventEmitter <RCTBridgeModule, AVAudioPlayerDelegate, CLLocationManagerDelegate>
 @end
 
 @implementation AGNoiseMeter {
@@ -181,6 +270,9 @@ static NSDictionary *AacSettings(double rate, int channels)
     FILE *_wav;
     AVAudioFile *_aac;
     AVAudioFormat *_aacFormat;
+    AVAudioFile *_adts;         // the same as ADTS, whole at any moment, until the .m4a is closed
+    NSString *_adtsPath;
+    long long _checked;         // samples a channel at the last checkpoint
     int _sampleBytes;
     long long _written;         // samples a channel
     float *_preroll;            // the last PREROLL seconds measured, interleaved, a ring
@@ -190,6 +282,12 @@ static NSDictionary *AacSettings(double rate, int channels)
 
     // playing back
     AVAudioPlayer *_player;
+
+    // where a recording is made (the main thread)
+    CLLocationManager *_places;
+    NSMutableArray<RCTPromiseResolveBlock> *_askedPlace;
+    RCTPromiseResolveBlock _askedPermission;
+
     NSString *_playing;
 }
 
@@ -1002,6 +1100,7 @@ RCT_EXPORT_METHOD(record:(NSString *)path format:(NSString *)format silent:(BOOL
     double before = 0;
     @synchronized(self) {
         _written = 0;
+        _checked = 0;
         _sampleBytes = [format isEqualToString:@"wav24"] ? 3 : 2;
         if ([format isEqualToString:@"aac"]) {
             NSError *error;
@@ -1013,14 +1112,22 @@ RCT_EXPORT_METHOD(record:(NSString *)path format:(NSString *)format silent:(BOOL
                 reject(@"io", [NSString stringWithFormat:@"cannot write %@: %@", path, error.localizedDescription], error);
                 return;
             }
+            NSMutableDictionary *settings = [AacSettings(_rate, _channels) mutableCopy];
+            settings[AVAudioFileTypeKey] = @(kAudioFileAAC_ADTSType);
+            _adtsPath = AdtsOf(path);
+            _adts = [[AVAudioFile alloc] initForWriting:[NSURL fileURLWithPath:_adtsPath] settings:settings
+                                           commonFormat:AVAudioPCMFormatFloat32 interleaved:NO error:&error];
+            if (!_adts) {
+                Log(@"not kept as it comes, a crash would lose it: %@", error.localizedDescription);
+            }
         } else {
             _wav = fopen(path.fileSystemRepresentation, "wb");
             if (!_wav) {
                 reject(@"io", [NSString stringWithFormat:@"cannot write %@", path], nil);
                 return;
             }
-            uint8_t blank[44] = {0};
-            fwrite(blank, 1, 44, _wav);
+            NSData *header = WavHeader(_channels, _rate, _sampleBytes, 0);
+            fwrite(header.bytes, 1, header.length, _wav);
         }
         // what was heard just before, first
         if (_prerollFilled > 0) {
@@ -1062,6 +1169,11 @@ RCT_EXPORT_METHOD(stopRecording:(RCTPromiseResolveBlock)resolve rejecter:(RCTPro
         }
         _aac = nil;     // (closed: written out as it goes)
         _aacFormat = nil;
+        _adts = nil;
+        if (_adtsPath) {
+            [NSFileManager.defaultManager removeItemAtPath:_adtsPath error:nil];
+            _adtsPath = nil;
+        }
         Log(@"recording closed: %.1f s", seconds);
         return seconds;
     }
@@ -1090,8 +1202,50 @@ RCT_EXPORT_METHOD(stopRecording:(RCTPromiseResolveBlock)resolve rejecter:(RCTPro
             Log(@"recording: %@", error.localizedDescription);
             _aac = nil;
         }
+        if (_adts && ![_adts writeFromBuffer:buffer error:&error]) {
+            Log(@"recording, as it comes: %@", error.localizedDescription);
+            _adts = nil;
+        }
     }
     _written += count / _channels;
+    [self checkpoint];
+}
+
+// What is recorded so far, good on the storage (@synchronized(self) held; the storage waited for elsewhere)
+- (void)checkpoint
+{
+    if (!_wav || _written - _checked < CHECKPOINT * _rate) {
+        return;     // (ADTS: written out as it goes)
+    }
+    _checked = _written;
+    NSData *header = WavHeader(_channels, _rate, _sampleBytes, (uint32_t)(_written * _sampleBytes * _channels));
+    fseek(_wav, 0, SEEK_SET);
+    fwrite(header.bytes, 1, header.length, _wav);
+    fseek(_wav, 0, SEEK_END);
+    fflush(_wav);
+    int copy = dup(fileno(_wav));
+    if (copy >= 0) {
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+            fsync(copy);
+            close(copy);
+        });
+    }
+}
+
+// A recording the app did not close (a crash) made whole at path: a WAV's header after its real length, an .m4a from
+// the ADTS beside it. Its length (s); 0: nothing in it. Rejected: not readable, left as it is
+RCT_EXPORT_METHOD(recover:(NSString *)path resolver:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject)
+{
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSError *error;
+        double seconds = [path.pathExtension isEqualToString:@"m4a"] ? RecoverAac(path, &error) : RecoverWav(path);
+        if (seconds < 0) {
+            Log(@"recovering %@: %@", path, error.localizedDescription ?: @"not readable");
+            reject(@"recover", [NSString stringWithFormat:@"cannot recover %@", path], error);
+            return;
+        }
+        resolve(@(seconds));
+    });
 }
 
 // The reader's samples: into the recording, else into the pre-roll (the next recording's start)
@@ -1211,6 +1365,87 @@ RCT_EXPORT_METHOD(publish:(NSString *)source name:(NSString *)name trimmed:(doub
         }
         resolve(@{@"id": @0, @"path": [@"Recordings/" stringByAppendingString:shown]});
     });
+}
+
+// Where the device is (a recording's place): null when not known, or not allowed. The permission first, when the user
+// was not asked yet (locationPermission)
+- (CLLocationManager *)places
+{
+    if (!_places) {
+        _places = [CLLocationManager new];
+        _places.delegate = self;
+        _places.desiredAccuracy = kCLLocationAccuracyNearestTenMeters;
+        _askedPlace = [NSMutableArray new];
+    }
+    return _places;
+}
+
+- (BOOL)placesAllowed
+{
+    CLAuthorizationStatus status = self.places.authorizationStatus;
+    return status == kCLAuthorizationStatusAuthorizedWhenInUse || status == kCLAuthorizationStatusAuthorizedAlways;
+}
+
+RCT_EXPORT_METHOD(locationPermission:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject)
+{
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (self.places.authorizationStatus != kCLAuthorizationStatusNotDetermined || self->_askedPermission) {
+            resolve(@([self placesAllowed]));
+            return;
+        }
+        self->_askedPermission = resolve;
+        [self.places requestWhenInUseAuthorization];
+    });
+}
+
+- (void)locationManagerDidChangeAuthorization:(CLLocationManager *)manager
+{
+    if (_askedPermission && manager.authorizationStatus != kCLAuthorizationStatusNotDetermined) {
+        _askedPermission(@([self placesAllowed]));
+        _askedPermission = nil;
+    }
+}
+
+RCT_EXPORT_METHOD(location:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject)
+{
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (![self placesAllowed]) {
+            resolve([NSNull null]);
+            return;
+        }
+        [self->_askedPlace addObject:resolve];
+        [self.places requestLocation];
+    });
+}
+
+- (void)placed:(id)place
+{
+    NSArray<RCTPromiseResolveBlock> *asked = [_askedPlace copy];
+    [_askedPlace removeAllObjects];
+    for (RCTPromiseResolveBlock resolve in asked) {
+        resolve(place);
+    }
+}
+
+- (void)locationManager:(CLLocationManager *)manager didUpdateLocations:(NSArray<CLLocation *> *)locations
+{
+    CLLocation *at = locations.lastObject;
+    if (!at || at.horizontalAccuracy < 0) {
+        [self placed:[NSNull null]];
+        return;
+    }
+    NSMutableDictionary *place = [@{@"latitude": @(at.coordinate.latitude), @"longitude": @(at.coordinate.longitude),
+                                    @"accuracy": @(at.horizontalAccuracy)} mutableCopy];
+    if (at.verticalAccuracy > 0) {
+        place[@"altitude"] = @(at.altitude);
+    }
+    [self placed:place];
+}
+
+- (void)locationManager:(CLLocationManager *)manager didFailWithError:(NSError *)error
+{
+    Log(@"no location: %@", error.localizedDescription);
+    [self placed:[NSNull null]];
 }
 
 // Free room where recordings are made (bytes)

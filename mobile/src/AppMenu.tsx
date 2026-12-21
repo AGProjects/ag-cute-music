@@ -146,7 +146,7 @@ export function MenuButton({
     ...(recorderMenu
       ? [
           {
-            text: 'Recorder…',
+            text: 'Audio recorder…',
             onPress: () => {
               ui('recorder');
               recorderMenu?.open();

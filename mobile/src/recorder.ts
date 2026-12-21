@@ -2,7 +2,10 @@
 // module (Android: NoiseMeter.kt; iOS: modules/ag-noise-meter). Live: the level every 25 ms (RMS, peak, the spectrum in log spaced bands), read as
 // a sound level meter does (Fast 125 ms, A or Z weighted, Leq, its minimum and maximum, when the maximum was). A
 // recording: its audio (WAV), its levels (the 25 ms frames, for the VU meter played back; a Leq a second, for the
-// graph), the reading's figures, its photos, under a name, in Recordings/<id>/ of the app's documents.
+// graph), the reading's figures, its photos, under a name, in Recordings/<id>/ of the app's documents. While it is
+// made, in Recordings/.recording-<id>/: its audio, and every KEEP seconds what is measured so far (keepTake), the
+// native side making the audio good on the storage as often; one left there by a crash is saved at the next start
+// (recoverRecordings).
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -54,6 +57,11 @@ export const DIR = `${
 }/Recordings`;
 // a recording's audio on iOS: its library path (Recordings/<name>) in the app's folder
 const audioPath = (r: Recording) => `${DocumentDirectoryPath}/${r.file}`;
+// its audio as a URI, for what reads it (transcribe.ts)
+export const audioUri = (r: Recording) =>
+  IOS
+    ? `file://${encodeURI(audioPath(r))}`
+    : `content://media/external/audio/media/${r.mediaId}`;
 export const FRAME = 0.025; // s a level frame
 const FAST = 0.125; // s: the Fast time weighting
 const SETTLE = 1; // s after a start or a reset before the minimum and maximum are taken
@@ -117,7 +125,17 @@ export type Recording = {
   pressedAt?: number; // s from the start where Record was pressed (what was heard before it kept)
   artist?: string; // the user's name when saved (Settings…: Your name): its artist in the library
   channels?: number;
+  place?: Place; // where it was made
+  transcript?: string; // what is said in it: synced lines, an .lrc's (transcribe.ts)
+  transcribing?: Transcribing; // asked of a nearby computer, not done yet
 };
+export type Place = {
+  latitude: number;
+  longitude: number;
+  accuracy: number; // m
+  altitude?: number;
+};
+export type Transcribing = { dev: string; name: string; job: string };
 
 // What a recording is in the library (local.ts): its tags
 export const RECORDER_ARTIST = 'Recorder'; // (no name given yet)
@@ -247,6 +265,9 @@ export const recorderSettings = {
   silence: () => get<boolean>('recorder/silence', false),
   setSilence: (on: boolean) => put('recorder/silence', on),
   setLowCut: (on: boolean) => put('recorder/low_cut', on),
+  // where each recording is made saved with it, once the user has allowed the location
+  place: () => get<boolean>('recorder/place', true),
+  setPlace: (on: boolean) => put('recorder/place', on),
   // each input's lowest background seen (L90, dBFS): its own noise, near enough
   floors: () => get<Record<string, number>>('recorder/floors', {}),
   setFloors: (floors: Record<string, number>) => put('recorder/floors', floors),
@@ -267,6 +288,46 @@ async function microphonePermission() {
     PermissionsAndroid.RESULTS.GRANTED
   );
 }
+
+// Where the phone is, for a recording's place (Settings…: Save the location); null: off, not allowed, not known
+export async function whereNow(): Promise<Place | null> {
+  try {
+    return Native?.location && (await recorderSettings.place())
+      ? await Native.location()
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+// The location permission, asked once: when the Recorder first opens, or when the setting is turned on (again)
+export async function askPlace(again = false): Promise<boolean> {
+  if (!Native?.location) {
+    return false;
+  }
+  if (!again) {
+    if (!(await recorderSettings.place()) || (await get(PLACE_ASKED, false))) {
+      return false;
+    }
+  }
+  put(PLACE_ASKED, true);
+  if (Platform.OS !== 'android') {
+    return Native.locationPermission();
+  }
+  // (Android 12+: both asked at once, the user may give the approximate one alone)
+  const { ACCESS_FINE_LOCATION, ACCESS_COARSE_LOCATION } =
+    PermissionsAndroid.PERMISSIONS;
+  const answers = await PermissionsAndroid.requestMultiple([
+    ACCESS_FINE_LOCATION,
+    ACCESS_COARSE_LOCATION,
+  ]);
+  const given = Object.values(answers).includes(
+    PermissionsAndroid.RESULTS.GRANTED,
+  );
+  ui('recorder location', given ? 'allowed' : 'not allowed');
+  return given;
+}
+const PLACE_ASKED = 'recorder/place_asked';
 
 // Do Not Disturb access (Android): given; asked for (Android's page for it, the user allows the app there)
 export async function dndAllowed(): Promise<boolean> {
@@ -442,6 +503,59 @@ export const photoPath = (r: Recording, photo: string) =>
 
 let recordingDir: string | null = null;
 let recordingFile = 'audio.wav';
+const inUse = new Set<string>(); // the folders being recorded or saved now: not a crash's
+
+export const KEEP = 10; // s between two times what is measured so far is kept
+
+// A recording as measured: what is needed with its audio to save it
+export type Take = {
+  profile: Profile;
+  name: string;
+  album: string;
+  artist?: string;
+  pressed: number; // ms since 1970: when Record was pressed
+  duration: number; // s, of its audio
+  preroll: number; // s of what was heard before Record, at its audio's start (Quietest: not in its frames)
+  frames: number[]; // the weighted level each FRAME, dBFS
+  markers: number[];
+  channels: number;
+  input: string;
+  weighting: Weighting;
+  calibration: number;
+  place?: Place;
+};
+const asKept = (take: Take) => ({ ...take, frames: encodeFrames(take.frames) });
+
+// What is measured so far, beside its audio: into two files in turn, one of them always whole
+let keptIn = 0;
+export async function keepTake(take: Take, folder = recordingDir) {
+  if (!folder) {
+    return;
+  }
+  keptIn = 1 - keptIn;
+  await writeFile(
+    `${folder}/take-${keptIn}.json`,
+    JSON.stringify({ at: Date.now(), ...asKept(take) }),
+    'utf8',
+  );
+}
+
+async function keptTake(folder: string): Promise<Take | null> {
+  let best: any = null;
+  for (const n of [0, 1]) {
+    try {
+      const read = JSON.parse(
+        await readFile(`${folder}/take-${n}.json`, 'utf8'),
+      );
+      if (!best || read.at > best.at) {
+        best = read;
+      }
+    } catch {
+      // (not there, or the app gone while it was written: the other one)
+    }
+  }
+  return best && { ...best, frames: Array.from(decodeFrames(best.frames)) };
+}
 
 // format: 'wav', 'wav24' (24 bit) or 'aac' (an .m4a): its channels, as measured, and how much of what was heard
 // before it was written first (s: the native pre-roll, up to 30 s)
@@ -449,6 +563,7 @@ export async function startRecording(
   format: Format,
 ): Promise<{ channels: number; preroll: number }> {
   const folder = `${DIR}/.recording-${newId()}`;
+  inUse.add(folder);
   await mkdir(folder);
   recordingFile = format === 'aac' ? 'audio.m4a' : 'audio.wav';
   const started = await Native.record(
@@ -471,29 +586,77 @@ const fileName = (name: string) =>
     .replace(/\s+/g, ' ')
     .trim() || 'Recording';
 
-// Into the library under name, in album; the measurement kept here
-// (trim: s left out of its start, what was heard before Record)
-export async function saveRecording(
-  r: Omit<Recording, 'id' | 'version' | 'photos' | 'file' | 'mediaId'>,
-  trim = 0,
+// The recording just stopped into the library, under its name and album (renamed there when the user wants: nothing is
+// asked first); the measurement kept here. reading: as it was measured live, else made of its frames
+export async function saveTake(
+  take: Take,
+  reading?: Reading,
 ): Promise<Recording> {
   const folder = recordingDir!;
-  recordingDir = null;
+  const file = recordingFile;
+  recordingDir = null; // (another may start while this one is saved)
+  try {
+    await keepTake(take, folder).catch(() => {}); // (the app gone while it is saved: saved at the next start)
+    return await publishTake(folder, file, take, reading);
+  } finally {
+    inUse.delete(folder);
+  }
+}
+
+async function publishTake(
+  folder: string,
+  file: string,
+  take: Take,
+  reading?: Reading,
+): Promise<Recording> {
+  // a Quietest take: measured from the press, what was heard before it left out of its audio
+  const trim = take.profile === 'quietest' ? take.preroll : 0;
+  let r = reading;
+  if (!r) {
+    r = new Reading();
+    take.frames.forEach(db => r!.add(db, FRAME));
+  }
+  const cal = (v: number | null) => (v === null ? null : v + take.calibration);
+  const seconds = r.seconds.map(v => v + take.calibration);
   const published: { id: number; path: string } = await Native.publish(
-    `${folder}/${recordingFile}`,
-    `${fileName(r.name)}${recordingFile.slice(recordingFile.lastIndexOf('.'))}`,
+    `${folder}/${file}`,
+    `${fileName(take.name)}${file.slice(file.lastIndexOf('.'))}`,
     trim,
   );
   const recording: Recording = {
-    ...r,
     version: 1,
     id: newId(),
-    photos: [],
+    name: take.name,
+    album: take.album,
+    started: take.pressed - (trim ? 0 : take.preroll * 1000),
+    duration: Math.max(0, take.duration - trim),
     file: published.path,
     mediaId: published.id,
+    input: take.input,
+    weighting: take.weighting,
+    calibration: take.calibration,
+    frames: encodeFrames(take.frames),
+    seconds,
+    leq: cal(r.leq),
+    min: cal(r.low),
+    max: cal(r.high),
+    maxAt: r.highAt,
+    l10: percentile(seconds, 10),
+    l50: percentile(seconds, 50),
+    l90: percentile(seconds, 90),
+    photos: [],
+    profile: take.profile,
+    markers: take.markers,
+    artist: take.artist || undefined,
+    pressedAt: trim ? undefined : take.preroll || undefined,
+    channels: take.channels,
+    place: take.place,
   };
   await moveFile(folder, folderOf(recording));
   await writeRecording(recording);
+  for (const n of [0, 1]) {
+    await unlink(`${folderOf(recording)}/take-${n}.json`).catch(() => {});
+  }
   ui(
     'recording saved',
     `${recording.file} (${recording.album}): ${recording.duration.toFixed(
@@ -503,13 +666,71 @@ export async function saveRecording(
   return recording;
 }
 
-export async function discardRecording() {
-  const folder = recordingDir;
-  recordingDir = null;
-  if (folder && (await exists(folder))) {
-    await unlink(folder);
+// At start (App.tsx): the recordings a crash left unsaved, saved as they were when last kept, their audio whole; how
+// many. One that cannot be read is left where it is; one with no sound in it removed
+export async function recoverRecordings(): Promise<number> {
+  if (!Native?.recover || !(await exists(DIR))) {
+    return 0;
   }
+  let saved = 0;
+  for (const entry of await readDir(DIR)) {
+    const folder = `${DIR}/${entry.name}`;
+    if (!entry.name.startsWith('.recording-') || inUse.has(folder)) {
+      continue;
+    }
+    inUse.add(folder);
+    try {
+      const aac =
+        (await exists(`${folder}/audio.m4a`)) ||
+        (await exists(`${folder}/audio.aac`));
+      const file = aac ? 'audio.m4a' : 'audio.wav';
+      const sound = aac || (await exists(`${folder}/${file}`));
+      const duration: number = sound
+        ? await Native.recover(`${folder}/${file}`)
+        : 0;
+      if (!duration) {
+        ui('recording not recovered', `${entry.name}: nothing in it`);
+        await unlink(folder);
+        continue;
+      }
+      const pressed = entry.mtime?.getTime() || Date.now();
+      const take: Take = (await keptTake(folder)) || {
+        // (before its first keeping, or of an older version: its audio alone)
+        profile: aac ? 'voice' : 'loudest',
+        name: 'Recording',
+        album: dayOf(pressed),
+        pressed,
+        duration,
+        preroll: 0,
+        frames: [],
+        markers: [],
+        channels: 1,
+        input: '',
+        weighting: 'A',
+        calibration: 0,
+      };
+      await publishTake(folder, file, {
+        ...take,
+        duration,
+        name: `${take.name} (recovered)`,
+      });
+      saved += 1;
+    } catch (e: any) {
+      ui('recording not recovered', `${entry.name}: ${e?.message || e}`);
+    } finally {
+      inUse.delete(folder);
+    }
+  }
+  return saved;
 }
+
+// a recording's album: the day it was made ("Friday, 11 December"; its year is the library's year)
+export const dayOf = (ms: number) =>
+  new Date(ms).toLocaleDateString(undefined, {
+    weekday: 'long',
+    day: 'numeric',
+    month: 'long',
+  });
 
 // A recording deleted: its audio off the phone (Android: MediaStore, the row this app made; iOS: its file in the
 // app's folder) and its folder (levels, photos)
@@ -538,16 +759,19 @@ export async function deleteRecording(r: Recording) {
 
 // A recording renamed: its title in the library (both); on iOS its file too (Files shows it), unless it is queued
 // now (the player holds its path: the file left as it is, the title alone changed)
+// (album: put in another one too)
 export async function renameRecording(
   r: Recording,
   name: string,
+  inAlbum = r.album,
 ): Promise<Recording> {
-  const wanted = name.trim();
-  if (!wanted || wanted === r.name) {
+  const wanted = name.trim() || r.name;
+  const album = inAlbum.trim() || r.album;
+  if (wanted === r.name && album === r.album) {
     return r;
   }
   let file = r.file;
-  if (IOS && r.file) {
+  if (IOS && r.file && wanted !== r.name) {
     const queued = (
       (await TrackPlayer.getQueue().catch(() => [])) as any[]
     ).some(t => t.rel === r.file);
@@ -569,9 +793,8 @@ export async function renameRecording(
       file = candidate;
     }
   }
-  const renamed = { ...r, name: wanted, file };
-  await writeRecording(renamed);
-  ui('recording renamed', `“${r.name}” → “${wanted}” (${file})`);
+  const renamed = await updateRecording(r, { name: wanted, album, file });
+  ui('recording renamed', `“${r.name}” → “${wanted}”, in ${album} (${file})`);
   return renamed;
 }
 
@@ -581,12 +804,35 @@ export async function writeRecording(r: Recording) {
   changed.forEach(listener => listener());
 }
 
+// Something of a recording changed, whatever else changed meanwhile (its place or its transcript come later): one at a
+// time, onto what is written
+let updating: Promise<unknown> = Promise.resolve();
+export function updateRecording(
+  r: Recording,
+  change: Partial<Recording> | ((now: Recording) => Partial<Recording>),
+): Promise<Recording> {
+  const next = updating.then(async () => {
+    const now: Recording = JSON.parse(
+      await readFile(`${folderOf(r)}/recording.json`, 'utf8'),
+    );
+    const updated = {
+      ...now,
+      ...(typeof change === 'function' ? change(now) : change),
+    };
+    await writeRecording(updated);
+    return updated;
+  });
+  updating = next.catch(() => {});
+  return next;
+}
+
 export async function addPhoto(r: Recording, uri: string): Promise<Recording> {
   const extension = (uri.match(/\.(\w+)$/)?.[1] || 'jpg').toLowerCase();
   const name = `photo-${Date.now()}.${extension}`;
   await copyFile(uri.replace(/^file:\/\//, ''), photoPath(r, name));
-  const updated = { ...r, photos: [...r.photos, name] };
-  await writeRecording(updated);
+  const updated = await updateRecording(r, now => ({
+    photos: [...now.photos, name],
+  }));
   ui('recording photo', `${r.name}: ${name}`);
   return updated;
 }
@@ -666,10 +912,7 @@ export const freeSpace = (): Promise<number> =>
 // player)
 export const playback = {
   play: (r: Recording, from = 0): Promise<number> =>
-    Native.play(
-      IOS ? audioPath(r) : `content://media/external/audio/media/${r.mediaId}`,
-      from,
-    ),
+    Native.play(IOS ? audioPath(r) : audioUri(r), from),
   pause: () => Native.pause(),
   stop: () => Native.stopPlayback(),
   position: (): Promise<number> => Native.position(),

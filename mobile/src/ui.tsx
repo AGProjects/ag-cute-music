@@ -56,7 +56,9 @@ export function Segmented<T extends string>({
                     ? p.accent
                     : p.highlight
                   : dark
-                  ? 'rgba(0,0,0,0.55)'
+                  ? p.dark
+                    ? 'rgba(0,0,0,0.55)'
+                    : p.visualSoft
                   : p.button,
               },
             ]}
@@ -69,7 +71,9 @@ export function Segmented<T extends string>({
                     ? '#101318'
                     : p.highlightedText
                   : dark
-                  ? p.visualDim
+                  ? p.dark
+                    ? p.visualDim
+                    : p.visualText
                   : p.text,
                 fontWeight: on && dark ? '700' : '500',
                 fontSize: compact ? 12 : 13,

@@ -52,6 +52,8 @@
 	<string>AG CuteMusic adds the photos you choose to your recordings, to remember where they were made.</string>
 	<key>NSCameraUsageDescription</key>
 	<string>AG CuteMusic takes a photo for a recording, to remember where it was made.</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>AG CuteMusic's Recorder saves with each recording where it was made. It stays on this device.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>AG CuteMusic's Recorder records and measures the sound level with the microphone.</string>
 	<key>NSLocalNetworkUsageDescription</key>

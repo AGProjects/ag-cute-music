@@ -27,6 +27,11 @@
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
     <!-- (the recordings saved into the public folders before Android 10) -->
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />
+    <!-- the Recorder: where a memo was made (Settings, Recorder), asked for when the Recorder first opens -->
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-feature android:name="android.hardware.location" android:required="false" />
+    <uses-feature android:name="android.hardware.location.gps" android:required="false" />
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
     <!-- USB direct (usbaudio): a USB audio device driven by the app; phones without USB host still install it -->
     <uses-feature android:name="android.hardware.usb.host" android:required="false" />

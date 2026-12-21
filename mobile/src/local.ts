@@ -493,6 +493,13 @@ export async function localCover(
 }
 
 export async function localLyrics(track: Track): Promise<string | null> {
+  // (a memo written down: its transcript, transcribe.ts)
+  const said = (await recordingsByPath().catch(() => null))?.get(
+    track.rel,
+  )?.transcript;
+  if (said) {
+    return said;
+  }
   return native && track.mediaId
     ? native.lyrics(track.mediaId).catch(() => null)
     : null;
