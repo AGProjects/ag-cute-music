@@ -223,7 +223,7 @@ export function ActionSheetHost() {
               </Text>
               {!!sheet.message && (
                 <Text
-                  numberOfLines={2}
+                  numberOfLines={8}
                   style={[styles.message, { color: p.dim }]}
                 >
                   {sheet.message}

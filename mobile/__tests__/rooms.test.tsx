@@ -174,7 +174,7 @@ const follow = require('../src/follow') as typeof import('../src/follow');
 const { lookForRooms, sameAudio, given } =
   require('../src/rooms') as typeof import('../src/rooms');
 const sonos = require('../src/sonos') as typeof import('../src/sonos');
-const { startServer, stopServer } =
+const { startServer, stopServer, showDevices } =
   require('../src/server') as typeof import('../src/server');
 const { playItems } =
   require('../src/player') as typeof import('../src/player');
@@ -362,6 +362,18 @@ test('followed when nobody drives it, controlled, its queue shown; left as it is
   const shown = follow.followedTrack(f.queue[0], 0)!;
   expect([shown.title, shown.source!.stream]).toEqual(['First & best', ONE]);
   expect(room.log).toEqual([]);
+
+  // the Output devices sheet: the room ticked, though no player drives it
+  const sheets = require('../src/ActionSheet');
+  const shownSheet = jest
+    .spyOn(sheets, 'showActions')
+    .mockImplementation(() => {});
+  await showDevices();
+  const ticked = (shownSheet.mock.calls[0][1] as any[]).filter(a => a.checked);
+  expect(ticked.map(a => [a.section, a.text])).toEqual([
+    ['Sonos · playing', 'Deck'],
+  ]);
+  shownSheet.mockRestore();
 
   await follow.command('toggle');
   expect(room.state).toBe('PAUSED_PLAYBACK');

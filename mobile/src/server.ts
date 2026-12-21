@@ -1523,7 +1523,9 @@ async function devicesSheet(
     });
   }
   const roomNames = Object.keys(rooms);
-  let roomPlaying: string | null = null; // (following: the room the player followed plays on)
+  // following: the room the player followed plays on, or the room itself, going on with nobody driving it (rooms.ts:
+  // not in the players' list)
+  let roomPlaying: string | null = f?.player.room || null;
   // this phone: playing here, its outputs listed (Android; open as the one in use), else one choice
   const phoneHeader =
     deviceName() + (f || room ? '' : queued ? ' · playing here' : '');
@@ -1612,6 +1614,7 @@ async function devicesSheet(
   }
   // the Sonos rooms
   const playingRoom = f ? roomPlaying : room;
+  const sonosHeader = playingRoom ? 'Sonos · playing' : 'Sonos';
   // a group once ("Living Room + Bedroom", played through its first); rooms only the players know: one each
   const groups: [string, string[]][] = [
     ...roomGroups(rooms),
@@ -1624,7 +1627,7 @@ async function devicesSheet(
   if (all) {
     const allNow = !!playingRoom && !!rooms[playingRoom] && everywhere(rooms);
     actions.push({
-      section: 'Sonos',
+      section: sonosHeader,
       text: 'All rooms',
       icon: 'speaker',
       checked: allNow,
@@ -1652,7 +1655,7 @@ async function devicesSheet(
   groups.forEach(([head, members], i) => {
     const playingIt = !!playingRoom && members.includes(playingRoom);
     actions.push({
-      section: i === 0 && !all ? 'Sonos' : undefined,
+      section: i === 0 && !all ? sonosHeader : undefined,
       text: members.join(' + '),
       icon: 'speaker',
       checked: playingIt,
