@@ -5,7 +5,7 @@
 // Android (src/updater.ts), and About: the icon, the name, the version, what it is, who made it. The menu and the
 // About panel themselves: CuteMenu.tsx, the same file in AG CutePhotos.
 // Context aware: on the player, the song's own actions (App.tsx: useSongMenu: share, show in the library,
-// save to this phone, delete a recording...), under its title, Play on…, and the player's volume knob (Settings…' own
+// save to this phone, delete a recording...), Output devices…, and the player's volume knob (Settings…' own
 // switch, on or off from here too), then Check for updates and About… as in the app's; in the browser, the app's
 // menu alone.
 
@@ -14,6 +14,7 @@ import { NativeModules, Platform, ViewStyle } from 'react-native';
 
 import { AboutPanel, MenuButton as CuteMenuButton, MenuItem } from './CuteMenu';
 import { ui } from './log';
+import { useLanTrouble } from './network';
 import { usePalette } from './theme';
 import { recorderAvailable } from './recorder';
 import { checkForUpdates, updatesAvailable } from './updater';
@@ -36,10 +37,10 @@ export function useRecorderMenu(open: () => void) {
   recorderMenu = recorderAvailable ? { open } : null;
 }
 
-// The song shown's actions (App.tsx: useSongMenu), its title their heading; null: none (the browser, nothing playing)
-let songMenu: { title: string; items: MenuItem[] } | null = null;
-export function useSongMenu(menu: { title: string; items: MenuItem[] } | null) {
-  songMenu = menu && menu.items.length ? menu : null;
+// The song shown's actions (App.tsx: useSongMenu); null: none (the browser, nothing playing)
+let songMenu: { items: MenuItem[] } | null = null;
+export function useSongMenu(items: MenuItem[]) {
+  songMenu = items.length ? { items } : null;
 }
 
 // Libraries… (App.tsx: useLibrariesMenu): opens the Libraries view
@@ -57,21 +58,26 @@ export function MenuButton({
 }) {
   const p = usePalette();
   const ampKnob = useAmpKnob();
-  // the music playing here moved to a player on the LAN (server.ts); not while following one (its music)
+  // the local network disabled (LanNotice.tsx): nothing of it offered, but the way back from a player followed
+  const lanDisabled = useLanTrouble() !== null;
+  // where the music plays: this phone's outputs, the Sonos rooms, the other players (server.ts: moved there); not
+  // while following one (its music). With no local network, this phone's own outputs
   const playOn: MenuItem[] = [
     ...(!followedName()
       ? [
           {
-            text: 'Play on…',
+            text: 'Output devices…',
             onPress: () => {
-              ui('play on');
+              ui('output devices');
               chooseHandoff();
             },
           },
         ]
       : []),
     // several devices playing the same music in time (together.ts)
-    { text: 'Play together…', onPress: () => showTogether() },
+    ...(!lanDisabled
+      ? [{ text: 'Multiple rooms…', onPress: () => showTogether() }]
+      : []),
   ];
   // last in both menus, the app's and a song's
   const about: MenuItem[] = [
@@ -94,13 +100,11 @@ export function MenuButton({
       },
     },
   ];
-  // a song's menu: its own actions, then Play on…, then the volume knob under the VU meter alone (Docked.tsx),
+  // a song's menu: its own actions, then Output devices…, then the volume knob under the VU meter alone (Docked.tsx),
   // then the updates and About
   const song: MenuItem[] = songMenu
     ? [
-        ...songMenu.items.map((item, i) =>
-          i === 0 ? { ...item, section: songMenu!.title } : item,
-        ),
+        ...songMenu.items,
         ...playOn.map(item => ({ ...item, separator: true })),
         {
           text: 'Show amp volume knob',
@@ -126,16 +130,18 @@ export function MenuButton({
           },
         ]
       : []),
-    {
-      // the players on the LAN (follow.ts): one followed, or this phone's own music
-      text: followedName()
-        ? `Players… (following ${followedName()})`
-        : 'Players…',
-      onPress: () => {
-        ui('players');
-        choosePlayer();
-      },
-    },
+    // the players on the LAN (follow.ts): one followed, or this phone's own music
+    ...(!lanDisabled || followedName()
+      ? [
+          {
+            text: 'Nearby players…', // (the one followed: ticked in its sheet)
+            onPress: () => {
+              ui('players');
+              choosePlayer();
+            },
+          },
+        ]
+      : []),
     ...playOn,
     ...(recorderMenu
       ? [

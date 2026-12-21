@@ -124,7 +124,7 @@ async function music(
     rows.push([
       'From',
       `${library.name} ${
-        isLanUrl(library.address) ? 'on the LAN' : 'on the Internet'
+        isLanUrl(library.address) ? 'nearby' : 'on the Internet'
       }: ${here ? 'played from the copy saved here' : 'streamed'}`,
     ]);
     rows.push(['Server', library.address]);

@@ -24,9 +24,9 @@ covers from the tags or the lyrics in the tags.
 
 Podcasts (src/podcasts.ts, PodcastsView.tsx, episodes.ts): the Podcasts tab, as the desktop's: searched by name, or a
 link pasted (Spotify's, Apple Podcasts', a feed's address); subscribed to, starred (on top); streamed, or downloaded (a
-long press); on from where each was left. Kept on this phone (.podcasts in the app's documents). Find on my LAN…
+long press); on from where each was left. Kept on this phone (.podcasts in the app's documents). Find nearby…
 (LanPodcasts.tsx): the shows the other devices share, ticked and subscribed to here, once; this phone's shared with
-Share my podcasts on the LAN (there, and in Settings…). An episode moves between the players of the LAN, and plays on
+Share my podcasts nearby (there, and in Settings…). An episode moves between the players of the LAN, and plays on
 the one followed, by its feed and its address (podcastRefs.ts): each streams it itself. The meters: on
 Android worked out from the stream as it plays, on Wi-Fi only (the episode read twice), or from the download; on iOS
 from the download. Tests: npx jest podcasts

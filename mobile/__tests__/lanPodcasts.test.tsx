@@ -125,6 +125,11 @@ jest.mock('react-native-safe-area-context', () => ({}));
 jest.mock('../src/icons', () => ({ Icon: () => null }));
 jest.mock('../src/network', () => ({
   lanNow: () => true,
+  netNow: () => 'wifi 192.168.1.91',
+  offLan: () => null,
+  useLanTrouble: () => null,
+  lanRefused: () => {},
+  lanAddress: () => '192.168.1.91',
   startNetwork: () => {},
 }));
 jest.mock('../src/sonos', () => ({

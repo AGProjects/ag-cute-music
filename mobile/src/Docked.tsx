@@ -116,7 +116,7 @@ function sourceOf(track: QueuedTrack | undefined): string | undefined {
   const tunnel = !!library?.public?.includes(origin);
   const where = origin.replace(/^https?:\/\//, '');
   return `${library?.name ? `${library.name} · ` : ''}${
-    tunnel ? 'tunnel' : 'LAN'
+    tunnel ? 'tunnel' : 'Nearby'
   } ${where}`;
 }
 
@@ -202,7 +202,8 @@ export function Docked({
         // (one finger: two turn the knob)
         onMoveShouldSetPanResponderCapture: (_, g) =>
           g.numberActiveTouches === 1 &&
-          Math.abs(g.dx) > 24 && Math.abs(g.dx) > Math.abs(g.dy) * 2,
+          Math.abs(g.dx) > 24 &&
+          Math.abs(g.dx) > Math.abs(g.dy) * 2,
         onPanResponderRelease: (_, g) => {
           if (Math.abs(g.dx) > 60) {
             turnRef.current(g.dx < 0 ? 1 : -1);

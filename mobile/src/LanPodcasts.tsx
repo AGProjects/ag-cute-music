@@ -1,4 +1,4 @@
-// Find on my LAN… (the Podcasts tab), as the desktop's (cutemusic/podcastsview.py LanPodcastsDialog): the shows the
+// Find nearby… (the Podcasts tab), as the desktop's (cutemusic/podcastsview.py LanPodcastsDialog): the shows the
 // other devices share, device by device, each with a box: those ticked are subscribed to here, once; nothing is kept in
 // step afterwards. Each device is asked on its own, again every few seconds while this is open: one that does not
 // answer holds nobody up, one that starts sharing shows up by itself.
@@ -156,7 +156,7 @@ export function LanPodcasts({ onClose }: { onClose: () => void }) {
         ? 'You are subscribed to all of them already.'
         : ''
       : asked
-      ? 'No podcasts shared on the LAN yet. On the other device, open AG CuteMusic and turn on Share my podcasts on the LAN.'
+      ? 'No podcasts shared nearby yet. On the other device, open AG CuteMusic and turn on Share my podcasts.'
       : 'Looking…',
     named(null) ? `Not sharing: ${named(null)}` : '',
     named('silent') ? `Not answering: ${named('silent')}` : '',
@@ -178,7 +178,7 @@ export function LanPodcasts({ onClose }: { onClose: () => void }) {
 
   return (
     <View style={[styles.flex, { backgroundColor: p.window }]}>
-      <ViewHeader p={p} title="Podcasts on my LAN" onBack={onClose} />
+      <ViewHeader p={p} title="Nearby podcasts" onBack={onClose} />
       <ScrollView style={styles.flex}>
         {sharing.map(({ player, shows }) => (
           <View key={player.dev}>
@@ -241,7 +241,7 @@ export function LanPodcasts({ onClose }: { onClose: () => void }) {
         <Text style={[styles.said, { color: p.dim }]}>{lines.join('\n')}</Text>
         <SwitchRow
           p={p}
-          label="Share my podcasts on the LAN"
+          label="Share my podcasts nearby"
           detail="Anyone on this Wi-Fi can see the list"
           value={share}
           onChange={on => {

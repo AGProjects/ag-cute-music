@@ -7,6 +7,7 @@
 import React from 'react';
 import ReactTestRenderer, { act } from 'react-test-renderer';
 
+let mockTrouble: string | null = null;
 const mockFiles = new Map<string, string>();
 const mockDownload = jest.fn();
 const mockNow: any = { playing: false };
@@ -51,7 +52,10 @@ jest.mock('react-native-track-player', () => ({
     seekTo: (at: number) => mockPlayer.seek(at),
   },
 }));
-jest.mock('../src/network', () => ({ lanNow: () => true }));
+jest.mock('../src/network', () => ({
+  lanNow: () => true,
+  useLanTrouble: () => mockTrouble,
+}));
 const mockPlay = jest.fn();
 jest.mock('../src/player', () => ({
   playTracks: (...args: any[]) => mockPlay(...args),
@@ -454,4 +458,20 @@ test("an open show's episodes by year", async () => {
   expect(words(root)).not.toContain('Ep a.');
   expect(words(root)).toContain('Ep d.');
   await act(async () => tree.unmount());
+});
+
+test('the local network disabled: nothing of it offered', async () => {
+  let tree: any;
+  const draw = () =>
+    act(async () => {
+      tree = ReactTestRenderer.create(<PodcastsView />);
+    });
+  await draw();
+  expect(words(tree.root)).toContain('Find nearby');
+  await act(async () => tree.unmount());
+  mockTrouble = 'denied';
+  await draw();
+  expect(words(tree.root)).not.toContain('Find nearby');
+  await act(async () => tree.unmount());
+  mockTrouble = null;
 });

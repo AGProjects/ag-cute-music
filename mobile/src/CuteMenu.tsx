@@ -97,12 +97,15 @@ export function MenuButton({
   onOpen?: () => void; // (logging)
 }) {
   const button = useRef<any>(null); // (Pressable's host view: measureInWindow)
-  const [anchor, setAnchor] = useState<{ top: number; right: number } | null>(null);
+  const [anchor, setAnchor] = useState<{ top: number; right: number } | null>(
+    null,
+  );
   const { width } = useWindowDimensions();
   const open = () => {
     onOpen?.();
-    button.current?.measureInWindow((x: number, y: number, w: number, h: number) =>
-      setAnchor({ top: y + h, right: Math.max(6, width - x - w) }),
+    button.current?.measureInWindow(
+      (x: number, y: number, w: number, h: number) =>
+        setAnchor({ top: y + h, right: Math.max(6, width - x - w) }),
     );
   };
   const close = () => setAnchor(null);
@@ -130,7 +133,11 @@ export function MenuButton({
         accessibilityLabel="Menu"
         hitSlop={8}
         onPress={open}
-        style={({ pressed }) => [styles.button, { opacity: pressed ? 0.5 : 1 }, style]}
+        style={({ pressed }) => [
+          styles.button,
+          { opacity: pressed ? 0.5 : 1 },
+          style,
+        ]}
       >
         <Kebab color={color || p.text} dot={dot} />
       </Pressable>
@@ -148,14 +155,25 @@ export function MenuButton({
             <View
               style={[
                 styles.menu,
-                { top: anchor.top, right: anchor.right, backgroundColor: p.base, borderColor: p.line },
+                {
+                  top: anchor.top,
+                  right: anchor.right,
+                  backgroundColor: p.base,
+                  borderColor: p.line,
+                },
               ]}
             >
               {items.map(item => (
                 <React.Fragment key={item.text}>
-                  {item.separator && <View style={[styles.separator, { backgroundColor: p.line }]} />}
+                  {item.separator && (
+                    <View
+                      style={[styles.separator, { backgroundColor: p.line }]}
+                    />
+                  )}
                   {!!item.section && (
-                    <Text style={[styles.section, { color: p.dim }]}>{item.section.toUpperCase()}</Text>
+                    <Text style={[styles.section, { color: p.dim }]}>
+                      {item.section.toUpperCase()}
+                    </Text>
                   )}
                   <Pressable
                     onPress={() => choose(item.onPress)}
@@ -166,12 +184,21 @@ export function MenuButton({
                     ]}
                   >
                     {item.checked !== undefined && (
-                      <Text style={[styles.check, { color: p.accent }]}>{item.checked ? '✓' : ''}</Text>
+                      <Text style={[styles.check, { color: p.accent }]}>
+                        {item.checked ? '✓' : ''}
+                      </Text>
                     )}
-                    <Text numberOfLines={1} style={[styles.text, { color: p.text }]}>
+                    <Text
+                      numberOfLines={1}
+                      style={[styles.text, { color: p.text }]}
+                    >
                       {item.text}
                     </Text>
-                    {!!item.mark && <Text style={[styles.mark, { color: p.accent }]}>{item.mark}</Text>}
+                    {!!item.mark && (
+                      <Text style={[styles.mark, { color: p.accent }]}>
+                        {item.mark}
+                      </Text>
+                    )}
                     {item.dot && <View style={styles.itemDot} />}
                   </Pressable>
                 </React.Fragment>
@@ -212,7 +239,10 @@ export function AboutPanel({
       supportedOrientations={['portrait', 'landscape']}
     >
       <Pressable style={styles.backdrop} onPress={onClose}>
-        <Pressable style={[styles.panel, { backgroundColor: p.window }]} onPress={() => {}}>
+        <Pressable
+          style={[styles.panel, { backgroundColor: p.window }]}
+          onPress={() => {}}
+        >
           <Image source={icon} style={styles.icon} />
           <Text style={[styles.name, { color: p.text }]}>{name}</Text>
           {!!version && (
@@ -221,9 +251,16 @@ export function AboutPanel({
             </Text>
           )}
           <Text style={[styles.about, { color: p.text }]}>{text}</Text>
-          {!!credit && <Text style={[styles.credit, { color: p.text }]}>{credit}</Text>}
-          <Text style={[styles.small, { color: p.dim }]}>Made by AG Projects</Text>
-          <Pressable onPress={onClose} style={[styles.close, { backgroundColor: p.button }]}>
+          {!!credit && (
+            <Text style={[styles.credit, { color: p.text }]}>{credit}</Text>
+          )}
+          <Text style={[styles.small, { color: p.dim }]}>
+            Made by AG Projects
+          </Text>
+          <Pressable
+            onPress={onClose}
+            style={[styles.close, { backgroundColor: p.button }]}
+          >
             <Text style={{ color: p.text, fontSize: 15 }}>Close</Text>
           </Pressable>
         </Pressable>
@@ -236,8 +273,19 @@ const styles = StyleSheet.create({
   title: { flex: 1, justifyContent: 'center' },
   titleName: { fontSize: 15, fontWeight: '600', letterSpacing: 0.3 },
   titleLibrary: { fontSize: 12, marginTop: 1 },
-  button: { width: 34, height: 34, alignItems: 'center', justifyContent: 'center' },
-  kebab: { width: 20, height: 20, alignItems: 'center', justifyContent: 'space-between', paddingVertical: 2 },
+  button: {
+    width: 34,
+    height: 34,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  kebab: {
+    width: 20,
+    height: 20,
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingVertical: 2,
+  },
   kebabDot: { width: 3.6, height: 3.6, borderRadius: 1.8 },
   badge: {
     position: 'absolute',
@@ -261,13 +309,30 @@ const styles = StyleSheet.create({
     shadowRadius: 10,
     shadowOffset: { width: 0, height: 4 },
   },
-  item: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 18, paddingVertical: 12 },
+  item: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 18,
+    paddingVertical: 12,
+  },
   checkable: { paddingLeft: 10 },
   check: { width: 22, fontSize: 15, fontWeight: '700' },
   text: { fontSize: 15, flexShrink: 1 },
   mark: { fontSize: 12, marginLeft: 12 },
-  itemDot: { width: 8, height: 8, borderRadius: 4, backgroundColor: '#c0392b', marginLeft: 8 },
-  section: { fontSize: 11, fontWeight: '600', paddingHorizontal: 18, paddingTop: 6, paddingBottom: 2 },
+  itemDot: {
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+    backgroundColor: '#c0392b',
+    marginLeft: 8,
+  },
+  section: {
+    fontSize: 11,
+    fontWeight: '600',
+    paddingHorizontal: 18,
+    paddingTop: 6,
+    paddingBottom: 2,
+  },
   separator: { height: StyleSheet.hairlineWidth, marginVertical: 6 },
   backdrop: {
     flex: 1,
@@ -291,5 +356,10 @@ const styles = StyleSheet.create({
   about: { fontSize: 14, textAlign: 'center', marginTop: 22, lineHeight: 20 },
   small: { fontSize: 12, marginTop: 22, textAlign: 'center' },
   credit: { fontSize: 14, textAlign: 'center', marginTop: 22 },
-  close: { marginTop: 18, borderRadius: 8, paddingHorizontal: 28, paddingVertical: 9 },
+  close: {
+    marginTop: 18,
+    borderRadius: 8,
+    paddingHorizontal: 28,
+    paddingVertical: 9,
+  },
 });

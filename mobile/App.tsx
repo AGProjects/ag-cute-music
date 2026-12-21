@@ -19,6 +19,7 @@ import {
   AppState,
   BackHandler,
   Image,
+  NativeModules,
   Pressable,
   StatusBar,
   StyleSheet,
@@ -88,6 +89,7 @@ import {
   QueuedTrack,
   registerLibrary,
   reroute,
+  hasQueue,
   leaveQueue,
   restoreQueue,
   switchQueue,
@@ -109,7 +111,6 @@ import {
   isDemoServer,
   isLanUrl,
   lanAddressOf,
-  displayTitle,
 } from './src/protocol';
 import { QueueView } from './src/QueueView';
 import {
@@ -143,7 +144,8 @@ import {
   useRecordings,
 } from './src/recorder';
 import { ui } from './src/log';
-import { lanFresh, useLan } from './src/network';
+import { LanNotice } from './src/LanNotice';
+import { lanFresh, useLan, useLanTrouble } from './src/network';
 import { startUpdater } from './src/updater';
 import { Prompt, RecorderView } from './src/RecorderView';
 
@@ -168,7 +170,7 @@ async function reach(saved: Saved): Promise<Library> {
   const others = publics.filter(url => url !== saved.address);
   if (mode === 'always' && !others.length) {
     throw new Error(
-      'roaming always: no public address known yet (connect once on the LAN, approved)',
+      'roaming always: no public address known yet (connect once nearby, approved)',
     );
   }
   let first: any = null;
@@ -177,11 +179,11 @@ async function reach(saved: Saved): Promise<Library> {
   // a public address, or one typed by hand that is not on a LAN (a server on the Internet)
   const isPublic = publics.includes(saved.address) || !isLanUrl(saved.address);
   if (!lan && mode === 'off' && !isPublic) {
-    throw new Error('roaming off: not on a LAN (no Wi-Fi)');
+    throw new Error('roaming off: not nearby (no Wi-Fi)');
   }
   if (!lan && !isPublic && !others.length) {
     throw new Error(
-      'not on a LAN (no Wi-Fi), and no public address known (connect once at home, approved)',
+      'not nearby (no Wi-Fi), and no public address known (connect once at home, approved)',
     );
   }
   const tried =
@@ -241,6 +243,7 @@ async function rememberPublic(
 function Main() {
   const system = useColorScheme();
   const [theme, setTheme] = useState<ThemeName>('dark');
+  const [themeRead, setThemeRead] = useState(false); // (the one kept)
   const palette =
     theme === 'system'
       ? system === 'light'
@@ -249,6 +252,12 @@ function Main() {
       : theme === 'light'
       ? LIGHT
       : DARK;
+  // Android's own bars as the app, not as the phone (SystemBars.kt)
+  useEffect(() => {
+    if (themeRead) {
+      NativeModules.SystemBars?.setTheme?.(theme, palette.dark);
+    }
+  }, [themeRead, theme, palette.dark]);
   const { width, height } = useWindowDimensions();
   const landscape = width > height;
   useEffect(
@@ -257,6 +266,7 @@ function Main() {
   );
 
   const lan = useLan();
+  const lanDisabled = useLanTrouble() !== null; // (LanNotice): Settings… without what is for the LAN
   const { found, error: discoveryError } = useDiscovery(lan);
   // the players on the LAN, followed as the setting says (src/follow.ts); off the LAN, none
   useEffect(() => startFollowing(lan), [lan]);
@@ -391,7 +401,7 @@ function Main() {
         ? (await loadSaved(), savedLibrary(saved.address))
         : await reach(saved);
       registerLibrary(loaded);
-      await switchQueue(loaded); // its own queue, the one left saved
+      await switchQueue(loaded, quiet); // its own queue, the one left saved (at start: what was played last)
       if (!local && !kept) {
         reroute(loaded); // its songs queued at another of its addresses: through this one now
       }
@@ -478,7 +488,10 @@ function Main() {
         connect(fallback, true);
         return;
       }
-      setPicking(true);
+      // (at start with nothing to connect to: what was played last stays shown, Libraries a tap away)
+      if (!quiet || !(await hasQueue())) {
+        setPicking(true);
+      }
     } finally {
       setConnecting(undefined);
     }
@@ -511,7 +524,10 @@ function Main() {
     setupPlayer()
       .then(restoreQueue)
       .catch(e => setError(`Player: ${e?.message || e}`));
-    settings.get<ThemeName>('view/theme', 'dark').then(setTheme);
+    settings.get<ThemeName>('view/theme', 'dark').then(kept => {
+      setTheme(kept);
+      setThemeRead(true);
+    });
     settings.lastLibrary().then(saved => {
       last.current = saved;
       if (saved) {
@@ -993,11 +1009,7 @@ function Main() {
       });
     }
   }
-  useSongMenu(
-    songItems.length
-      ? { title: song ? displayTitle(song) : '', items: songItems }
-      : null,
-  );
+  useSongMenu(songItems);
 
   const libraries = (
     <Libraries
@@ -1283,27 +1295,33 @@ function Main() {
                 setLyricsLine(on);
               }}
             />
-            <SwitchRow
-              p={palette}
-              label="Follow the LAN players"
-              detail="Follow the player that starts last"
-              value={followLan}
-              onChange={on => {
-                ui('follow the LAN players', on ? 'on' : 'off');
-                setFollowLan(on);
-              }}
-            />
-            <Section p={palette} title="Podcasts" />
-            <SwitchRow
-              p={palette}
-              label="Share my podcasts on the LAN"
-              detail="Anyone on this Wi-Fi can see the list"
-              value={sharePodcasts}
-              onChange={on => {
-                ui('share podcasts', on ? 'on' : 'off');
-                setSharePodcasts(on);
-              }}
-            />
+            {!lanDisabled && (
+              <SwitchRow
+                p={palette}
+                label="Follow nearby players"
+                detail="Follow the player that starts last"
+                value={followLan}
+                onChange={on => {
+                  ui('follow the LAN players', on ? 'on' : 'off');
+                  setFollowLan(on);
+                }}
+              />
+            )}
+            {!lanDisabled && (
+              <>
+                <Section p={palette} title="Podcasts" />
+                <SwitchRow
+                  p={palette}
+                  label="Share my podcasts nearby"
+                  detail="Anyone on this Wi-Fi can see the list"
+                  value={sharePodcasts}
+                  onChange={on => {
+                    ui('share podcasts', on ? 'on' : 'off');
+                    setSharePodcasts(on);
+                  }}
+                />
+              </>
+            )}
             <Section p={palette} title="Recorder" />
             <SettingRow
               p={palette}
@@ -1421,6 +1439,7 @@ function Main() {
                 setView('player');
               }}
             />
+            <LanNotice />
           </>
         )}
       </SafeAreaView>

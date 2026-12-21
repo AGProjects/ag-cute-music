@@ -13,7 +13,7 @@ import TrackPlayer, {
 import { useEffect, useState } from 'react';
 import { AppState, NativeModules, Platform } from 'react-native';
 
-import { isLocal, localCopy, localCover, sameSong } from './local';
+import { isLocal, localCopy, localCover, sameSong, sourceOf } from './local';
 import { PODCASTS, isPodcast, keepEpisodes, podcastLibrary } from './episodes';
 
 import {
@@ -306,6 +306,7 @@ export async function playTracks(
     console.log(
       `[player] play ${items.length} from ${start}: ${items[start].url}`,
     );
+    await replacing();
     await TrackPlayer.reset();
     await TrackPlayer.add(items);
     if (start > 0) {
@@ -581,6 +582,7 @@ export async function playItems(items: QueuedTrack[], index = 0) {
     console.log(
       `[player] play ${items.length} kept from ${index}: ${items[index]?.url}`,
     );
+    await replacing();
     await TrackPlayer.reset();
     await TrackPlayer.add(await identified(await fromHere(items)));
     if (index > 0) {
@@ -682,6 +684,22 @@ const QUEUE_SIZE = 3000;
 // (owner), and switched with the library (switchQueue): its songs make no sense without it
 let owner: string | null = null;
 const queueKey = (id: string) => `player/queue:${id}`;
+const LAST_OWNER = 'player/queue/last'; // whose queue the player held last: shown again at start (restoreQueue)
+let lastOwner = '';
+// At start, a library shown other than the queue's (its own not reached: away from home): the queue stays as it is,
+// until something of that one is played (replacing)
+let shownInstead: string | null = null;
+
+// The queue about to be replaced by songs of the library shown: kept for its own library, the new one that one's
+async function replacing() {
+  if (shownInstead === null) {
+    return;
+  }
+  const shown = shownInstead;
+  shownInstead = null;
+  await saveQueue();
+  owner = shown;
+}
 
 export async function saveQueue() {
   if (owner === null) {
@@ -703,6 +721,10 @@ export async function saveQueue() {
       position,
     };
     settings.set(key, kept);
+    if (items.length && owner !== null && owner !== lastOwner) {
+      lastOwner = owner;
+      settings.set(LAST_OWNER, owner);
+    }
   } catch {
     // (the player not there: nothing to keep)
   }
@@ -712,6 +734,7 @@ export async function saveQueue() {
 export async function leaveQueue() {
   await saveQueue();
   owner = null;
+  shownInstead = null;
   try {
     await TrackPlayer.reset();
   } catch {
@@ -738,13 +761,24 @@ function belongs(item: QueuedTrack, library: Library): boolean {
 // the player as it was left (its song, where it was, paused), or none. The first one at start: the queue the player
 // service kept (the app's JS reloaded, its playback went on) is this one's, else this one's restored. The one queue
 // kept before the queues were per library (player/queue) goes to the library its songs are of.
-export async function switchQueue(library: Library) {
-  if (owner === library.id) {
-    return;
-  }
+// quiet: not chosen by the user (at start, the library used last, or another when it is not reached): what was
+// played last stays in the player.
+export async function switchQueue(library: Library, quiet = false) {
   try {
-    await setupPlayer();
+    await restoreQueue();
+    if (owner === library.id) {
+      shownInstead = null;
+      return;
+    }
     const playing = (await TrackPlayer.getQueue()) as QueuedTrack[];
+    if (quiet && owner !== null && playing.length) {
+      shownInstead = library.id;
+      console.log(
+        `[player] ${library.name} shown, the queue played last kept in the player`,
+      );
+      return;
+    }
+    shownInstead = null;
     if (owner === null && playing.length) {
       owner = library.id;
       console.log(`[player] queue of ${library.name}: as the player kept it`);
@@ -796,9 +830,61 @@ export async function switchQueue(library: Library) {
   }
 }
 
-// At start: the player ready; the queue comes with the library (switchQueue), not before it
-export async function restoreQueue() {
+// At start: the player ready, and what was played last in it, paused where it was, before its library is reached (or
+// when it is not: away from home). iOS: the phone's own songs wait for theirs, their files are not where they were.
+let restored: Promise<void> | null = null;
+export function restoreQueue(): Promise<void> {
+  if (!restored) {
+    restored = restore().catch(e => {
+      restored = null; // (the player not ready: tried again with the library)
+      throw e;
+    });
+  }
+  return restored;
+}
+
+async function restore() {
   await setupPlayer();
+  if (((await TrackPlayer.getQueue()) as QueuedTrack[]).length) {
+    owner = (await settings.get<string>(LAST_OWNER, '')) || null;
+    return; // (the player service kept it: switchQueue)
+  }
+  const id =
+    (await settings.get<string>(LAST_OWNER, '')) ||
+    (await settings.lastLibrary())?.id ||
+    '';
+  const kept = id ? await settings.get<Kept | null>(queueKey(id), null) : null;
+  if (!kept?.items?.length || (Platform.OS === 'ios' && sourceOf(id))) {
+    return;
+  }
+  const index = Math.min(Math.max(0, kept.index), kept.items.length - 1);
+  const items = await identified(kept.items);
+  if (((await TrackPlayer.getQueue()) as QueuedTrack[]).length) {
+    return; // (something played meanwhile: handed over, shared from another app)
+  }
+  owner = id;
+  await TrackPlayer.add(items);
+  if (index > 0) {
+    await TrackPlayer.skip(index);
+  }
+  if (kept.position > 1) {
+    await TrackPlayer.seekTo(kept.position);
+  }
+  console.log(
+    `[player] played last: ${kept.items[index].title}, ${index + 1} of ${
+      kept.items.length
+    } at ${Math.round(kept.position)}s, paused`,
+  );
+}
+
+// Whether there is something in the player to show
+export async function hasQueue(): Promise<boolean> {
+  try {
+    await restoreQueue();
+    return (await TrackPlayer.getQueue()).length > 0;
+  } catch {
+    return false;
+  }
 }
 
 // In the app: the history (whatever plays: here, on a Sonos room, on the player followed) and the queue kept as songs start, every 5 s while playing, and when the app goes to

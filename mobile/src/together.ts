@@ -4,7 +4,7 @@
 // This phone playing along (Android): the native side does it (Together.kt, TogetherEngine.java: it goes on with the
 // app in the background); here it is told the player, the songs coming and where their files are, the volume and the
 // delay of this phone's output. This phone leading: server.ts (leading), LeaderPosition.kt.
-// Play together… (the menu, the Devices sheet): the devices on the LAN, each ticked to play along, with its volume and
+// Multiple rooms… (the menu, the Output devices sheet): the devices on the LAN, each ticked to play along, with its volume and
 // its delay; asked of them with the command `together`.
 
 import { useEffect, useState } from 'react';
@@ -372,9 +372,9 @@ export function useTogetherLabel(): string | null {
     : `${names[0]} + ${names.length - 1} more`;
 }
 
-// ---- Play together…: the sheet
+// ---- Multiple rooms…: the sheet
 
-const TITLE = 'Play together';
+const TITLE = 'Multiple rooms';
 const states = new Map<string, any>(); // dev: its /player/state (null: not reachable)
 let refreshing: ReturnType<typeof setInterval> | null = null;
 
@@ -542,14 +542,14 @@ async function sheet(): Promise<{ actions: Action[]; message: string }> {
 }
 
 export async function showTogether() {
-  ui('play together');
+  ui('multiple rooms');
   const options = { collapsible: Platform.OS === 'ios', allOpen: true };
   const first = await sheet();
   if (!first.actions.length) {
     showActions(
       TITLE,
       [{ text: 'OK', onPress: () => {} }],
-      'No other player on the LAN',
+      'No other player nearby',
     );
     return;
   }

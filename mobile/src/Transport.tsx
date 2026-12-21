@@ -27,6 +27,7 @@ import { useVolume } from './volume';
 import { useOutputName } from './output';
 import { useTogetherLabel } from './together';
 import { useFollowed } from './follow';
+import { FollowingLabel } from './FollowingLabel';
 import { roomOf, useOutputLabel } from './sonos';
 
 export const WAITING = '#f0a030';
@@ -102,6 +103,7 @@ export function Transport({
           }}
         />
       )}
+      <FollowingLabel style={styles.following} />
       <View style={styles.row}>
         <Text style={[styles.time, { color: p.visualDim }]}>
           {formatDuration(shown)}
@@ -261,6 +263,7 @@ const styles = StyleSheet.create({
   box: { paddingHorizontal: 14, paddingTop: 6, paddingBottom: 8 },
   title: { fontSize: 18, fontWeight: '700' },
   subtitle: { fontSize: 14, marginTop: 2 },
+  following: { marginTop: 6 },
   row: { flexDirection: 'row', alignItems: 'center', marginTop: 4 },
   time: {
     fontSize: 12,

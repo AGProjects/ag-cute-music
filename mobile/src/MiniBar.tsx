@@ -11,6 +11,7 @@ import {
 import { useNowPlaying, useNowProgress, useNowTrack } from './now';
 
 import { Cover } from './Cover';
+import { FollowingLabel } from './FollowingLabel';
 import { QueuedTrack, libraryOf, next, togglePlay } from './player';
 import { usePalette } from './theme';
 import { WAITING } from './Transport';
@@ -27,54 +28,60 @@ export function MiniBar({ onOpen }: { onOpen: () => void }) {
     return null;
   }
   return (
-    <Pressable
-      onPress={onOpen}
-      style={[styles.bar, { backgroundColor: p.visual }]}
-    >
-      <View
-        style={[
-          styles.progress,
-          {
-            width: `${duration ? (100 * position) / duration : 0}%`,
-            backgroundColor: p.accent,
-          },
-        ]}
+    <>
+      <FollowingLabel
+        style={[styles.following, { backgroundColor: p.visual }]}
       />
-      <Cover library={libraryOf(track)} rel={track?.rel} size={44} />
-      <View style={styles.words}>
-        <Text
-          numberOfLines={1}
-          style={{ color: p.visualText, fontSize: 15, fontWeight: '600' }}
-        >
-          {waiting?.title || track?.title}
-        </Text>
-        <Text
-          numberOfLines={1}
-          style={{ color: waiting ? WAITING : p.visualDim, fontSize: 13 }}
-        >
-          {waiting ? waiting.text : track?.artist}
-        </Text>
-      </View>
-      {waiting?.busy && <ActivityIndicator color={WAITING} />}
-      <IconButton
-        name={playing ? 'pause' : 'play'}
-        size={26}
-        color={p.visualText}
-        onPress={() => togglePlay(!!playing)}
-        label="Play or pause"
-      />
-      <IconButton
-        name="next"
-        size={24}
-        color={p.visualText}
-        onPress={next}
-        label="Next"
-      />
-    </Pressable>
+      <Pressable
+        onPress={onOpen}
+        style={[styles.bar, { backgroundColor: p.visual }]}
+      >
+        <View
+          style={[
+            styles.progress,
+            {
+              width: `${duration ? (100 * position) / duration : 0}%`,
+              backgroundColor: p.accent,
+            },
+          ]}
+        />
+        <Cover library={libraryOf(track)} rel={track?.rel} size={44} />
+        <View style={styles.words}>
+          <Text
+            numberOfLines={1}
+            style={{ color: p.visualText, fontSize: 15, fontWeight: '600' }}
+          >
+            {waiting?.title || track?.title}
+          </Text>
+          <Text
+            numberOfLines={1}
+            style={{ color: waiting ? WAITING : p.visualDim, fontSize: 13 }}
+          >
+            {waiting ? waiting.text : track?.artist}
+          </Text>
+        </View>
+        {waiting?.busy && <ActivityIndicator color={WAITING} />}
+        <IconButton
+          name={playing ? 'pause' : 'play'}
+          size={26}
+          color={p.visualText}
+          onPress={() => togglePlay(!!playing)}
+          label="Play or pause"
+        />
+        <IconButton
+          name="next"
+          size={24}
+          color={p.visualText}
+          onPress={next}
+          label="Next"
+        />
+      </Pressable>
+    </>
   );
 }
 
 const styles = StyleSheet.create({
+  following: { paddingHorizontal: 10, paddingTop: 5, paddingBottom: 3 },
   bar: {
     flexDirection: 'row',
     alignItems: 'center',

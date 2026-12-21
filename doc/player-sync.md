@@ -73,6 +73,10 @@ Port 47102 (`sync.PORT`; taken: any free one, announced). Implemented in `cutemu
   headless library-only servers are never listed as players. A device that both shares and plays appears in both
   services; Libraries/Devices merges them by id (`dev=` here is the instance's library id, already the `id` of
   its `_agcutemusic._tcp` record). The mobile app browses both service types.
+  A desktop with several interfaces on one network (Ethernet and Wi-Fi) announces only the address its default route
+  uses, under a host name of its own (`<host>-<id>.local`: Avahi answers for `<host>.local` with all of them); looked
+  at every 10 s, announced again when it changes. The players and libraries are then looked for again too, on the
+  interfaces there are now: those known stay listed, the ones not seen again within 30 s are dropped.
 - Access: control is a setting on each device ("Allow control from the LAN", `sync/control`, off by default). When on, any
   instance on the same LAN can control it; when off, it publishes its state but refuses `POST /player/command`
   (403) and is not offered as a remote output. No per-client grant; it is independent of library access in

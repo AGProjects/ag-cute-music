@@ -1,5 +1,5 @@
 // Player sync (cutemusic/sync.py, doc/player-sync.md): this phone as a remote of the desktop players on the LAN.
-// The players are found by Bonjour (_agcuteplayer._tcp); with "Follow the LAN players" on (Settings…), those that
+// The players are found by Bonjour (_agcuteplayer._tcp); with "Follow nearby players" on (Settings…), those that
 // allow control from the LAN are watched (GET /player/events, SSE) and the one that starts playing last is followed,
 // the phone's own player paused. Following, the phone shows that player's song, position, meters, queue, volume and
 // output, and what is done here goes to it (POST /player/command): play/pause, next, previous, seeking, songs played
@@ -20,6 +20,8 @@ import {
 } from './protocol';
 import { onSwitch, readSwitch } from './settings';
 import { showActions } from './ActionSheet';
+import { described, search, tellSearches } from './bonjour';
+import { offLan } from './network';
 import { ui } from './log';
 import { PODCASTS, isPodcast, secure } from './episodes';
 import { EpisodeRef, episodeOfRef, episodeRef } from './podcastRefs';
@@ -667,11 +669,12 @@ export function unfollow() {
 
 // Players… in the menu: follow one, or this phone's own music
 export function choosePlayer() {
+  tellSearches();
   const list = Object.values(players).sort((a, b) =>
     a.name.localeCompare(b.name),
   );
   showActions(
-    'Players on the LAN',
+    'Nearby players',
     [
       {
         text: (followedDev ? '' : '✓ ') + 'This phone',
@@ -687,7 +690,7 @@ export function choosePlayer() {
         },
       })),
     ],
-    list.length ? undefined : 'No player found on the LAN',
+    list.length ? undefined : offLan() || 'No nearby players found',
   );
 }
 
@@ -710,7 +713,7 @@ function update() {
       watch(player);
     } else {
       const why = !followOn
-        ? 'Follow the LAN players is off here (Settings…)'
+        ? 'Follow nearby players is off here (Settings…)'
         : 'it does not allow control from the LAN (its setting)';
       if (notWatched[player.dev] !== why) {
         notWatched[player.dev] = why;
@@ -979,7 +982,7 @@ function got(player: Player, kind: string, message: any) {
   }
 }
 
-// The rule: with Follow the LAN players on, a player of the group that starts playing is followed; one already
+// The rule: with Follow nearby players on, a player of the group that starts playing is followed; one already
 // playing when first seen, only when this phone is idle (neither following nor playing)
 async function startedPlaying(player: Player, firstSeen: boolean) {
   if (!followOn || !player.control || player.dev === followedDev) {
@@ -1020,6 +1023,7 @@ async function startedPlaying(player: Player, firstSeen: boolean) {
 // Discovery, and the setting: started once (App.tsx), on the LAN
 
 let zeroconf: Zeroconf | null = null;
+let stopSearch: (() => void) | null = null;
 
 // its IPv4 address, else its .local name (iOS may resolve a service to IPv6 link-local addresses only)
 function addressOf(service: Service): string | null {
@@ -1029,20 +1033,10 @@ function addressOf(service: Service): string | null {
   return host && service.port ? `http://${host}:${service.port}` : null;
 }
 
-// a service as Bonjour gave it, for the log: what is found around us
-const described = (service: Service) => {
-  const txt: Record<string, any> = service.txt || {};
-  return `"${service.name}" host ${service.host || '-'} ipv4 [${(
-    service.ipv4 || []
-  ).join(', ')}] ipv6 [${(service.ipv6 || []).join(', ')}] port ${
-    service.port || '-'
-  } txt ${JSON.stringify(txt)}`;
-};
-
 export function startFollowing(lan: boolean) {
   if (!lan) {
-    zeroconf?.stop();
-    zeroconf?.removeDeviceListeners();
+    stopSearch?.();
+    stopSearch = null;
     zeroconf = null;
     for (const dev of Object.keys(streams)) {
       stopWatching(dev);
@@ -1089,12 +1083,6 @@ function startScan() {
     console.warn(`[follow] no Bonjour: ${e?.message || e}`);
     return;
   }
-  zeroconf.on('start', () =>
-    console.log(`[follow] looking for players (_${PLAYER_TYPE}._tcp)`),
-  );
-  zeroconf.on('found', (name: string) =>
-    console.log(`[follow] Bonjour found "${name}", resolving`),
-  );
   zeroconf.on('resolved', (service: Service) => {
     const where = addressOf(service);
     const txt = service.txt || {};
@@ -1136,7 +1124,7 @@ function startScan() {
     }
     if (
       before &&
-      (before.address !== where || before.control !== player.control)
+      (before.address !== player.address || before.control !== player.control)
     ) {
       stopWatching(player.dev);
     }
@@ -1161,12 +1149,5 @@ function startScan() {
       notify();
     }
   });
-  zeroconf.on('error', (e: any) =>
-    console.warn(`[follow] Bonjour: ${e?.message || e}`),
-  );
-  zeroconf.scan({
-    type: PLAYER_TYPE,
-    protocol: 'tcp',
-    domain: 'local.',
-  } as any);
+  stopSearch = search(zeroconf, 'follow', PLAYER_TYPE, 'players', phoneId);
 }

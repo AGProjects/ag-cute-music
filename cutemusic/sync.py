@@ -200,8 +200,7 @@ class PlayerSync(QObject):
         self._subscribers = []
         self._lock = threading.Lock()
         self._server = None
-        self._zeroconf = None
-        self._info = None
+        self._announcement = None
         self.port = None
         self._poll = QTimer(self, interval=1000)        # the queue, the volume: looked at only while followed
         self._poll.timeout.connect(self._look)
@@ -656,11 +655,12 @@ class PlayerSync(QObject):
         self._announce()
         return True
 
-    def _service(self, name, addresses):
-        """This player as announced, under name, its control setting as it is now. at: when, so that no two are the same (older
+    def _service(self, addresses):
+        """This player as announced, its control setting as it is now. at: when, so that no two are the same (older
         versions of zeroconf do not tell of a text they had a few seconds ago: on, off and on again)."""
-        return zeroconf.ServiceInfo(SERVICE, name, port=self.port, addresses=addresses,
-                                    server=f'{socket.gethostname().split(".")[0]}.local.',
+        from cutemusic.sharing import announced_host
+        return zeroconf.ServiceInfo(SERVICE, f'{device_name()} ({device_id()}).{SERVICE}', port=self.port, addresses=addresses,
+                                    server=announced_host(device_id()),
                                     properties={'dev': device_id(), 'name': device_name(), 'version': __version__,
                                                 'control': '1' if control_allowed() else '0', 'at': f'{time.time():.1f}'})
 
@@ -668,36 +668,21 @@ class PlayerSync(QObject):
         if zeroconf is None:
             log.info('[sync] no python3-zeroconf: the player not announced')
             return
-        try:
-            from cutemusic.sharing import _addresses
-            addresses = _addresses()
-            self._info = self._service(f'{device_name()} ({device_id()}).{SERVICE}', [socket.inet_aton(address) for address in addresses])
-            self._zeroconf = zeroconf.Zeroconf()
-            self._zeroconf.register_service(self._info, allow_name_change=True)
-            log.info(f'[sync] player announced on {", ".join(addresses)}')
-        except Exception as e:
-            log.warning(f'[sync] cannot announce the player: {e}')
-            self._zeroconf = None
+        from cutemusic.sharing import Announcement
+        self._announcement = Announcement('sync', 'player', self._service)
+        self._announcement.start()
 
     def control_changed(self):
         """The control setting changed: the announcement and the followers told."""
-        if self._zeroconf is not None and self._info is not None:
-            try:
-                self._info = self._service(self._info.name, self._info.addresses)   # (one's properties cannot be changed)
-                self._zeroconf.update_service(self._info)
-                log.info(f'[sync] announced again: control from the LAN {"allowed" if control_allowed() else "not allowed"}')
-            except Exception as e:
-                log.warning(f'[sync] cannot update the announcement: {e}')
+        if self._announcement is not None:
+            self._announcement.update()
+            log.info(f'[sync] control from the LAN {"allowed" if control_allowed() else "not allowed"}')
         self._changed()
 
     def stop(self):
-        if self._zeroconf is not None:
-            try:
-                self._zeroconf.unregister_service(self._info)
-                self._zeroconf.close()
-            except Exception:
-                pass
-            self._zeroconf = None
+        if self._announcement is not None:
+            self._announcement.stop()
+            self._announcement = None
         if self._server is not None:
             with self._lock:
                 subscribers, self._subscribers = list(self._subscribers), []
@@ -1011,38 +996,34 @@ class PlayerDiscovery(QObject):
         super().__init__(parent)
         self.players = {}           # service name: entry
         self.everyone = False       # this computer's own too (the headless service: rooms.RoomGuard)
-        self._zeroconf = None
+        self._search = None
 
     def start(self):
-        if zeroconf is None or self._zeroconf is not None:
+        if zeroconf is None or self._search is not None:
             return
+        from cutemusic.sharing import Search
         own, discovery = device_id(), self
 
-        class Listener(object):
-            def add_service(self, zc, kind, name):
-                info = zc.get_service_info(kind, name, timeout=2000)
-                if info is None:
-                    return
-                properties = {key.decode(): (value or b'').decode() for key, value in _told_last(zc, info).items()}
-                addresses = info.parsed_addresses()
-                if (properties.get('dev') == own and not discovery.everyone) or not addresses:
-                    return
-                entry = dict(name=properties.get('name') or name.split('.')[0], dev=properties.get('dev', name),
-                             address=f'http://{addresses[0]}:{info.port}', control=properties.get('control') == '1',
-                             mobile=properties.get('version') == 'mobile')
-                util.call_in_gui_thread(discovery._add, name, entry)
+        def found(zc, kind, name):
+            info = zc.get_service_info(kind, name, timeout=2000)
+            if info is None:
+                return
+            properties = {key.decode(): (value or b'').decode() for key, value in _told_last(zc, info).items()}
+            addresses = info.parsed_addresses()
+            if (properties.get('dev') == own and not discovery.everyone) or not addresses:
+                return
+            entry = dict(name=properties.get('name') or name.split('.')[0], dev=properties.get('dev', name),
+                         address=f'http://{addresses[0]}:{info.port}', control=properties.get('control') == '1',
+                         mobile=properties.get('version') == 'mobile')
+            util.call_in_gui_thread(discovery._add, name, entry)
 
-            def update_service(self, zc, kind, name):
-                self.add_service(zc, kind, name)
+        def lost(name):
+            util.call_in_gui_thread(discovery._remove, name)
 
-            def remove_service(self, zc, kind, name):
-                util.call_in_gui_thread(discovery._remove, name)
-        try:
-            self._zeroconf = zeroconf.Zeroconf()
-            self._browser = zeroconf.ServiceBrowser(self._zeroconf, SERVICE, Listener())
-        except Exception as e:
-            log.warning(f'[sync] cannot look for players: {e}')
-            self._zeroconf = None
+        def only(names):
+            util.call_in_gui_thread(discovery._only, names)
+        self._search = Search('sync', 'players', SERVICE, found, lost, only)
+        self._search.start()
 
     def _add(self, name, entry):
         if self.players.get(name) != entry:
@@ -1055,13 +1036,15 @@ class PlayerDiscovery(QObject):
         if self.players.pop(name, None) is not None:
             self.changed.emit(list(self.players.values()))
 
+    def _only(self, names):
+        for name in [name for name in self.players if name not in names]:
+            log.info(f'[sync] {self.players[name]["name"]} not found again')
+            self._remove(name)
+
     def stop(self):
-        if self._zeroconf is not None:
-            try:
-                self._zeroconf.close()
-            except Exception:
-                pass
-            self._zeroconf = None
+        if self._search is not None:
+            self._search.stop()
+            self._search = None
 
 
 def _get(address, path, timeout=5):

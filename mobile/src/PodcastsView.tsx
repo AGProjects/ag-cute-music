@@ -25,6 +25,7 @@ import { showActions } from './ActionSheet';
 import { isDownloaded, podcastLibrary, secure } from './episodes';
 import { Icon } from './icons';
 import { LanPodcasts } from './LanPodcasts';
+import { useLanTrouble } from './network';
 import { ui } from './log';
 import { useNowPlaying } from './now';
 import { enqueue, playTracks } from './player';
@@ -176,7 +177,8 @@ export function PodcastsView({
   const [years, setYears] = useState<Record<string, number[]>>({}); // by feed: the years open (unset: the newest)
   const [busy, setBusy] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
-  const [lan, setLan] = useState(false); // Find on my LAN…
+  const [lan, setLan] = useState(false); // Find nearby…
+  const lanDisabled = useLanTrouble() !== null; // (LanNotice.tsx)
   const [status, setStatus] = useState<{ text: string; link?: string } | null>(
     null,
   );
@@ -535,7 +537,7 @@ export function PodcastsView({
     return () => clearTimeout(timer);
   }, [at]);
 
-  if (lan) {
+  if (lan && !lanDisabled) {
     return <LanPodcasts onClose={closeLan} />;
   }
 
@@ -926,17 +928,19 @@ export function PodcastsView({
           <Text style={[styles.flex, { color: p.dim, fontSize: 13 }]}>
             {mineCount ? `${mineCount} show${mineCount === 1 ? '' : 's'}` : ''}
           </Text>
-          <Pressable
-            onPress={() => {
-              ui('podcasts', 'find on the LAN');
-              setLan(true);
-            }}
-            hitSlop={6}
-            style={[styles.button, { backgroundColor: p.button }]}
-            accessibilityRole="button"
-          >
-            <Text style={{ color: p.text, fontSize: 13 }}>Find on my LAN…</Text>
-          </Pressable>
+          {!lanDisabled && (
+            <Pressable
+              onPress={() => {
+                ui('podcasts', 'find on the LAN');
+                setLan(true);
+              }}
+              hitSlop={6}
+              style={[styles.button, { backgroundColor: p.button }]}
+              accessibilityRole="button"
+            >
+              <Text style={{ color: p.text, fontSize: 13 }}>Find nearby…</Text>
+            </Pressable>
+          )}
         </View>
       )}
     </View>

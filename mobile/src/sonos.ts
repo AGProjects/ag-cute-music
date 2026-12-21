@@ -31,6 +31,7 @@ import TrackPlayer, { Event, State } from 'react-native-track-player';
 
 import { settings } from './settings';
 import { gain, roomLevel } from './curve';
+import { search } from './bonjour';
 import { ui } from './log';
 import { drivenBy, refOf } from './follow';
 import { deviceName } from './protocol';
@@ -205,6 +206,7 @@ export type Room = {
 let rooms: Record<string, Room> = {};
 const roomListeners = new Set<() => void>();
 let zeroconf: Zeroconf | null = null;
+let stopSearch: (() => void) | null = null;
 let looking: Promise<void> | null = null;
 
 const attributes = (text: string) =>
@@ -1708,8 +1710,8 @@ let started = false;
 
 export function startSonos(lan: boolean) {
   if (!lan) {
-    zeroconf?.stop();
-    zeroconf?.removeDeviceListeners();
+    stopSearch?.();
+    stopSearch = null;
     zeroconf = null;
     return;
   }
@@ -1729,10 +1731,7 @@ export function startSonos(lan: boolean) {
       look(ip);
     }
   });
-  zeroconf.on('error', (e: any) =>
-    console.warn(`[sonos] Bonjour: ${e?.message || e}`),
-  );
-  zeroconf.scan({ type: 'sonos', protocol: 'tcp', domain: 'local.' } as any);
+  stopSearch = search(zeroconf, 'sonos', 'sonos', 'Sonos players');
   if (started) {
     return;
   }

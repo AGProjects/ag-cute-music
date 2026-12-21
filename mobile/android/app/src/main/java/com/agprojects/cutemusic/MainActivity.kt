@@ -18,6 +18,7 @@ class MainActivity : ReactActivity() {
 
   // audio shared to the app (Telegram's Share...): copied into the phone's music and played (SharedAudio.kt)
   override fun onCreate(savedInstanceState: Bundle?) {
+    SystemBarsModule.applyKept(this)      // (before the window is made: SystemBars.kt)
     super.onCreate(savedInstanceState)
     SharedAudioModule.received(this, intent)
   }

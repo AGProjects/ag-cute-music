@@ -3,6 +3,7 @@
 import { useEffect, useState } from 'react';
 import Zeroconf, { Service } from 'react-native-zeroconf';
 
+import { described, search } from './bonjour';
 import { SERVICE_TYPE, info } from './protocol';
 
 export type Found = {
@@ -40,8 +41,8 @@ async function reachable(service: Service): Promise<string | null> {
     try {
       await info(where, 2000);
       return where;
-    } catch {
-      // the next one
+    } catch (e: any) {
+      console.log(`[discovery] ${service.name}: ${where}: ${e?.message || e}`);
     }
   }
   return null;
@@ -70,10 +71,18 @@ export function useDiscovery(lan = true): {
     }
     let live = true;
     zeroconf.on('resolved', async service => {
+      console.log(`[discovery] Bonjour: resolved ${described(service)}`);
       const where = await reachable(service);
-      if (!where || !live) {
+      if (!live) {
         return;
       }
+      if (!where) {
+        console.warn(
+          `[discovery] ${service.name}: found, but not reached at any of its addresses`,
+        );
+        return;
+      }
+      console.log(`[discovery] ${service.name}: reached at ${where}`);
       const txt = service.txt || {};
       // announced as "<name> (<id>)": the name alone shown
       const name = txt.name || service.name.replace(/\s*\([0-9a-f]+\)$/i, '');
@@ -88,6 +97,7 @@ export function useDiscovery(lan = true): {
       setFound(previous => ({ ...previous, [service.name]: entry }));
     });
     zeroconf.on('remove', name => {
+      console.log(`[discovery] Bonjour: lost "${name}"`);
       for (const [id, entry] of addresses) {
         if (entry.key === name) {
           addresses.delete(id);
@@ -100,11 +110,10 @@ export function useDiscovery(lan = true): {
       });
     });
     zeroconf.on('error', e => setError(String(e?.message || e)));
-    zeroconf.scan({ type: SERVICE_TYPE, protocol: 'tcp', domain: 'local.' });
+    const stop = search(zeroconf, 'discovery', SERVICE_TYPE, 'libraries');
     return () => {
       live = false;
-      zeroconf.stop();
-      zeroconf.removeDeviceListeners();
+      stop();
     };
   }, [lan]);
   return {

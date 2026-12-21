@@ -516,8 +516,7 @@ class LibraryServer(object):
         self.id = library_id()
         self.port = None
         self._server = None
-        self._zeroconf = None
-        self._info = None
+        self._announcement = None
         self._lock = threading.Lock()
         self._shared = None
         self._by_path = None
@@ -997,26 +996,18 @@ class LibraryServer(object):
         if zeroconf is None:
             log.info('[sharing] no python3-zeroconf: not announced (others connect by address)')
             return
-        try:
-            addresses = [socket.inet_aton(address) for address in _addresses()]
-            self._info = zeroconf.ServiceInfo(SERVICE, f'{self.name} ({self.id}).{SERVICE}', port=self.port,
-                                              addresses=addresses, server=f'{socket.gethostname().split(".")[0]}.local.',
-                                              properties={'id': self.id, 'name': self.name, 'version': __version__})
-            self._zeroconf = zeroconf.Zeroconf()
-            self._zeroconf.register_service(self._info, allow_name_change=True)
-            log.info(f'[sharing] announced on {", ".join(_addresses())}')
-        except Exception as e:
-            log.warning(f'[sharing] cannot announce: {e}')
-            self._zeroconf = None
+        self._announcement = Announcement('sharing', 'library', self._service)
+        self._announcement.start()
+
+    def _service(self, addresses):
+        return zeroconf.ServiceInfo(SERVICE, f'{self.name} ({self.id}).{SERVICE}', port=self.port, addresses=addresses,
+                                    server=announced_host(self.id),
+                                    properties={'id': self.id, 'name': self.name, 'version': __version__})
 
     def stop(self):
-        if self._zeroconf is not None:
-            try:
-                self._zeroconf.unregister_service(self._info)
-                self._zeroconf.close()
-            except Exception:
-                pass
-            self._zeroconf = None
+        if self._announcement is not None:
+            self._announcement.stop()
+            self._announcement = None
         if self._server is not None:
             self._server.shutdown()
             self._server.server_close()
@@ -1065,7 +1056,185 @@ def _addresses():
     return found
 
 
+def _one_per_network(addresses, prefixes):
+    """addresses without those on the network of one before them; prefixes: {address: its network's length}."""
+    kept, networks = [], []
+    for address in addresses:
+        ip = ipaddress.ip_address(address)
+        if any(ip in network for network in networks):
+            continue
+        kept.append(address)
+        networks.append(ipaddress.ip_network(f'{address}/{prefixes.get(address, 32)}', strict=False))
+    return kept
+
+
+def announced_addresses():
+    """Those of _addresses to announce: on Ethernet and Wi-Fi of the same LAN, the default route's only. Bonjour's have no
+    order: given both, the others took one or the other, and changed from one to the other as the answers came."""
+    prefixes = {}
+    try:
+        import ifaddr
+        for adapter in ifaddr.get_adapters():
+            for ip in adapter.ips:
+                if isinstance(ip.ip, str):
+                    prefixes[ip.ip] = ip.network_prefix
+    except ImportError:
+        pass
+    return _one_per_network(_addresses(), prefixes)
+
+
+def announced_host(identifier):
+    """The host name our services are announced at: one of our own. The computer's (ag-xps.local) is Avahi's too, which
+    answers with the address of each interface."""
+    return f'{socket.gethostname().split(".")[0]}-{identifier}.local.'
+
+
+class _OnLan(object):
+    """Something kept on the LAN by a thread of its own, which looks at this computer's addresses (_look): made again
+    when they change, as a Zeroconf listens on the interfaces there were when it was made."""
+
+    INTERVAL = 10       # s between two looks at the addresses
+    doing = ''          # (what fails, in the log)
+
+    def __init__(self, tag, what):
+        self.tag, self.what = tag, what
+        self._wake = threading.Event()
+        self._stopped = False
+        self._zeroconf = None
+        self._addresses = None
+        self._thread = threading.Thread(target=self._run, name=f'{tag} {self.doing}', daemon=True)
+
+    def start(self):
+        self._thread.start()
+
+    def stop(self):
+        self._stopped = True
+        self._wake.set()
+        if self._thread.is_alive():
+            self._thread.join(5)
+
+    def _run(self):
+        while not self._stopped:
+            try:
+                self._look()
+            except Exception as e:
+                log.warning(f'[{self.tag}] cannot {self.doing} the {self.what}: {e!r}')
+                self._withdraw()
+            self._wake.wait(self.INTERVAL)
+            self._wake.clear()
+        self._withdraw()
+
+    def _look(self):
+        raise NotImplementedError
+
+    def _withdraw(self):
+        zc, self._zeroconf, self._addresses = self._zeroconf, None, None
+        if zc is not None:
+            try:
+                zc.close()
+            except Exception:
+                pass
+
+
+class Announcement(_OnLan):
+    """A service announced (Bonjour), again when this computer's addresses change (a cable plugged in or out, the network
+    there only after we started). service(addresses): its ServiceInfo, as it is now."""
+
+    doing = 'announce'
+
+    def __init__(self, tag, what, service):
+        super().__init__(tag, what)
+        self.service = service
+        self._changed = False
+        self._info = None
+
+    def update(self):
+        """What it tells changed (its properties): announced again."""
+        self._changed = True
+        self._wake.set()
+
+    def _look(self):
+        addresses = announced_addresses()
+        if addresses != self._addresses:
+            if not addresses:
+                log.info(f'[{self.tag}] no address on the LAN: the {self.what} not announced')
+            self._withdraw()
+            self._addresses = addresses
+            if addresses:
+                self._changed = False
+                self._info = self.service([socket.inet_aton(address) for address in addresses])
+                self._zeroconf = zeroconf.Zeroconf()        # (a new one: it listens on the interfaces there were when made)
+                self._zeroconf.register_service(self._info, allow_name_change=True)
+                log.info(f'[{self.tag}] {self.what} announced on {", ".join(addresses)}')
+        elif self._changed and self._zeroconf is not None:
+            self._changed = False
+            info = self.service(self._info.addresses)       # (one's properties cannot be changed)
+            info.name = self._info.name                     # (as it was taken)
+            self._info = info
+            self._zeroconf.update_service(info)
+            log.info(f'[{self.tag}] {self.what} announced again')
+
+    def _withdraw(self):
+        if self._zeroconf is not None:
+            try:
+                self._zeroconf.unregister_service(self._info)
+            except Exception:
+                pass
+        super()._withdraw()
+
+
 # Finding
+
+class Search(_OnLan):
+    """The services of a kind looked for (Bonjour), again when this computer's addresses change. found(zeroconf, kind,
+    name): one there, or changed; lost(name): gone; both from zeroconf's thread. Looked for again, those known stay as
+    they are; the ones not seen in a while are then lost too: only(names) is given those that are there."""
+
+    LOOKS = 3           # looks after which those not seen again are lost: 30 s (a phone asleep answers late)
+    doing = 'look for'
+
+    def __init__(self, tag, what, kind, found, lost, only):
+        super().__init__(tag, what)
+        self.kind, self.found, self.lost, self.only = kind, found, lost, only
+        self._seen = set()
+        self._again = 0             # looked for again: the looks left before only() is told
+        self._browser = None
+
+    def _look(self):
+        addresses = _addresses()
+        if self._addresses is None or set(addresses) != set(self._addresses):
+            before = self._addresses
+            self._withdraw()
+            self._addresses = addresses
+            if not addresses:
+                log.info(f'[{self.tag}] no address on the LAN: not looking for the {self.what}')
+                self._again = self.LOOKS
+                return
+            if self._again or before is not None:
+                self._again = self.LOOKS
+            self._seen = set()
+            self._zeroconf = zeroconf.Zeroconf()
+            self._browser = zeroconf.ServiceBrowser(self._zeroconf, self.kind, self)
+            log.info(f'[{self.tag}] looking for the {self.what} on {", ".join(addresses)}')
+        elif self._again and self._zeroconf is not None:
+            self._again -= 1
+            if not self._again:
+                self.only(set(self._seen))
+
+    # (zeroconf's listener; one closed may still tell something: left out)
+    def add_service(self, zc, kind, name):
+        if zc is self._zeroconf:
+            self._seen.add(name)
+            self.found(zc, kind, name)
+
+    def update_service(self, zc, kind, name):
+        self.add_service(zc, kind, name)
+
+    def remove_service(self, zc, kind, name):
+        if zc is self._zeroconf:
+            self._seen.discard(name)
+            self.lost(name)
+
 
 class Discovery(QObject):
     """The libraries shared on the LAN: changed([{name, id, address}]) as they come and go (not this one's)."""
@@ -1075,46 +1244,40 @@ class Discovery(QObject):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.libraries = {}         # service name: {name, id, address}
-        self._zeroconf = None
-        self._browser = None
+        self._search = None
 
     @property
     def available(self):
         return zeroconf is not None
 
     def start(self):
-        if zeroconf is None or self._zeroconf is not None:
+        if zeroconf is None or self._search is not None:
             return
         own = library_id()
         discovery = self
 
-        class Listener(object):
-            def add_service(self, zc, kind, name):
-                info = zc.get_service_info(kind, name, timeout=2000)
-                if info is None:
-                    return
-                properties = {key.decode(): (value or b'').decode() for key, value in (info.properties or {}).items()}
-                if properties.get('id') == own:
-                    return
-                addresses = info.parsed_addresses()
-                if not addresses:
-                    return
-                entry = {'name': properties.get('name') or name.split('.')[0], 'id': properties.get('id', name),
-                         'address': f'http://{addresses[0]}:{info.port}'}
+        def found(zc, kind, name):
+            info = zc.get_service_info(kind, name, timeout=2000)
+            if info is None:
+                return
+            properties = {key.decode(): (value or b'').decode() for key, value in (info.properties or {}).items()}
+            if properties.get('id') == own:
+                return
+            addresses = info.parsed_addresses()
+            if not addresses:
+                return
+            entry = {'name': properties.get('name') or name.split('.')[0], 'id': properties.get('id', name),
+                     'address': f'http://{addresses[0]}:{info.port}'}
 
-                util.call_in_gui_thread(discovery._add, name, entry)
+            util.call_in_gui_thread(discovery._add, name, entry)
 
-            def update_service(self, zc, kind, name):
-                self.add_service(zc, kind, name)
+        def lost(name):
+            util.call_in_gui_thread(discovery._remove, name)
 
-            def remove_service(self, zc, kind, name):
-                util.call_in_gui_thread(discovery._remove, name)
-        try:
-            self._zeroconf = zeroconf.Zeroconf()
-            self._browser = zeroconf.ServiceBrowser(self._zeroconf, SERVICE, Listener())
-        except Exception as e:
-            log.warning(f'[sharing] cannot look for libraries: {e}')
-            self._zeroconf = None
+        def only(names):
+            util.call_in_gui_thread(discovery._only, names)
+        self._search = Search('sharing', 'libraries', SERVICE, found, lost, only)
+        self._search.start()
 
     def _add(self, name, entry):
         if self.libraries.get(name) != entry:
@@ -1126,13 +1289,15 @@ class Discovery(QObject):
         if self.libraries.pop(name, None) is not None:
             self.changed.emit(list(self.libraries.values()))
 
+    def _only(self, names):
+        for name in [name for name in self.libraries if name not in names]:
+            log.info(f'[sharing] {self.libraries[name]["name"]} not found again')
+            self._remove(name)
+
     def stop(self):
-        if self._zeroconf is not None:
-            try:
-                self._zeroconf.close()
-            except Exception:
-                pass
-            self._zeroconf = None
+        if self._search is not None:
+            self._search.stop()
+            self._search = None
 
 
 # Using a remote library

@@ -494,7 +494,7 @@ export function Libraries({
     if (!address) {
       Alert.alert(
         'Not an address',
-        'A host name or IP address, with :port when not 443 (https:// is used when none is given; http:// on the LAN: its port, 47100 by default)',
+        'A host name or IP address, with :port when not 443 (https:// is used when none is given; http:// nearby: its port, 47100 by default)',
       );
       return;
     }
@@ -1145,9 +1145,7 @@ export function Libraries({
               {/* the servers Bonjour found, then ours not seen now (reached at their public addresses) and those typed
             with a LAN address: the section only when there are some */}
               {lanShown > 0 && (
-                <Text style={[styles.section, { color: p.dim }]}>
-                  LOCAL LAN
-                </Text>
+                <Text style={[styles.section, { color: p.dim }]}>NEARBY</Text>
               )}
               {lan &&
                 found.map(f => {

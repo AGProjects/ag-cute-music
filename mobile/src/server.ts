@@ -9,13 +9,13 @@
 //   GET /player/time      {now}: the followers' clock offset
 //   GET /player/live      ?from=<frame>: the levels of what plays, those known so far (levels.ts liveLevels)
 //   GET /player/podcasts  {dev, name, shows}: the podcasts subscribed to here, for another device to pick from
-//                         (LanPodcasts.tsx); 403 unless shared (Settings…: Share my podcasts on the LAN)
+//                         (LanPodcasts.tsx); 403 unless shared (Settings…: Share my podcasts nearby)
 //   GET /player/info      {sections}: what plays, in detail, for a follower's Info (playingInfo.ts)
 //   GET /queue/<library>/file?path=  a song of this queue, for the player it is handed over to (the phone's own,
 //                         a saved one: streamed from here by the native side; a LAN library's: from that library)
 //   GET /player/position  where it is in its song, for those playing along (together.ts): answered by the native side
 //                         (LeaderPosition.kt; its songs' names told here: leading), Android only
-//   POST /player/command  with "Follow the LAN players" on (this phone in the group): play/pause, next, previous,
+//   POST /player/command  with "Follow nearby players" on (this phone in the group): play/pause, next, previous,
 //                         seek, volume, mute, songs played or queued (refs), the queue's edits, output: a Sonos
 //                         room ("Sonos: <room>", the phone its remote) or '' (back to the phone)
 // The phone chooses its own outputs itself (Android's switcher, AirPlay): those are refused.
@@ -50,6 +50,8 @@ import { Action, showActions, updateActions } from './ActionSheet';
 import { localOutputActions, showOutputPicker } from './output';
 import { IconName } from './icons';
 import { ui } from './log';
+import { tellSearches } from './bonjour';
+import { lanAddress, offLan } from './network';
 import { foundLibrary } from './discovery';
 import { isLocal, localCopy } from './local';
 import { waitingNow } from './waiting';
@@ -130,7 +132,7 @@ const SEEK_JUMP = 1.0; // s off where it should be: a seek, told at once
 
 let running = false;
 let port = 0;
-let control = false; // "Follow the LAN players": this phone in the group, controlled by it
+let control = false; // "Follow nearby players": this phone in the group, controlled by it
 let seq = 0;
 let queueSeq = 0;
 let sentQueueSeq = 0;
@@ -375,7 +377,7 @@ const mimeOf = (rel: string) =>
 // This phone's player as the others reach it (its Wi-Fi address), null when not on a LAN or not serving
 export async function ownAddress(): Promise<string | null> {
   const net: any = await NetInfo.fetch();
-  const ip = net?.details?.ipAddress;
+  const ip = net?.details?.ipAddress || lanAddress(); // (behind a VPN: not told)
   return ip && port ? `http://${ip}:${port}` : null;
 }
 
@@ -454,7 +456,7 @@ export async function handoff(target: Player, output: string) {
   }
 }
 
-// Play on… (the menu): the device sheet (showDevices)
+// Output devices… (the menu): the device sheet (showDevices)
 export const chooseHandoff = () => showDevices();
 
 function reply(id: number, status: number, data: any) {
@@ -664,7 +666,7 @@ export async function playPlayed(
     showActions(
       ref.tags?.title || 'This song',
       [{ text: 'OK', onPress: () => {} }],
-      `Played on ${on}: not found on this phone nor in a library on the LAN`,
+      `Played on ${on}: not found on this phone nor in a nearby library`,
     );
     return;
   }
@@ -1207,41 +1209,93 @@ function watching() {
   }
 }
 
+// Bonjour's answer, or 'late' when it does not come
+const answered = <T>(promise: Promise<T>): Promise<T | 'late'> => {
+  let timer: ReturnType<typeof setTimeout>;
+  return Promise.race([
+    promise,
+    new Promise<'late'>(resolve => {
+      timer = setTimeout(() => resolve('late'), 10000);
+    }),
+  ]).finally(() => clearTimeout(timer));
+};
+
+// Announced one at a time, and told so once the system says it is (it may refuse, or change the name: taken); refused,
+// tried again
+let announcing: Promise<void> = Promise.resolve();
+let announceAgain: ReturnType<typeof setTimeout> | null = null;
 function announce() {
-  if (!zeroconf || !port) {
+  announcing = announcing.then(announceNow);
+}
+
+async function announceNow() {
+  const bonjour = zeroconf;
+  if (!bonjour || !port) {
     return;
+  }
+  if (announceAgain) {
+    clearTimeout(announceAgain);
+    announceAgain = null;
   }
   const dev = phoneId();
   const name = `${deviceName()} (${dev})`;
   if (published) {
+    const before = published;
+    published = '';
     try {
-      zeroconf.unpublishService(published);
+      await answered(Promise.resolve(bonjour.unpublishService(before)));
     } catch {
       // (gone already)
     }
   }
+  if (zeroconf !== bonjour) {
+    return; // (stopped meanwhile)
+  }
+  const allowed = control;
   try {
-    zeroconf.publishService({
-      type: PLAYER_TYPE,
-      protocol: 'tcp',
-      domain: 'local.',
-      name,
-      port,
-      txt: {
-        dev,
-        name: deviceName(),
-        control: control ? '1' : '0',
-        version: 'mobile',
-      },
-    } as any);
-    published = name;
+    const told: any = await answered(
+      Promise.resolve(
+        bonjour.publishService({
+          type: PLAYER_TYPE,
+          protocol: 'tcp',
+          domain: 'local.',
+          name,
+          port,
+          txt: {
+            dev,
+            name: deviceName(),
+            control: allowed ? '1' : '0',
+            version: 'mobile',
+          },
+        } as any),
+      ),
+    );
+    const as = told?.name || name;
+    if (zeroconf !== bonjour) {
+      Promise.resolve(bonjour.unpublishService(as)).catch(() => {});
+      return;
+    }
+    published = as;
+    if (told === 'late') {
+      console.warn(
+        `[server] Bonjour: "${name}" (_${PLAYER_TYPE}._tcp) not confirmed as announced in 10 s: others may not see this player`,
+      );
+      return;
+    }
     console.log(
-      `[server] player announced, port ${port}, control from the LAN ${
-        control ? 'allowed' : 'not allowed'
-      }`,
+      `[server] player announced as "${as}" (_${PLAYER_TYPE}._tcp), ${
+        (await ownAddress()) || `port ${port}, no address`
+      }, control from the LAN ${allowed ? 'allowed' : 'not allowed'}`,
     );
   } catch (e: any) {
-    console.warn(`[server] cannot announce the player: ${e?.message || e}`);
+    console.warn(
+      `[server] cannot announce the player: ${
+        e?.message || e
+      }: others do not see it; again in 10 s`,
+    );
+    if (zeroconf === bonjour) {
+      announceAgain = setTimeout(announce, 10000);
+    }
   }
 }
 
@@ -1374,12 +1428,12 @@ export function stopServer() {
     poll = null;
   }
   streams.clear();
+  if (announceAgain) {
+    clearTimeout(announceAgain);
+    announceAgain = null;
+  }
   if (zeroconf && published) {
-    try {
-      zeroconf.unpublishService(published);
-    } catch {
-      // (gone)
-    }
+    Promise.resolve(zeroconf.unpublishService(published)).catch(() => {}); // (gone)
   }
   published = '';
   zeroconf = null;
@@ -1388,7 +1442,7 @@ export function stopServer() {
   console.log('[server] player service stopped');
 }
 
-// The devices and their outputs (the OUTPUT button, Play on…): a section per device, its outputs under it, the
+// The devices and their outputs (the OUTPUT button, Output devices…): a section per device, its outputs under it, the
 // one in use ticked, the device playing named so; the Sonos rooms once, in a section of their own (the rooms this
 // phone finds, and those the players list): chosen, the player playing now plays there (this phone: it is the
 // room's remote, sonos.ts; the player followed: its output).
@@ -1410,13 +1464,16 @@ const KIND_ICONS: Record<string, IconName> = {
 const lastStates = new Map<string, any>(); // dev: its /player/state as last read (null: not reachable)
 
 export async function showDevices() {
+  tellSearches();
   const list = foundPlayers();
   const known = list.map(player => ({
     player,
     state: lastStates.has(player.dev) ? lastStates.get(player.dev) : undefined,
   }));
   const first = await devicesSheet(known, sonosRooms());
-  showActions('Devices', first.actions, first.message, { collapsible: true });
+  showActions('Output devices', first.actions, first.message, {
+    collapsible: true,
+  });
   const read = await Promise.all(
     list.map(async player => {
       try {
@@ -1438,7 +1495,7 @@ export async function showDevices() {
   );
   const rooms = await freshRooms();
   const fresh = await devicesSheet(read, rooms);
-  updateActions('Devices', fresh.actions, fresh.message, {
+  updateActions('Output devices', fresh.actions, fresh.message, {
     collapsible: true,
   });
 }
@@ -1460,7 +1517,7 @@ async function devicesSheet(
   const actions: Action[] = [];
   if (list.length) {
     actions.push({
-      text: 'Play together…',
+      text: 'Multiple rooms…',
       icon: 'speaker',
       onPress: showTogether,
     });
@@ -1534,7 +1591,7 @@ async function devicesSheet(
             showActions(
               player.name,
               [{ text: 'OK', onPress: () => {} }],
-              'It does not allow control from the LAN',
+              'It does not allow control by nearby devices',
             );
           } else if (playing) {
             toFollowed('output', { output: name });
@@ -1673,6 +1730,6 @@ async function devicesSheet(
     message:
       read.some(r => r.state !== null) || roomNames.length
         ? undefined
-        : 'No other player on the LAN',
+        : offLan() || 'No other player nearby',
   };
 }
