@@ -1,5 +1,6 @@
 // A touch on what plays (the play bar's title and artist): a sheet from the bottom with the song's cover and four
-// tiles — Artist, Album, Year, Song — each opening the browser on it (Browser: reveal), opened and scrolled to.
+// tiles — Artist, Album, Year, Song — each opening the browser on it (Browser: reveal), opened and scrolled to. A
+// podcast's: Podcast (its artist and album are one, the show), Date and Episode, opening the Podcasts tab on it.
 
 import React, { useEffect, useRef, useState } from 'react';
 import {
@@ -64,12 +65,31 @@ export function NowPlayingMenu({
   if (!t) {
     return null;
   }
-  const tiles: [RevealWhat, IconName, string, string][] = [
-    ['artist', 'artist', 'Artist', albumArtist(t)],
-    ['album', 'disc', 'Album', t.album || 'Unknown album'],
-    ['year', 'calendar', 'Year', t.year ? String(t.year) : 'Unknown year'],
-    ['song', 'note', 'Song', displayTitle(t)],
-  ];
+  const podcast = !!t.podcast;
+  const open = browsable || podcast; // (the Podcasts tab has it, whatever library is shown)
+  const tiles: [RevealWhat, IconName, string, string][] = podcast
+    ? [
+        ['album', 'disc', 'Podcast', t.album || t.artist || 'Podcast'],
+        [
+          'year',
+          'calendar',
+          'Date',
+          t.published
+            ? new Date(t.published).toLocaleDateString(undefined, {
+                day: 'numeric',
+                month: 'long',
+                year: 'numeric',
+              })
+            : 'Unknown date',
+        ],
+        ['song', 'note', 'Episode', displayTitle(t)],
+      ]
+    : [
+        ['artist', 'artist', 'Artist', albumArtist(t)],
+        ['album', 'disc', 'Album', t.album || 'Unknown album'],
+        ['year', 'calendar', 'Year', t.year ? String(t.year) : 'Unknown year'],
+        ['song', 'note', 'Song', displayTitle(t)],
+      ];
 
   return (
     <Modal
@@ -122,12 +142,12 @@ export function NowPlayingMenu({
                 style={[styles.subtitle, { color: p.visualDim }]}
               >
                 {[t.artist || albumArtist(t), t.album]
-                  .filter(Boolean)
+                  .filter((name, i, all) => name && all.indexOf(name) === i)
                   .join(' · ')}
               </Text>
             </View>
           </View>
-          {!browsable && (
+          {!open && (
             <Text style={[styles.note, { color: p.visualDim }]}>
               Playing from another library: choose it in Libraries… to browse
             </Text>
@@ -136,14 +156,15 @@ export function NowPlayingMenu({
             {tiles.map(([what, icon, label, value]) => (
               <Pressable
                 key={what}
-                disabled={!browsable}
+                disabled={!open}
                 accessibilityLabel={`Show ${label.toLowerCase()} ${value}`}
                 onPress={() => onChoose(what, t)}
                 style={({ pressed }) => [
                   styles.tile,
+                  podcast && what === 'song' && styles.wide,
                   {
                     backgroundColor: pressed ? p.visualSoftOn : p.visualSoft,
-                    opacity: browsable ? 1 : 0.4,
+                    opacity: open ? 1 : 0.4,
                     transform: [{ scale: pressed ? 0.97 : 1 }],
                   },
                 ]}
@@ -212,6 +233,7 @@ const styles = StyleSheet.create({
     padding: 14,
     marginBottom: 10,
   },
+  wide: { width: '100%' }, // (a third tile: the whole row, its title is long)
   tileTop: {
     flexDirection: 'row',
     justifyContent: 'space-between',

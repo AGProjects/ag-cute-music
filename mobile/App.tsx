@@ -1452,8 +1452,13 @@ function Main() {
               browsable={!!library && active?.library === library.address}
               onReveal={(what, track) => {
                 ui('reveal', `${what}: ${track.rel}`);
-                setReveal({ what, track, seq: Date.now() });
-                setTab('library');
+                if (track.podcast) {
+                  setEpisode({ track, seq: Date.now() });
+                  setTab('podcasts');
+                } else {
+                  setReveal({ what, track, seq: Date.now() });
+                  setTab('library');
+                }
                 setView('browser');
               }}
               active={!picking}
