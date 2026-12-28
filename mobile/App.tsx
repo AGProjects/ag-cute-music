@@ -1,7 +1,7 @@
 /**
  * AG CuteMusic for phones and tablets: plays the phone's own music (a folder, Music/ at first), or as an
  * option the music of an AG CuteMusic sharing its library on the LAN (found by Bonjour, or by address). The player: in portrait the desktop's docked column (cover, VU meter,
- * lyrics, play bar), in landscape its Amplifier view; the browser view to find a song, back to the player from
+ * lyrics, play bar), in landscape its Amplifier view or the same column side by side, as chosen last; the browser view to find a song, back to the player from
  * its play bar.
  *
  * @format
@@ -266,6 +266,18 @@ function Main() {
     () => ui('orientation', landscape ? 'landscape' : 'portrait'),
     [landscape],
   );
+  // the player in landscape: the Amplifier, or the song's view as in portrait (Docked.tsx, side by side), as chosen
+  // there last by their buttons, not by turning the device (one used in landscape only: a Cosmo Communicator);
+  // null: not read yet
+  const [ampChosen, setAmpChosen] = useState<boolean | null>(null);
+  useEffect(() => {
+    settings.get('view/landscape_amp', true).then(setAmpChosen);
+  }, []);
+  const chooseAmp = (on: boolean) => {
+    ui('landscape view', on ? 'amplifier' : 'song');
+    setAmpChosen(on);
+    settings.set('view/landscape_amp', on);
+  };
 
   const lan = useLan();
   const lanDisabled = useLanTrouble() !== null; // (LanNotice): Settings… without what is for the LAN
@@ -615,6 +627,23 @@ function Main() {
     );
     return () => subscription.remove();
   }, [picking]);
+
+  // the player in landscape: Android's back (the bars hidden by the Amplifier, a keyboard's Esc) to the browser
+  const covered = recorderOpen || infoOpen || settingsOpen || picking;
+  useEffect(() => {
+    if (view !== 'player' || !landscape || covered) {
+      return;
+    }
+    const subscription = BackHandler.addEventListener(
+      'hardwareBackPress',
+      () => {
+        ui('browser', 'back');
+        setView('browser');
+        return true;
+      },
+    );
+    return () => subscription.remove();
+  }, [view, landscape, covered]);
 
   // (the browser: the top level, Android's back leaves the app there as anywhere else's top level)
 
@@ -1085,6 +1114,30 @@ function Main() {
     />
   );
 
+  // the library shown (its libraries chosen of a server sharing several): a tap, the Libraries view; a line of its
+  // own under the tabs, in landscape on theirs
+  const libraryLine = tab === 'library' && !!libraryLabel && (
+    <Pressable
+      onPress={() => {
+        ui('libraries', 'from the browser');
+        setPicking(true);
+      }}
+      style={[
+        styles.libraryLine,
+        landscape ? styles.libraryBeside : { borderBottomColor: palette.line },
+      ]}
+      accessibilityRole="button"
+      accessibilityLabel={`Library: ${libraryLabel}`}
+    >
+      <Text
+        numberOfLines={1}
+        style={[styles.libraryName, { color: palette.dim }]}
+      >
+        {libraryLabel}
+      </Text>
+      <Text style={{ color: palette.dim }}>›</Text>
+    </Pressable>
+  );
   const browserSide = (
     <View style={{ flex: 1, backgroundColor: palette.window }}>
       <View style={[styles.tabs, { borderBottomColor: palette.line }]}>
@@ -1117,30 +1170,11 @@ function Main() {
             </Text>
           </Pressable>
         ))}
-        <View style={styles.flex} />
+        {(landscape && libraryLine) || <View style={styles.flex} />}
         {/* (the browser: the top level, no ‹; the song playing: a tap on the play bar below) */}
         <MenuButton color={palette.text} />
       </View>
-      {/* the library shown (its libraries chosen of a server sharing several): a tap, the Libraries view */}
-      {tab === 'library' && !!libraryLabel && (
-        <Pressable
-          onPress={() => {
-            ui('libraries', 'from the browser');
-            setPicking(true);
-          }}
-          style={[styles.libraryLine, { borderBottomColor: palette.line }]}
-          accessibilityRole="button"
-          accessibilityLabel={`Library: ${libraryLabel}`}
-        >
-          <Text
-            numberOfLines={1}
-            style={[styles.libraryName, { color: palette.dim }]}
-          >
-            {libraryLabel}
-          </Text>
-          <Text style={{ color: palette.dim }}>›</Text>
-        </Pressable>
-      )}
+      {!landscape && libraryLine}
       {tab === 'podcasts' ? (
         <PodcastsView
           playingRel={active?.library === PODCASTS ? active.rel : undefined}
@@ -1440,15 +1474,18 @@ function Main() {
           // Libraries…: a view of its own, in place of the player or the browser (as in AG CutePhotos)
           libraries
         ) : player ? (
-          landscape ? (
+          landscape && ampChosen === null ? null : landscape && ampChosen ? (
             <Amp
               onBrowse={() => setView('browser')}
+              onSong={() => chooseAmp(false)}
               onLibraries={() => setPicking(true)}
               active={!picking}
             />
           ) : (
             <Docked
               onBrowse={() => setView('browser')}
+              landscape={landscape}
+              onAmp={landscape ? () => chooseAmp(true) : undefined}
               browsable={!!library && active?.library === library.address}
               onReveal={(what, track) => {
                 ui('reveal', `${what}: ${track.rel}`);
@@ -1596,6 +1633,7 @@ const styles = StyleSheet.create({
     paddingVertical: 6,
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
+  libraryBeside: { flex: 1, marginLeft: 8, borderBottomWidth: 0 },
   libraryName: { flex: 1, fontSize: 13 },
   flex: { flex: 1 },
   nameField: {

@@ -19,6 +19,7 @@ import {
   Text,
   TextInput,
   View,
+  useWindowDimensions,
 } from 'react-native';
 
 import { showActions } from './ActionSheet';
@@ -164,6 +165,8 @@ export function PodcastsView({
   reveal?: ShowEpisode; // the episode to show (the player's menu), seq: once each
 }) {
   const p = usePalette();
+  const { width, height } = useWindowDimensions();
+  const beside = width > height; // landscape
   usePodcasts();
   const { playing } = useNowPlaying();
   const waiting = useWaiting();
@@ -795,6 +798,24 @@ export function PodcastsView({
     );
   };
 
+  // how many shows, and Find nearby…: a line under the list, in landscape beside the search
+  const count = mineCount
+    ? `${mineCount} show${mineCount === 1 ? '' : 's'}`
+    : '';
+  const nearby = !lanDisabled && (
+    <Pressable
+      onPress={() => {
+        ui('podcasts', 'find on the LAN');
+        setLan(true);
+      }}
+      hitSlop={6}
+      style={[styles.button, { backgroundColor: p.button }]}
+      accessibilityRole="button"
+    >
+      <Text style={{ color: p.text, fontSize: 13 }}>Find nearby…</Text>
+    </Pressable>
+  );
+
   return (
     <View style={[styles.flex, { backgroundColor: p.window }]}>
       <View style={styles.top}>
@@ -854,6 +875,10 @@ export function PodcastsView({
           >
             <Text style={{ color: p.text, fontSize: 13 }}>Collapse</Text>
           </Pressable>
+        )}
+        {!found && beside && nearby}
+        {!found && beside && !!count && (
+          <Text style={[styles.count, { color: p.dim }]}>{count}</Text>
         )}
       </View>
       {!!status && (
@@ -923,24 +948,12 @@ export function PodcastsView({
           )
         }
       />
-      {!found && (
+      {!found && !beside && (
         <View style={[styles.foot, { borderTopColor: p.line }]}>
           <Text style={[styles.flex, { color: p.dim, fontSize: 13 }]}>
-            {mineCount ? `${mineCount} show${mineCount === 1 ? '' : 's'}` : ''}
+            {count}
           </Text>
-          {!lanDisabled && (
-            <Pressable
-              onPress={() => {
-                ui('podcasts', 'find on the LAN');
-                setLan(true);
-              }}
-              hitSlop={6}
-              style={[styles.button, { backgroundColor: p.button }]}
-              accessibilityRole="button"
-            >
-              <Text style={{ color: p.text, fontSize: 13 }}>Find nearby…</Text>
-            </Pressable>
-          )}
+          {nearby}
         </View>
       )}
     </View>
@@ -991,6 +1004,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 10,
     paddingVertical: 7,
   },
+  count: { fontSize: 13, marginLeft: 10 },
   back: { marginLeft: 0, marginRight: 8 },
   status: {
     flexDirection: 'row',

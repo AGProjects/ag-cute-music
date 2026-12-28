@@ -1,6 +1,7 @@
 // Portrait: two views stacked over the play bar fixed at the bottom — the cover on top; under it the VU meter
 // (its style by the pills over it, or a tap on it) with the lyrics. The play bar's left button: the browser, to
-// find a song; its right one: where the music comes from.
+// find a song; its right one: where the music comes from. Landscape: the same in a row, the two views side by side,
+// the top bar and the play bar in a column at their right, with a button to the Amplifier (Amp.tsx).
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -32,6 +33,7 @@ import {
 } from './settings';
 import { KnobApplet } from './KnobApplet';
 import { usePalette } from './theme';
+import { IconButton } from './ui';
 import { Transport } from './Transport';
 import { RevealWhat } from './NowPlayingMenu';
 import { LevelsInfo, VUMeter, VUStyle, VU_STYLES } from './VUMeter';
@@ -126,8 +128,12 @@ export function Docked({
   library,
   onReveal,
   browsable,
+  landscape = false,
+  onAmp,
 }: {
   onBrowse: () => void;
+  landscape?: boolean;
+  onAmp?: () => void; // the Amplifier in place of this view
   onReveal?: (what: RevealWhat, track: Track) => void;
   browsable?: boolean;
   active: boolean;
@@ -226,21 +232,25 @@ export function Docked({
       ][0],
     );
 
-  const width = stack.width;
-  const half = Math.max(0, stack.height / shown.length);
+  // each view's room: one above the other, in landscape side by side
+  const roomW = landscape ? stack.width / shown.length : stack.width;
+  const roomH = landscape ? stack.height : stack.height / shown.length;
 
   const pane = (which: Pane) => {
     if (which === 'cover') {
       return (
         <View
           key="cover"
-          style={[styles.centre, { height: half, paddingTop: 10 }]}
+          style={[
+            styles.centre,
+            { width: roomW, height: roomH, paddingTop: landscape ? 0 : 10 },
+          ]}
         >
           <Pressable onPress={rotate} accessibilityLabel="Next views">
             <Cover
               library={libraryOf(track)}
               rel={track?.rel}
-              size={Math.max(0, Math.min(width, half - 18) * 0.95)}
+              size={Math.max(0, Math.min(roomW, roomH - 18) * 0.95)}
               artist={track?.source?.artist || track?.artist}
               album={track?.source?.album}
               radius={6}
@@ -253,10 +263,13 @@ export function Docked({
       return (
         <View
           key="knob"
-          style={[styles.centre, { height: half, paddingTop: 10 }]}
+          style={[
+            styles.centre,
+            { width: roomW, height: roomH, paddingTop: landscape ? 0 : 10 },
+          ]}
         >
           <KnobApplet
-            size={Math.max(0, Math.min(width, half - 18) * 0.95)}
+            size={Math.max(0, Math.min(roomW, roomH - 18) * 0.95)}
             onPress={rotate}
           />
         </View>
@@ -264,11 +277,11 @@ export function Docked({
     }
     if (which === 'vu') {
       return (
-        <View key="vu" style={{ height: half }}>
+        <View key="vu" style={{ width: roomW, height: roomH }}>
           <VUMeter
             style={style}
-            width={width}
-            height={half}
+            width={roomW}
+            height={roomH}
             meter={meter}
             onPress={rotate}
             unlit={unlit}
@@ -296,46 +309,59 @@ export function Docked({
       );
     }
     return (
-      <View key="lyrics" style={[styles.centre, { height: half }]}>
+      <View
+        key="lyrics"
+        style={[styles.centre, { width: roomW, height: roomH }]}
+      >
         <View style={{ alignSelf: 'stretch' }}>
-          <LyricsStrip track={track} found={lyrics} height={half} />
+          <LyricsStrip track={track} found={lyrics} height={roomH} />
         </View>
       </View>
     );
   };
 
-  return (
-    <View style={[styles.column, { backgroundColor: p.visual }]}>
-      {/* the top bar: back to the browser (the top level), the app's name, the library under it (as AG
-          CutePhotos'), the menu */}
-      <View style={styles.bar}>
-        <Pressable
-          onPress={() => {
-            ui('browser', 'back');
-            onBrowse();
-          }}
-          hitSlop={10}
-          style={styles.back}
-          accessibilityRole="button"
-          accessibilityLabel="Back to the library"
-        >
-          <Icon name="back" size={22} color={p.visualText} />
-        </Pressable>
-        <Image source={require('./assets/icon.png')} style={styles.logo} />
-        <AppTitle
-          name="AG CuteMusic"
-          library={library}
+  // the top bar: back to the browser (the top level), the app's name, the library under it (as AG CutePhotos'), in
+  // landscape the Amplifier's button, the menu
+  const bar = (
+    <View style={styles.bar}>
+      <Pressable
+        onPress={() => {
+          ui('browser', 'back');
+          onBrowse();
+        }}
+        hitSlop={10}
+        style={styles.back}
+        accessibilityRole="button"
+        accessibilityLabel="Back to the library"
+      >
+        <Icon name="back" size={22} color={p.visualText} />
+      </Pressable>
+      <Image source={require('./assets/icon.png')} style={styles.logo} />
+      <AppTitle
+        name="AG CuteMusic"
+        library={library}
+        color={p.visualText}
+        dim={p.visualDim}
+      />
+      {onAmp && (
+        <IconButton
+          name="meter"
+          label="Amplifier"
+          onPress={onAmp}
           color={p.visualText}
-          dim={p.visualDim}
         />
-        <MenuButton color={p.visualDim} />
-      </View>
+      )}
+      <MenuButton color={p.visualDim} />
+    </View>
+  );
+  const views = (
+    <>
       <View
-        style={styles.flex}
+        style={[styles.flex, landscape && styles.beside]}
         onLayout={e => setStack(e.nativeEvent.layout)}
         {...pan.panHandlers}
       >
-        {width > 0 && shown.map(pane)}
+        {stack.width > 0 && shown.map(pane)}
       </View>
       {/* the cover (or the knob) and the VU meter shown, the lyrics not: the line sung, under them (Settings…) */}
       {lyricsLine &&
@@ -344,19 +370,44 @@ export function Docked({
         shown.includes('vu') && (
           <LyricsStrip track={track} found={lyrics} lines={1} before={0} soft />
         )}
-      <Transport
-        left={['browse', 'Browser', onBrowse]}
-        output
-        knob={shown.includes('knob')}
-        onReveal={onReveal}
-        browsable={browsable}
-      />
+    </>
+  );
+  const transport = (
+    <Transport
+      left={['browse', 'Browser', onBrowse]}
+      output
+      knob={shown.includes('knob')}
+      onReveal={onReveal}
+      browsable={browsable}
+    />
+  );
+  if (landscape) {
+    return (
+      <View
+        style={[styles.column, styles.beside, { backgroundColor: p.visual }]}
+      >
+        <View style={styles.flex}>{views}</View>
+        <View style={styles.controls}>
+          {bar}
+          <View style={styles.controlsBody}>{transport}</View>
+        </View>
+      </View>
+    );
+  }
+  return (
+    <View style={[styles.column, { backgroundColor: p.visual }]}>
+      {bar}
+      {views}
+      {transport}
     </View>
   );
 }
 
 const styles = StyleSheet.create({
   column: { flex: 1 },
+  beside: { flexDirection: 'row' },
+  controls: { width: '38%', minWidth: 280, maxWidth: 400 },
+  controlsBody: { flex: 1, justifyContent: 'center' },
   bar: {
     flexDirection: 'row',
     alignItems: 'center',

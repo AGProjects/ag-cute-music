@@ -7,6 +7,7 @@ import {
   StyleSheet,
   Text,
   View,
+  useWindowDimensions,
 } from 'react-native';
 import { useNowPlaying, useNowProgress, useNowTrack } from './now';
 
@@ -20,6 +21,8 @@ import { IconButton } from './ui';
 
 export function MiniBar({ onOpen }: { onOpen: () => void }) {
   const p = usePalette();
+  const { width, height } = useWindowDimensions();
+  const low = width > height; // landscape: a lower bar, the room to the list
   const track = useNowTrack() as QueuedTrack | undefined;
   const { playing } = useNowPlaying();
   const { position, duration } = useNowProgress(1000);
@@ -34,7 +37,7 @@ export function MiniBar({ onOpen }: { onOpen: () => void }) {
       />
       <Pressable
         onPress={onOpen}
-        style={[styles.bar, { backgroundColor: p.visual }]}
+        style={[styles.bar, low && styles.low, { backgroundColor: p.visual }]}
       >
         <View
           style={[
@@ -45,7 +48,11 @@ export function MiniBar({ onOpen }: { onOpen: () => void }) {
             },
           ]}
         />
-        <Cover library={libraryOf(track)} rel={track?.rel} size={44} />
+        <Cover
+          library={libraryOf(track)}
+          rel={track?.rel}
+          size={low ? 34 : 44}
+        />
         <View style={styles.words}>
           <Text
             numberOfLines={1}
@@ -88,6 +95,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 10,
     paddingVertical: 8,
   },
+  low: { paddingVertical: 3 },
   progress: { position: 'absolute', top: 0, left: 0, height: 2 },
   words: { flex: 1, marginHorizontal: 10 },
 });

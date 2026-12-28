@@ -11,6 +11,7 @@ import {
   Modal,
   Platform,
   Pressable,
+  ScrollView,
   StyleSheet,
   Text,
   View,
@@ -100,7 +101,7 @@ export function MenuButton({
   const [anchor, setAnchor] = useState<{ top: number; right: number } | null>(
     null,
   );
-  const { width } = useWindowDimensions();
+  const { width, height } = useWindowDimensions();
   const open = () => {
     onOpen?.();
     button.current?.measureInWindow(
@@ -158,51 +159,55 @@ export function MenuButton({
                 {
                   top: anchor.top,
                   right: anchor.right,
+                  // (landscape: more items than fit, scrolled)
+                  maxHeight: Math.max(120, height - anchor.top - 8),
                   backgroundColor: p.base,
                   borderColor: p.line,
                 },
               ]}
             >
-              {items.map(item => (
-                <React.Fragment key={item.text}>
-                  {item.separator && (
-                    <View
-                      style={[styles.separator, { backgroundColor: p.line }]}
-                    />
-                  )}
-                  {!!item.section && (
-                    <Text style={[styles.section, { color: p.dim }]}>
-                      {item.section.toUpperCase()}
-                    </Text>
-                  )}
-                  <Pressable
-                    onPress={() => choose(item.onPress)}
-                    style={({ pressed }) => [
-                      styles.item,
-                      item.checked !== undefined && styles.checkable,
-                      pressed && { backgroundColor: p.highlight },
-                    ]}
-                  >
-                    {item.checked !== undefined && (
-                      <Text style={[styles.check, { color: p.accent }]}>
-                        {item.checked ? '✓' : ''}
+              <ScrollView bounces={false}>
+                {items.map(item => (
+                  <React.Fragment key={item.text}>
+                    {item.separator && (
+                      <View
+                        style={[styles.separator, { backgroundColor: p.line }]}
+                      />
+                    )}
+                    {!!item.section && (
+                      <Text style={[styles.section, { color: p.dim }]}>
+                        {item.section.toUpperCase()}
                       </Text>
                     )}
-                    <Text
-                      numberOfLines={1}
-                      style={[styles.text, { color: p.text }]}
+                    <Pressable
+                      onPress={() => choose(item.onPress)}
+                      style={({ pressed }) => [
+                        styles.item,
+                        item.checked !== undefined && styles.checkable,
+                        pressed && { backgroundColor: p.highlight },
+                      ]}
                     >
-                      {item.text}
-                    </Text>
-                    {!!item.mark && (
-                      <Text style={[styles.mark, { color: p.accent }]}>
-                        {item.mark}
+                      {item.checked !== undefined && (
+                        <Text style={[styles.check, { color: p.accent }]}>
+                          {item.checked ? '✓' : ''}
+                        </Text>
+                      )}
+                      <Text
+                        numberOfLines={1}
+                        style={[styles.text, { color: p.text }]}
+                      >
+                        {item.text}
                       </Text>
-                    )}
-                    {item.dot && <View style={styles.itemDot} />}
-                  </Pressable>
-                </React.Fragment>
-              ))}
+                      {!!item.mark && (
+                        <Text style={[styles.mark, { color: p.accent }]}>
+                          {item.mark}
+                        </Text>
+                      )}
+                      {item.dot && <View style={styles.itemDot} />}
+                    </Pressable>
+                  </React.Fragment>
+                ))}
+              </ScrollView>
             </View>
           )}
         </Pressable>

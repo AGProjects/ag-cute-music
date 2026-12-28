@@ -11,7 +11,11 @@ from home) falls back to the phone's own music.
 
 - Portrait: the play bar fixed at the bottom, two views stacked over it: the cover on top, the VU meter (Bars,
   Needles, LEDs, Spectrum: the pills over it, or a tap on it) with the lyrics under it.
-- Landscape: the Amplifier view (amp.py): the VU meters with the ANALOG / LED BAR / SPECTRUM lever, VOLUME (the
+- Landscape: the Amplifier view, or the portrait's views side by side with the play bar at their right, switched by
+  buttons, not by turning the device (a phone used in landscape only, as the Cosmo Communicator): Library and Song
+  under the amplifier, the meter button at the top of the song's view; the one chosen last is kept. Android's back:
+  the library. The library: its filters in a column at the left of the list.
+- The Amplifier view (amp.py): the VU meters with the ANALOG / LED BAR / SPECTRUM lever, VOLUME (the
   player's volume) and MUTE. No BASS, TREBLE, BALANCE nor OUTPUT: the phone's player has none.
 - The browser view (the play bar's left button), to find a song: Year, Artist, Album, Folder as the desktop's
   tree, one level at a time; filter, genres, color markers; a song plays its group from it, a long press: Play,

@@ -11,6 +11,7 @@ import {
   StyleSheet,
   Text,
   View,
+  useWindowDimensions,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -39,6 +40,8 @@ export function NowPlayingMenu({
 }) {
   const p = usePalette();
   const insets = useSafeAreaInsets();
+  const { width, height } = useWindowDimensions();
+  const beside = width > height; // landscape: the tiles in one row
   const [shown, setShown] = useState(visible);
   const slide = useRef(new Animated.Value(0)).current;
 
@@ -107,6 +110,7 @@ export function NowPlayingMenu({
         <Animated.View
           style={[
             styles.sheet,
+            beside && styles.sheetWide,
             {
               backgroundColor: p.visual,
               paddingBottom: insets.bottom + 14,
@@ -162,6 +166,7 @@ export function NowPlayingMenu({
                 style={({ pressed }) => [
                   styles.tile,
                   podcast && what === 'song' && styles.wide,
+                  beside && styles.beside,
                   {
                     backgroundColor: pressed ? p.visualSoftOn : p.visualSoft,
                     opacity: open ? 1 : 0.4,
@@ -233,6 +238,9 @@ const styles = StyleSheet.create({
     padding: 14,
     marginBottom: 10,
   },
+  // landscape: the sheet wider, its tiles in one row
+  sheetWide: { maxWidth: 760 },
+  beside: { width: 'auto', flex: 1, marginHorizontal: 4 },
   wide: { width: '100%' }, // (a third tile: the whole row, its title is long)
   tileTop: {
     flexDirection: 'row',

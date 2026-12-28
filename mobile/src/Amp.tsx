@@ -103,12 +103,8 @@ function layout(w: number, h: number) {
     left: window.x, // as wide as the meters
     right: window.x + window.w,
   };
-  // the browser's and the libraries' buttons at the top right, after the model's name
-  const corner = {
-    y: h * 0.07,
-    size: h * 0.075,
-    xs: [w - h * 0.2, w - h * 0.09],
-  };
+  // the libraries' button at the top right, after the model's name
+  const corner = { x: w - h * 0.09, y: h * 0.07, size: h * 0.075 };
   return { lever, window, knob, mute, bar, corner };
 }
 
@@ -259,7 +255,7 @@ const Panel = memo(function Panel({
         AG Projects
       </SvgText>
       <SvgText
-        x={w - h * 0.27}
+        x={w - h * 0.16}
         y={h * 0.095}
         fontSize={h * 0.034}
         fill={colors.print}
@@ -651,10 +647,12 @@ function PlateSeek({
 
 export function Amp({
   onBrowse,
+  onSong,
   onLibraries,
   active,
 }: {
   onBrowse: () => void;
+  onSong: () => void; // the song's view (Docked.tsx) in place of the amplifier
   onLibraries: () => void;
   active: boolean;
 }) {
@@ -679,7 +677,7 @@ export function Amp({
       : `${follow.player.name}: ${followedOutput}`
     : label;
   // landscape is full screen: the status bar and Android's buttons hidden as long as the amplifier is shown
-  // (SystemBars.kt; a swipe from the edge shows them for a moment), back in portrait
+  // (SystemBars.kt; a swipe from the edge shows them for a moment), back when it is left
   useEffect(() => {
     NativeModules.SystemBars?.setImmersive(true);
     return () => NativeModules.SystemBars?.setImmersive(false);
@@ -898,30 +896,22 @@ export function Amp({
               h={h}
               colors={colors}
             />
-            {/* the browser (to find a song) and the libraries, top right */}
-            {(
-              [
-                ['browse', 'Browser', onBrowse],
-                ['lan', 'Libraries', onLibraries],
-              ] as [IconName, string, () => void][]
-            ).map(([icon, label, action], index) => (
-              <Pressable
-                key={icon}
-                accessibilityLabel={label}
-                onPress={() => {
-                  ui(label);
-                  action();
-                }}
-                hitSlop={10}
-                style={{
-                  position: 'absolute',
-                  left: L.corner.xs[index] - L.corner.size / 2,
-                  top: L.corner.y - L.corner.size / 2,
-                }}
-              >
-                <Icon name={icon} size={L.corner.size} color={colors.print} />
-              </Pressable>
-            ))}
+            {/* the libraries, top right */}
+            <Pressable
+              accessibilityLabel="Libraries"
+              onPress={() => {
+                ui('Libraries');
+                onLibraries();
+              }}
+              hitSlop={10}
+              style={{
+                position: 'absolute',
+                left: L.corner.x - L.corner.size / 2,
+                top: L.corner.y - L.corner.size / 2,
+              }}
+            >
+              <Icon name="lan" size={L.corner.size} color={colors.print} />
+            </Pressable>
           </View>
         )}
         {h > 60 && (
@@ -951,6 +941,49 @@ export function Amp({
               label="Next"
               onPress={next}
             />
+            {/* the views, at the row's left end: the library's browser, the song's view (with no turning of the
+                device) */}
+            <View style={[styles.views, { height: row }]}>
+              {(
+                [
+                  ['browse', 'Library', onBrowse],
+                  ['disc', 'Song', onSong],
+                ] as [IconName, string, () => void][]
+              ).map(([icon, text, action]) => (
+                <Pressable
+                  key={icon}
+                  accessibilityRole="button"
+                  accessibilityLabel={text}
+                  onPress={() => {
+                    ui('amp', text);
+                    action();
+                  }}
+                  hitSlop={{ top: 8, bottom: 8 }}
+                  style={({ pressed }) => [
+                    styles.viewButton,
+                    {
+                      borderColor: p.visualDim,
+                      opacity: pressed ? 0.5 : 1,
+                    },
+                  ]}
+                >
+                  <Icon
+                    name={icon}
+                    size={Math.max(16, row * 0.36)}
+                    color={p.visualText}
+                  />
+                  <Text
+                    style={{
+                      color: p.visualText,
+                      marginLeft: 6,
+                      fontSize: Math.max(12, row * 0.26),
+                    }}
+                  >
+                    {text}
+                  </Text>
+                </Pressable>
+              ))}
+            </View>
             {/* OUTPUT, at the row's right end, the output's name beside it */}
             <View style={[styles.output, { height: row }]}>
               {!!outputName && (
@@ -984,6 +1017,22 @@ export function Amp({
 }
 
 const styles = StyleSheet.create({
+  views: {
+    position: 'absolute',
+    left: 0,
+    top: 0,
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  viewButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    marginRight: 10,
+  },
   output: {
     position: 'absolute',
     right: 0,

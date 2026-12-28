@@ -13,6 +13,7 @@ import {
   Text,
   TextInput,
   View,
+  useWindowDimensions,
 } from 'react-native';
 
 import {
@@ -182,6 +183,8 @@ export function Browser({
   onTrash?: (tracks: Track[], title: string) => void;
 }) {
   const p = usePalette();
+  const { width, height } = useWindowDimensions();
+  const beside = width > height; // landscape
   const [mode, setMode] = useState<Mode>('artist');
   const [text, setText] = useState('');
   const [genres, setGenres] = useState<Set<string>>(new Set());
@@ -665,273 +668,315 @@ export function Browser({
     );
   };
 
-  return (
-    <View style={{ flex: 1, backgroundColor: p.window }}>
-      <View style={styles.top}>
-        <Segmented
-          items={MODES}
-          value={mode}
-          onChange={chooseMode}
-          style={{ flex: 1 }}
-        />
-      </View>
-      <View style={[styles.filterRow]}>
-        <View
-          style={[
-            styles.filter,
-            { backgroundColor: p.base, borderColor: p.line },
-          ]}
-        >
-          <Icon name="search" size={16} color={p.placeholder} />
-          <TextInput
-            value={text}
-            onChangeText={setText}
-            onEndEditing={() => ui('filter', text)}
-            placeholder="Filter"
-            placeholderTextColor={p.placeholder}
-            autoCorrect={false}
-            autoCapitalize="none"
-            clearButtonMode="while-editing"
-            style={[styles.input, { color: p.text }]}
-          />
-        </View>
-        <Pressable
-          onPress={() => {
-            ui('genres', showGenres ? 'closed' : 'open');
-            setShowGenres(!showGenres);
-          }}
-          style={[
-            styles.genresButton,
-            { backgroundColor: genres.size ? p.highlight : p.button },
-          ]}
-        >
-          <Text
-            style={{
-              color: genres.size ? p.highlightedText : p.text,
-              fontSize: 13,
-            }}
-          >
-            {genres.size ? `Genres (${genres.size})` : 'Genres'}
-          </Text>
-        </Pressable>
-        {(hasMemos || memosOnly) && (
+  // the list's text size: A− | A+, one control, as the lyrics' were
+  const sizes = (
+    <View
+      style={[
+        styles.foot,
+        beside ? styles.footBeside : { borderTopColor: p.line },
+      ]}
+    >
+      <View
+        style={[
+          styles.sizes,
+          { backgroundColor: p.button, borderColor: p.line },
+        ]}
+      >
+        {(
+          [
+            ['A−', -1, zoom <= SIZES[0]],
+            ['A+', 1, zoom >= SIZES[SIZES.length - 1]],
+          ] as [string, number, boolean][]
+        ).map(([label, step, end], i) => (
           <Pressable
-            onPress={() => {
-              ui('memos filter', memosOnly ? 'off' : 'on');
-              setMemosOnly(!memosOnly);
-            }}
-            style={[
-              styles.genresButton,
-              { backgroundColor: memosOnly ? p.highlight : p.button },
+            key={label}
+            hitSlop={4}
+            disabled={end}
+            accessibilityLabel={step > 0 ? 'Bigger text' : 'Smaller text'}
+            onPress={() => resize(step)}
+            style={({ pressed }) => [
+              styles.size,
+              i > 0 && {
+                borderLeftWidth: StyleSheet.hairlineWidth,
+                borderLeftColor: p.line,
+              },
+              pressed && { backgroundColor: p.highlight },
             ]}
-            accessibilityRole="button"
-            accessibilityState={{ selected: memosOnly }}
           >
             <Text
               style={{
-                color: memosOnly ? p.highlightedText : p.text,
+                color: end ? p.placeholder : p.text,
+                fontSize: 13,
+                fontWeight: '700',
+              }}
+            >
+              {label}
+            </Text>
+          </Pressable>
+        ))}
+      </View>
+    </View>
+  );
+
+  // what is over the list, in landscape in a column of its own at its left (scrolled when it does not fit)
+  return (
+    <View
+      style={[
+        styles.flex,
+        beside && styles.beside,
+        { backgroundColor: p.window },
+      ]}
+    >
+      <ScrollView
+        style={[
+          styles.controls,
+          beside && [styles.controlsBeside, { borderRightColor: p.line }],
+        ]}
+        scrollEnabled={beside}
+        keyboardShouldPersistTaps="handled"
+      >
+        <View style={styles.top}>
+          <Segmented
+            items={MODES}
+            value={mode}
+            onChange={chooseMode}
+            style={{ flex: 1 }}
+          />
+        </View>
+        <View style={[styles.filterRow, beside && styles.filterWrap]}>
+          <View
+            style={[
+              styles.filter,
+              beside && styles.filterBeside,
+              { backgroundColor: p.base, borderColor: p.line },
+            ]}
+          >
+            <Icon name="search" size={16} color={p.placeholder} />
+            <TextInput
+              value={text}
+              onChangeText={setText}
+              onEndEditing={() => ui('filter', text)}
+              placeholder="Filter"
+              placeholderTextColor={p.placeholder}
+              autoCorrect={false}
+              autoCapitalize="none"
+              clearButtonMode="while-editing"
+              style={[styles.input, { color: p.text }]}
+            />
+          </View>
+          <Pressable
+            onPress={() => {
+              ui('genres', showGenres ? 'closed' : 'open');
+              setShowGenres(!showGenres);
+            }}
+            style={[
+              styles.genresButton,
+              { backgroundColor: genres.size ? p.highlight : p.button },
+            ]}
+          >
+            <Text
+              style={{
+                color: genres.size ? p.highlightedText : p.text,
                 fontSize: 13,
               }}
             >
-              Memos
+              {genres.size ? `Genres (${genres.size})` : 'Genres'}
             </Text>
           </Pressable>
-        )}
-        {compiled.size > 0 && (
-          <Pressable
-            onPress={() =>
-              showActions(
-                'Compilations',
-                SHOWN.map(([s, label]) => ({
-                  text: label,
-                  checked: s === compilations,
-                  onPress: () => chooseCompilations(s),
-                })),
-              )
-            }
-            style={[
-              styles.genresButton,
-              {
-                backgroundColor: comps !== 'grouped' ? p.highlight : p.button,
-              },
-            ]}
-            accessibilityRole="button"
-            accessibilityLabel="Compilations"
-          >
-            <Icon
-              name="disc"
-              size={17}
-              color={comps !== 'grouped' ? p.highlightedText : p.text}
-            />
-          </Pressable>
-        )}
-      </View>
-      {showGenres && (
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          style={styles.chipsRow}
-          contentContainerStyle={styles.chips}
-        >
-          {genres.size > 0 && (
+          {(hasMemos || memosOnly) && (
             <Pressable
               onPress={() => {
-                ui('genres', 'all');
-                setGenres(new Set());
+                ui('memos filter', memosOnly ? 'off' : 'on');
+                setMemosOnly(!memosOnly);
               }}
-              style={[styles.chip, { borderColor: p.line }]}
-            >
-              <Text style={{ color: p.dim, fontSize: 13 }}>All</Text>
-            </Pressable>
-          )}
-          {allGenres.map(g => {
-            const on = genres.has(g);
-            return (
-              <Pressable
-                key={g}
-                onPress={() => {
-                  ui('genre', g);
-                  toggle(genres, g, setGenres);
-                }}
-                onLongPress={() => genreMenu(g)}
-                style={[
-                  styles.chip,
-                  {
-                    borderColor: on ? p.highlight : p.line,
-                    backgroundColor: on ? p.highlight : 'transparent',
-                  },
-                ]}
-              >
-                <Text
-                  style={{
-                    color: on ? p.highlightedText : p.text,
-                    fontSize: 13,
-                  }}
-                >
-                  {g}
-                </Text>
-              </Pressable>
-            );
-          })}
-        </ScrollView>
-      )}
-      {/* saving songs to the phone: how far, and a stop */}
-      {saving.total > 0 && (
-        <View
-          style={[
-            styles.saving,
-            { backgroundColor: p.alternate, borderBottomColor: p.line },
-          ]}
-        >
-          <Text numberOfLines={1} style={[styles.count, { color: p.text }]}>
-            Saving {saving.done + 1} / {saving.total} · {saving.title}
-          </Text>
-          <IconButton
-            name="close"
-            size={16}
-            onPress={stopSaving}
-            label="Stop saving"
-          />
-        </View>
-      )}
-      {/* the songs shown (all, or those the filter leaves): played, shuffled */}
-      <View style={[styles.crumbs, { borderBottomColor: p.line }]}>
-        <Text numberOfLines={1} style={[styles.count, { color: p.dim }]}>
-          {shown.length} songs{filtering ? ' match' : ''}
-        </Text>
-        <IconButton
-          name="play"
-          size={18}
-          onPress={() => playAll(false)}
-          label="Play all"
-        />
-        <IconButton
-          name="shuffle"
-          size={18}
-          onPress={() => playAll(true)}
-          label="Shuffle all"
-        />
-      </View>
-      <FlatList
-        ref={list}
-        data={rows}
-        extraData={zoom}
-        onScrollToIndexFailed={info => {
-          // not laid out yet (rows of their own heights): near it first, then to it
-          list.current?.scrollToOffset({
-            offset: info.averageItemLength * info.index,
-            animated: false,
-          });
-          setTimeout(
-            () =>
-              list.current?.scrollToIndex({
-                index: info.index,
-                viewPosition: 0.2,
-                animated: true,
-              }),
-            120,
-          );
-        }}
-        keyExtractor={row => row.id}
-        renderItem={renderItem}
-        keyboardShouldPersistTaps="handled"
-        initialNumToRender={30}
-        windowSize={11}
-        ListEmptyComponent={
-          <Text style={[styles.empty, { color: p.dim }]}>
-            {library.tracks.length
-              ? 'Nothing matches the filter'
-              : 'No songs in this library'}
-          </Text>
-        }
-      />
-      <View style={[styles.foot, { borderTopColor: p.line }]}>
-        {/* the list's text size: A− | A+, one control, as the lyrics' were */}
-        <View
-          style={[
-            styles.sizes,
-            { backgroundColor: p.button, borderColor: p.line },
-          ]}
-        >
-          {(
-            [
-              ['A−', -1, zoom <= SIZES[0]],
-              ['A+', 1, zoom >= SIZES[SIZES.length - 1]],
-            ] as [string, number, boolean][]
-          ).map(([label, step, end], i) => (
-            <Pressable
-              key={label}
-              hitSlop={4}
-              disabled={end}
-              accessibilityLabel={step > 0 ? 'Bigger text' : 'Smaller text'}
-              onPress={() => resize(step)}
-              style={({ pressed }) => [
-                styles.size,
-                i > 0 && {
-                  borderLeftWidth: StyleSheet.hairlineWidth,
-                  borderLeftColor: p.line,
-                },
-                pressed && { backgroundColor: p.highlight },
+              style={[
+                styles.genresButton,
+                { backgroundColor: memosOnly ? p.highlight : p.button },
               ]}
+              accessibilityRole="button"
+              accessibilityState={{ selected: memosOnly }}
             >
               <Text
                 style={{
-                  color: end ? p.placeholder : p.text,
+                  color: memosOnly ? p.highlightedText : p.text,
                   fontSize: 13,
-                  fontWeight: '700',
                 }}
               >
-                {label}
+                Memos
               </Text>
             </Pressable>
-          ))}
+          )}
+          {compiled.size > 0 && (
+            <Pressable
+              onPress={() =>
+                showActions(
+                  'Compilations',
+                  SHOWN.map(([s, label]) => ({
+                    text: label,
+                    checked: s === compilations,
+                    onPress: () => chooseCompilations(s),
+                  })),
+                )
+              }
+              style={[
+                styles.genresButton,
+                {
+                  backgroundColor: comps !== 'grouped' ? p.highlight : p.button,
+                },
+              ]}
+              accessibilityRole="button"
+              accessibilityLabel="Compilations"
+            >
+              <Icon
+                name="disc"
+                size={17}
+                color={comps !== 'grouped' ? p.highlightedText : p.text}
+              />
+            </Pressable>
+          )}
         </View>
+        {showGenres && (
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            style={styles.chipsRow}
+            contentContainerStyle={styles.chips}
+          >
+            {genres.size > 0 && (
+              <Pressable
+                onPress={() => {
+                  ui('genres', 'all');
+                  setGenres(new Set());
+                }}
+                style={[styles.chip, { borderColor: p.line }]}
+              >
+                <Text style={{ color: p.dim, fontSize: 13 }}>All</Text>
+              </Pressable>
+            )}
+            {allGenres.map(g => {
+              const on = genres.has(g);
+              return (
+                <Pressable
+                  key={g}
+                  onPress={() => {
+                    ui('genre', g);
+                    toggle(genres, g, setGenres);
+                  }}
+                  onLongPress={() => genreMenu(g)}
+                  style={[
+                    styles.chip,
+                    {
+                      borderColor: on ? p.highlight : p.line,
+                      backgroundColor: on ? p.highlight : 'transparent',
+                    },
+                  ]}
+                >
+                  <Text
+                    style={{
+                      color: on ? p.highlightedText : p.text,
+                      fontSize: 13,
+                    }}
+                  >
+                    {g}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </ScrollView>
+        )}
+        {/* saving songs to the phone: how far, and a stop */}
+        {saving.total > 0 && (
+          <View
+            style={[
+              styles.saving,
+              { backgroundColor: p.alternate, borderBottomColor: p.line },
+            ]}
+          >
+            <Text numberOfLines={1} style={[styles.count, { color: p.text }]}>
+              Saving {saving.done + 1} / {saving.total} · {saving.title}
+            </Text>
+            <IconButton
+              name="close"
+              size={16}
+              onPress={stopSaving}
+              label="Stop saving"
+            />
+          </View>
+        )}
+        {/* the songs shown (all, or those the filter leaves): played, shuffled */}
+        <View style={[styles.crumbs, { borderBottomColor: p.line }]}>
+          <Text numberOfLines={1} style={[styles.count, { color: p.dim }]}>
+            {shown.length} songs{filtering ? ' match' : ''}
+          </Text>
+          <IconButton
+            name="play"
+            size={18}
+            onPress={() => playAll(false)}
+            label="Play all"
+          />
+          <IconButton
+            name="shuffle"
+            size={18}
+            onPress={() => playAll(true)}
+            label="Shuffle all"
+          />
+        </View>
+        {beside && sizes}
+      </ScrollView>
+      <View style={styles.flex}>
+        <FlatList
+          ref={list}
+          data={rows}
+          extraData={zoom}
+          onScrollToIndexFailed={info => {
+            // not laid out yet (rows of their own heights): near it first, then to it
+            list.current?.scrollToOffset({
+              offset: info.averageItemLength * info.index,
+              animated: false,
+            });
+            setTimeout(
+              () =>
+                list.current?.scrollToIndex({
+                  index: info.index,
+                  viewPosition: 0.2,
+                  animated: true,
+                }),
+              120,
+            );
+          }}
+          keyExtractor={row => row.id}
+          renderItem={renderItem}
+          keyboardShouldPersistTaps="handled"
+          initialNumToRender={30}
+          windowSize={11}
+          ListEmptyComponent={
+            <Text style={[styles.empty, { color: p.dim }]}>
+              {library.tracks.length
+                ? 'Nothing matches the filter'
+                : 'No songs in this library'}
+            </Text>
+          }
+        />
+        {!beside && sizes}
       </View>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
+  flex: { flex: 1 },
+  beside: { flexDirection: 'row' },
+  controls: { flexGrow: 0, flexShrink: 0 },
+  controlsBeside: {
+    width: '36%',
+    minWidth: 250,
+    maxWidth: 360,
+    borderRightWidth: StyleSheet.hairlineWidth,
+  },
+  // (the filter on a line of its own, its buttons under it)
+  filterWrap: { flexWrap: 'wrap', rowGap: 8, paddingLeft: 2 },
+  filterBeside: { flexBasis: '100%', marginLeft: 8 },
+  footBeside: { borderTopWidth: 0 },
   top: { flexDirection: 'row', paddingHorizontal: 10, paddingTop: 8 },
   filterRow: {
     flexDirection: 'row',
