@@ -23,7 +23,8 @@ class MainActivity : ReactActivity() {
     SharedAudioModule.received(this, intent)
   }
 
-  // the volume keys, while the music plays elsewhere (a player followed, a Sonos room): its volume (AudioOutput.kt)
+  // the volume keys, while the music plays elsewhere (a player followed, a Sonos room): its volume (AudioOutput.kt);
+  // a keyboard's space: pause or resume (App.tsx SpaceKey), not a press of the view focused; typed as usual in a field
   override fun dispatchKeyEvent(event: KeyEvent): Boolean {
     val direction = when (event.keyCode) {
       KeyEvent.KEYCODE_VOLUME_UP -> 1
@@ -32,6 +33,13 @@ class MainActivity : ReactActivity() {
     }
     if (direction != 0 && AudioOutputModule.volumeKey(event.action == KeyEvent.ACTION_DOWN, direction)) {
       return true
+    }
+    if (event.keyCode == KeyEvent.KEYCODE_SPACE && event.hasNoModifiers() &&
+        currentFocus?.onCheckIsTextEditor() != true) {
+      // (held down: once; its release kept too)
+      if (event.action != KeyEvent.ACTION_DOWN || event.repeatCount > 0 || AudioOutputModule.spaceKey()) {
+        return true
+      }
     }
     return super.dispatchKeyEvent(event)
   }

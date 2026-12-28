@@ -299,6 +299,17 @@ class AudioOutputModule(context: ReactApplicationContext) : ReactContextBaseJava
         return true
     }
 
+    // A keyboard's space (MainActivity), told to JS (SpaceKey)
+    private fun spaceKey(): Boolean {
+        if (!reactApplicationContext.hasActiveReactInstance()) {
+            return false
+        }
+        reactApplicationContext
+            .getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter::class.java)
+            .emit("SpaceKey", null)
+        return true
+    }
+
     @ReactMethod
     fun remoteVolume(volume: Int) {
         UiThreadUtil.runOnUiThread {
@@ -433,6 +444,9 @@ class AudioOutputModule(context: ReactApplicationContext) : ReactContextBaseJava
             }
             return if (down) module.volumeKey(direction) else true
         }
+
+        // A keyboard's space pressed (MainActivity): true when JS was told
+        fun spaceKey(): Boolean = instance?.spaceKey() ?: false
 
         // plugged in: offered at once (a DAC, an S/PDIF adapter, a TV), as FiiO's player does
         private val OFFERED = setOf(

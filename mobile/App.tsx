@@ -18,6 +18,7 @@ import {
   ActivityIndicator,
   AppState,
   BackHandler,
+  DeviceEventEmitter,
   Image,
   NativeModules,
   Pressable,
@@ -32,7 +33,7 @@ import {
 } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import TrackPlayer from 'react-native-track-player';
-import { useNowTrack } from './src/now';
+import { useNowPlaying, useNowTrack } from './src/now';
 import { startFollowing } from './src/follow';
 import { startServer } from './src/server';
 import { startRooms } from './src/rooms';
@@ -94,6 +95,7 @@ import {
   restoreQueue,
   switchQueue,
   setupPlayer,
+  togglePlay,
   useKeepPlayback,
   useLocalArtwork,
   libraryAt,
@@ -240,6 +242,22 @@ async function rememberPublic(
     return;
   }
   settings.setKnown(known);
+}
+
+// A keyboard's space, as the play button (Android: MainActivity.kt, not while typing in a field); nothing while the
+// Recorder is open (what plays was paused for it). A component of its own: only it is rendered as the music stops
+function SpaceKey({ active }: { active: boolean }) {
+  const { playing } = useNowPlaying();
+  useEffect(() => {
+    const subscription = DeviceEventEmitter.addListener('SpaceKey', () => {
+      ui('space key', active ? undefined : 'ignored: the recorder is open');
+      if (active) {
+        togglePlay(!!playing);
+      }
+    });
+    return () => subscription.remove();
+  }, [active, playing]);
+  return null;
 }
 
 function Main() {
@@ -1594,6 +1612,7 @@ function Main() {
           }}
         />
       )}
+      <SpaceKey active={!recorderOpen} />
       <ActionSheetHost />
       <AboutHost />
     </ThemeContext.Provider>
