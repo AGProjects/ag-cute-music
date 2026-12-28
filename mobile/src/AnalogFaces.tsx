@@ -2,10 +2,9 @@
 // lit from behind by a bulb under each, the VU scale (-20..+3), the needles and the PEAK lamps. The face is drawn
 // once a size; only the needles and lamps move.
 
-import React, { memo, useEffect, useRef } from 'react';
+import React, { memo, useEffect, useMemo, useRef } from 'react';
 import { Animated, StyleSheet, View } from 'react-native';
 import Svg, {
-  Circle,
   ClipPath,
   Defs,
   G,
@@ -272,8 +271,75 @@ export const MeterFaces = memo(function MeterFaces({
   );
 });
 
-// The needles and the PEAK lamps, over the faces
-export function Needles({
+// A needle: a small view turned about the dial's pivot (its own centre) by the native driver, cut at the face's
+// edges; drawn once, with a clear margin that keeps its slanted edges smooth. No SVG: on Android one is drawn again
+// whole, by the processor, at each move
+function Needle({ f, ratio }: { f: Box; ratio: Animated.Value }) {
+  const p = pivot(f);
+  const long = p.radius * 0.97;
+  const thick = Math.max(1.4, f.h * 0.018);
+  const width = thick + 4;
+  const rotate = useMemo(
+    () =>
+      ratio.interpolate({
+        inputRange: [-1, 2],
+        outputRange: [`${-3 * SWEEP}deg`, `${3 * SWEEP}deg`],
+      }),
+    [ratio],
+  );
+  return (
+    <View
+      style={[styles.face, { left: f.x, top: f.y, width: f.w, height: f.h }]}
+    >
+      <Animated.View
+        renderToHardwareTextureAndroid
+        shouldRasterizeIOS
+        style={[
+          styles.part,
+          {
+            left: p.x - f.x - width / 2,
+            top: p.y - f.y - long,
+            width,
+            height: 2 * long,
+            transform: [{ rotate }],
+          },
+        ]}
+      >
+        <View
+          style={[
+            styles.needle,
+            { width: thick, height: long - p.radius * 0.36 },
+          ]}
+        />
+      </Animated.View>
+    </View>
+  );
+}
+
+// A PEAK lamp, its glow when lit
+function Lamp({ f, lit }: { f: Box; lit: boolean }) {
+  const s = small(f);
+  const x = f.x + f.w - s * 1.6;
+  const y = f.y + f.h - s * 1.1;
+  const disc = (r: number) => ({
+    left: x - r,
+    top: y - r,
+    width: 2 * r,
+    height: 2 * r,
+    borderRadius: r,
+  });
+  return (
+    <>
+      {lit && <View style={[styles.part, styles.glow, disc(s * 0.42 * 2.6)]} />}
+      <View
+        style={[styles.part, styles.lamp, disc(s * 0.42), lit && styles.lit]}
+      />
+    </>
+  );
+}
+
+// The needles and the PEAK lamps, over the faces: rendered when a lamp changes, not as the needles move
+export const Needles = memo(function Needles({
   width,
   height,
   stacked,
@@ -283,69 +349,21 @@ export function Needles({
   width: number;
   height: number;
   stacked: boolean;
-  needles: [number, number];
+  needles: [Animated.Value, Animated.Value];
   lit: [boolean, boolean];
 }) {
   const faces = faceRects({ x: 2, y: 2, w: width - 4, h: height - 4 }, stacked);
   return (
-    <Svg
-      width={width}
-      height={height}
-      style={{ position: 'absolute', left: 0, top: 0 }}
-    >
-      <Defs>
-        {faces.map((f, i) => (
-          <ClipPath key={i} id={`n${i}`}>
-            <Rect x={f.x} y={f.y} width={f.w} height={f.h} />
-          </ClipPath>
-        ))}
-      </Defs>
-      {faces.map((f, i) => {
-        const p = pivot(f);
-        const ratio = Math.max(-0.02, needles[i]);
-        const a = point(p, ratio, p.radius * 0.36);
-        const b = point(p, ratio, p.radius * 0.97);
-        const s = small(f);
-        const lamp = {
-          x: f.x + f.w - s * 1.6,
-          y: f.y + f.h - s * 1.1,
-          r: s * 0.42,
-        };
-        return (
-          <G key={i}>
-            <G clipPath={`url(#n${i})`}>
-              <Line
-                x1={a.x}
-                y1={a.y}
-                x2={b.x}
-                y2={b.y}
-                stroke="#16110b"
-                strokeWidth={Math.max(1.4, f.h * 0.018)}
-              />
-            </G>
-            {lit[i] && (
-              <Circle
-                cx={lamp.x}
-                cy={lamp.y}
-                r={lamp.r * 2.6}
-                fill="#ff3b30"
-                opacity={0.35}
-              />
-            )}
-            <Circle
-              cx={lamp.x}
-              cy={lamp.y}
-              r={lamp.r}
-              fill={lit[i] ? '#ff6b5e' : '#4c1210'}
-              stroke="#3a3d42"
-              strokeWidth={0.8}
-            />
-          </G>
-        );
-      })}
-    </Svg>
+    <View style={StyleSheet.absoluteFill} pointerEvents="none">
+      {faces.map((f, i) => (
+        <React.Fragment key={i}>
+          <Needle f={f} ratio={needles[i]} />
+          <Lamp f={f} lit={lit[i]} />
+        </React.Fragment>
+      ))}
+    </View>
   );
-}
+});
 
 // Playing with no levels for the meters: their lamps off, over the meters (the needles at rest, dark)
 export function LampsOff({ on, radius = 5 }: { on: boolean; radius?: number }) {
@@ -383,7 +401,7 @@ export function AnalogMeter({
   width: number;
   height: number;
   stacked: boolean;
-  needles: [number, number];
+  needles: [Animated.Value, Animated.Value];
   lit: [boolean, boolean];
   unlit?: boolean; // no levels to show
 }) {
@@ -404,3 +422,16 @@ export function AnalogMeter({
     </View>
   );
 }
+
+const styles = StyleSheet.create({
+  face: { position: 'absolute', overflow: 'hidden' },
+  part: { position: 'absolute' },
+  needle: { marginLeft: 2, backgroundColor: '#16110b' },
+  glow: { backgroundColor: '#ff3b30', opacity: 0.35 },
+  lamp: {
+    backgroundColor: '#4c1210',
+    borderWidth: 0.8,
+    borderColor: '#3a3d42',
+  },
+  lit: { backgroundColor: '#ff6b5e' },
+});

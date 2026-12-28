@@ -2,9 +2,11 @@
 // up, ~300 ms down), the peak held a moment, the needles a mass on a spring with their 0 VU following the music's
 // loudness, the spectrum's bars falling slowly. Run with the screen's refresh (at most FRAME apart) while shown and
 // something moves, a few times a second at rest.
+// The needles are native Animated values (AnalogFaces.tsx turns two small views with them): moving them renders no
+// view. With the analog meter shown, the views are rendered again only when a PEAK lamp changes.
 
 import { useEffect, useRef, useState } from 'react';
-import { AppState } from 'react-native';
+import { Animated, AppState } from 'react-native';
 
 import { FLOOR, Frame } from './levels';
 
@@ -25,8 +27,10 @@ const RELEASE = 0.3;
 const TRIM_UP = 1;
 const TRIM_DOWN = 10;
 const HEADROOM = 3;
-const SPRING = 16;
-const DAMPING = 0.78;
+// the needles' movement: its natural frequency (rad/s) and damping ratio. Heavier than the desktop's (16, 0.78: a VU
+// meter's standard 300 ms), which looked nervous on a phone: there in about half a second, not past it
+const SPRING = 10;
+const DAMPING = 0.85;
 export const DB_LOW = -72;
 export const DB_HIGH = -12;
 const TILT = 3;
@@ -36,37 +40,46 @@ const REST = 200; // ms: looked at so often at rest, for the music to come back
 export type MeterState = {
   rms: [number, number];
   peaks: [number, number];
-  needles: [number, number];
+  needles: [Animated.Value, Animated.Value]; // needleRatio's, moved without rendering (needlesOnly)
   peakLit: [boolean, boolean];
   bars: number[]; // the spectrum's, dB, tilted
   barPeaks: number[];
 };
 
+const NEEDLE_REST = needleRatio(VU_MIN - 2);
+const needle = () =>
+  new Animated.Value(Math.max(-0.02, NEEDLE_REST), { useNativeDriver: true });
+// s: the needles' frames told in the log, first after so long, then each so long, while they move
+const RATE = [10, 60];
+
 const rest = (bars: number, floor: number): MeterState => ({
   rms: [floor, floor],
   peaks: [floor, floor],
-  needles: [needleRatio(VU_MIN - 2), needleRatio(VU_MIN - 2)],
+  needles: [needle(), needle()],
   peakLit: [false, false],
   bars: Array(bars).fill(DB_LOW),
   barPeaks: Array(bars).fill(DB_LOW),
 });
 
 // bars: how many spectrum bars are drawn (0: none); floor: the lowest level shown (dB: the music's FLOOR, the
-// Recorder's METER_FLOOR)
+// Recorder's METER_FLOOR); needlesOnly: the analog meter shown, nothing else of the state looked at
 export function useMeter(
   read: () => Frame | null,
   bars: number,
   active = true,
   floor = FLOOR,
+  needlesOnly = false,
 ): MeterState {
   const [state, setState] = useState<MeterState>(() => rest(bars, floor));
+  const { needles } = state; // (the same two always)
   const s = useRef({
     rms: [floor, floor],
     peaks: [
       [floor, 0],
       [floor, 0],
     ] as [number, number][],
-    needles: [needleRatio(VU_MIN - 2), needleRatio(VU_MIN - 2)],
+    needles: [NEEDLE_REST, NEEDLE_REST],
+    shown: [NaN, NaN], // the needles as last drawn
     speeds: [0, 0],
     lit: [0, 0],
     reference: -18,
@@ -92,6 +105,12 @@ export function useMeter(
     let timer: ReturnType<typeof setTimeout> | undefined;
     let drawn = 0;
     let quiet = 0;
+    // how fluid it is on this device: its frames told in the log (RATE)
+    let frames = 0;
+    let first = 0;
+    let slowest = 0;
+    let drawnAt = 0;
+    let told = 0;
     const m = s.current;
     // (m.last kept from the last tick: a restart, a new read() say, must not make the next tick's time 0, the
     // levels then never falling; a long pause is capped below, elapsed at most 0.1 s)
@@ -194,11 +213,44 @@ export function useMeter(
         boolean,
       ];
       quiet = moved || level ? 0 : quiet + 1;
-      if (quiet < 3) {
+      if (needlesOnly && level) {
+        if (first) {
+          slowest = Math.max(slowest, now - drawnAt);
+          frames++;
+        }
+        first = first || now;
+        drawnAt = now;
+        if (now - first >= RATE[told]) {
+          console.log(
+            `[meter] needles: ${Math.round(
+              frames / (now - first),
+            )} frames a second, the longest wait ${Math.round(
+              slowest * 1000,
+            )} ms${__DEV__ ? ' (a debug build: slower than a release)' : ''}`,
+          );
+          told = 1;
+          frames = first = slowest = 0;
+        }
+      } else if (!level && frames > 0) {
+        frames = first = slowest = 0; // (paused meanwhile: counted from the start again)
+      }
+      if (needlesOnly) {
+        for (let c = 0; c < 2; c++) {
+          if (!(Math.abs(m.needles[c] - m.shown[c]) < 0.0004)) {
+            m.shown[c] = m.needles[c];
+            needles[c].setValue(Math.max(-0.02, m.needles[c]));
+          }
+        }
+        setState(old =>
+          old.peakLit[0] === lit[0] && old.peakLit[1] === lit[1]
+            ? old
+            : { ...old, peakLit: lit },
+        );
+      } else if (quiet < 3) {
         setState({
           rms: [m.rms[0], m.rms[1]],
           peaks: [m.peaks[0][0], m.peaks[1][0]],
-          needles: [m.needles[0], m.needles[1]],
+          needles,
           peakLit: lit,
           bars: [...m.bars],
           barPeaks: m.barPeaks.map(p => p[0]),
@@ -227,6 +279,6 @@ export function useMeter(
       cancelAnimationFrame(frame);
       clearTimeout(timer);
     };
-  }, [read, bars, active, foreground, floor]);
+  }, [read, bars, active, foreground, floor, needlesOnly, needles]);
   return state;
 }

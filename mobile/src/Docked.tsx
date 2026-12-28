@@ -224,6 +224,8 @@ export function Docked({
     read,
     style === 'spectrum' ? 32 : 0,
     active && stack.width > 0 && shown.includes('vu'),
+    undefined,
+    style === 'needles',
   );
   const nextStyle = () =>
     setStyle(

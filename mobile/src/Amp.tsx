@@ -700,6 +700,8 @@ export function Amp({
     read,
     style === 'spectrum' ? 32 : 0,
     active && area.width > 0,
+    undefined,
+    style === 'analog',
   );
   useEffect(() => {
     settings
