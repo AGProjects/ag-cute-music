@@ -60,7 +60,7 @@ const audioPath = (r: Recording) => `${DocumentDirectoryPath}/${r.file}`;
 // its audio as a URI, for what reads it (transcribe.ts)
 export const audioUri = (r: Recording) =>
   IOS
-    ? `file://${encodeURI(audioPath(r))}`
+    ? `file://${encodeURI(audioPath(r)).replace(/#/g, '%23')}` // (a # in its name)
     : `content://media/external/audio/media/${r.mediaId}`;
 export const FRAME = 0.025; // s a level frame
 const FAST = 0.125; // s: the Fast time weighting

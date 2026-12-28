@@ -13,7 +13,7 @@
 // into the phone's library (recorder.ts), under a name of its own in the album of the day, nothing asked; a photo
 // offered (its cover there). While recording, what is measured is kept every KEEP seconds, its audio too: after a
 // crash it is saved at the next start. Under it the profile's recordings, each with its buttons: Rename (its album too),
-// Transcribe (transcribe.ts; Transcript once done), Delete; a
+// Share (its audio file, to another app), Transcribe (transcribe.ts; Transcript once done), Delete; a
 // tap compares with one (Loudest, Quietest) or plays it (Voice, Nature); a long press: play from its MAX or its
 // marks, compare, add a photo. A long press on the reading: the microphone's calibration. Recording goes on with the
 // screen off (Android's RecorderService); closed while recording: stopped and saved, not lost. Opened: what this
@@ -48,7 +48,7 @@ import TrackPlayer, { State } from 'react-native-track-player';
 
 import { Action, showActions } from './ActionSheet';
 import { ViewHeader } from './CuteView';
-import { forgetRows } from './local';
+import { forgetRows, shareRecording } from './local';
 import { ui } from './log';
 import { MeterState, useMeter } from './meter';
 import {
@@ -1064,6 +1064,13 @@ export function RecorderView({
   };
   useEffect(() => playback.onEnded(() => setPlaying(null)), []);
 
+  const share = (r: Recording) => {
+    ui('recording shared', r.name);
+    shareRecording(r).catch(e =>
+      ui('recording not shared', e?.message || String(e)),
+    );
+  };
+
   const remove = (r: Recording) =>
     showActions(
       `Delete “${r.name}”?`,
@@ -1708,6 +1715,7 @@ export function RecorderView({
               )}
               <View style={styles.itemButtons}>
                 <ItemButton text="Rename" onPress={() => setRenaming(item)} />
+                <ItemButton text="Share" onPress={() => share(item)} />
                 {item.transcript ? (
                   <ItemButton
                     text="Transcript"
@@ -1934,7 +1942,12 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     paddingVertical: 8,
   },
-  itemButtons: { flexDirection: 'row', gap: 8, paddingHorizontal: 12 },
+  itemButtons: {
+    flexDirection: 'row',
+    flexWrap: 'wrap', // (a narrow phone, large text)
+    gap: 8,
+    paddingHorizontal: 12,
+  },
   itemButton: { borderRadius: 6, paddingHorizontal: 12, paddingVertical: 6 },
   itemButtonText: { fontSize: 13 },
   doing: { fontSize: 12, paddingHorizontal: 12, paddingBottom: 6 },

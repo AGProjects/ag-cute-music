@@ -14,9 +14,11 @@ import {
 
 import { albumArtist, displayTitle } from './protocol';
 import type { Library, Track } from './protocol';
+import type { Recording } from './recorder';
 import {
   RECORDER_ARTIST,
   RECORDER_GENRE,
+  audioUri,
   photoPath,
   recorderSettings,
   recordingAt,
@@ -366,6 +368,33 @@ export async function defaultLocal(): Promise<{
 export const isLocal = (library: Library | undefined | null) =>
   library?.kind === 'local';
 
+// An audio file of the phone's handed to another app (the share sheet); null: it cannot be, as a file. file: its name
+// or path, for its type
+function shareAudio(
+  url: string,
+  file: string,
+  title: string,
+): Promise<unknown> | null {
+  if (!IOS && native?.share) {
+    const mime = /\.m4a$/i.test(file)
+      ? 'audio/mp4'
+      : /\.wav$/i.test(file)
+      ? 'audio/x-wav'
+      : 'audio/*';
+    return native.share(url, mime, title);
+  }
+  return IOS && url.startsWith('file://') ? Share.share({ url, title }) : null;
+}
+
+// A recording's audio (the Recorder's Share)
+export async function shareRecording(r: Recording) {
+  const shared = shareAudio(audioUri(r), r.file, r.name);
+  if (!shared) {
+    throw new Error('its audio cannot be shared on this device');
+  }
+  await shared;
+}
+
 // A song handed to another app (the share sheet): the phone's own as its file, any other (a LAN library's, a saved
 // one) as its title and artist
 export async function shareTrack(library: Library | undefined, track: Track) {
@@ -382,17 +411,9 @@ export async function shareTrack(library: Library | undefined, track: Track) {
     .filter(Boolean)
     .join(' — ');
   if (library?.kind === 'local' && native) {
-    const url = localUrl(track);
-    if (!IOS && native.share) {
-      const mime = /\.m4a$/i.test(track.rel)
-        ? 'audio/mp4'
-        : /\.wav$/i.test(track.rel)
-        ? 'audio/x-wav'
-        : 'audio/*';
-      return native.share(url, mime, title);
-    }
-    if (IOS && url.startsWith('file://')) {
-      return Share.share({ url, title });
+    const shared = shareAudio(localUrl(track), track.rel, title);
+    if (shared) {
+      return shared;
     }
   }
   return Share.share({ message: text, title });

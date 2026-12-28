@@ -43,7 +43,11 @@ jest.mock('../src/CuteView', () => {
   const { Text } = require('react-native');
   return { ViewHeader: ({ title }: any) => <Text>{title}</Text> };
 });
-jest.mock('../src/local', () => ({ forgetRows: () => {} }));
+const mockShare = jest.fn(async (_: any) => {});
+jest.mock('../src/local', () => ({
+  forgetRows: () => {},
+  shareRecording: (r: any) => mockShare(r),
+}));
 jest.mock('../src/meter', () => ({ useMeter: () => ({ rms: [], peaks: [] }) }));
 jest.mock('../src/VUMeter', () => ({ VUMeter: () => null }));
 jest.mock('../src/sonos', () => ({
@@ -184,6 +188,11 @@ test('Record, Stop: saved, nothing asked', async () => {
     place: { latitude: 1 },
   });
   expect(mockActions).not.toHaveBeenCalled();
+});
+
+test('under a recording: Share, its audio', async () => {
+  await press('Share');
+  expect(mockShare).toHaveBeenCalledWith(memo);
 });
 
 test('under a recording: Rename, Transcribe, Delete', async () => {
