@@ -30,7 +30,8 @@ const TRIM_DOWN = 10;
 const HEADROOM = 3;
 // The needles' movement: a mass on a spring, after the level's peaks let go slowly (release, s), its natural frequency
 // (rad/s) higher on the way up than down. One spring for both ways after the level itself is either nervous (16, the
-// desktop's) or, heavier (10), never reaches a beat before it is over: an average. By Settings…' inertia, 0 light to 1
+// desktop's) or, heavier (10), never reaches a beat before it is over: an average. By the inertia set
+// under the meter (NeedleInertia.tsx), 0 light to 1
 // heavy; in the middle a beat is reached, with no more travel than the desktop's
 const DAMPING = 0.85;
 export function needleMovement(inertia: number) {

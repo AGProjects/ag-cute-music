@@ -254,3 +254,58 @@ test('the Wi-Fi down: no notice; there but not used: one, once it lasts', async 
   expect(tree.toJSON()).toBe(null);
   await Renderer.act(async () => tree.unmount());
 });
+
+test('a VPN taking the LAN too: off it, told once it lasts, back when it is down', async () => {
+  const { network } = load(36, { now: false, answer: 'denied' });
+  const { DeviceEventEmitter, Linking, NativeModules } =
+    require('react-native') as typeof import('react-native');
+  const route = { vpn: true, from: '192.168.1.57' };
+  NativeModules.LanRoute = { to: jest.fn(async () => ({ ...route })) };
+  const intent = jest
+    .spyOn(Linking, 'sendIntent')
+    .mockImplementation(async () => {});
+  jest.doMock('../src/icons', () => ({ Icon: () => null }));
+  const mockSheet = jest.fn();
+  jest.doMock('../src/ActionSheet', () => ({ showActions: mockSheet }));
+  const React = require('react');
+  const Renderer = require('react-test-renderer');
+  const { LanNotice } =
+    require('../src/LanNotice') as typeof import('../src/LanNotice');
+  let tree: any;
+  const changed = (later = 0) =>
+    Renderer.act(async () => {
+      DeviceEventEmitter.emit('LanRouteChanged');
+      await flush();
+      jest.advanceTimersByTime(later);
+      await flush();
+    });
+  await Renderer.act(async () => {
+    tree = Renderer.create(React.createElement(LanNotice));
+  });
+  // one that lets the LAN by
+  await changed(6000);
+  expect(network.lanNow()).toBe(true);
+  expect(tree.toJSON()).toBe(null);
+  expect(NativeModules.LanRoute.to).toHaveBeenCalledWith('192.168.1.58');
+  // one that does not
+  route.from = '10.228.19.3';
+  await changed();
+  expect(network.lanNow()).toBe(false);
+  expect(lines[lines.length - 1]).toMatch(/off the LAN: A VPN/);
+  expect(tree.toJSON()).toBe(null);
+  await changed(5000);
+  expect(JSON.stringify(tree.toJSON())).toMatch(/A VPN blocks/);
+  await Renderer.act(async () => {
+    tree.root.findAll((n: any) => n.props.onPress)[0].props.onPress();
+  });
+  mockSheet.mock.calls[0][1][0].onPress();
+  expect(intent).toHaveBeenCalledWith('android.settings.VPN_SETTINGS');
+  // down
+  route.vpn = false;
+  route.from = '192.168.1.57';
+  await changed();
+  expect(network.lanNow()).toBe(true);
+  expect(tree.toJSON()).toBe(null);
+  await Renderer.act(async () => tree.unmount());
+  delete NativeModules.LanRoute;
+});

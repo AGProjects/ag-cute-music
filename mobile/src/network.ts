@@ -8,7 +8,9 @@ import NetInfo, { NetInfoState } from '@react-native-community/netinfo';
 import { useEffect, useState } from 'react';
 import {
   AppState,
+  DeviceEventEmitter,
   Linking,
+  NativeModules,
   Permission,
   PermissionsAndroid,
   Platform,
@@ -26,8 +28,8 @@ let turn = 0;
 const listeners = new Set<(lan: boolean) => void>();
 
 // On the Wi-Fi, yet the LAN not usable: the user is told (LanNotice.tsx). denied: this app not allowed on it; bypassed:
-// Android uses another network (mobile data)
-export type Trouble = 'denied' | 'bypassed';
+// Android uses another network (mobile data); vpn: a VPN takes what goes to the LAN too
+export type Trouble = 'denied' | 'bypassed' | 'vpn';
 let trouble: Trouble | null = null;
 const troubleListeners = new Set<(trouble: Trouble | null) => void>();
 function setTrouble(now: Trouble | null) {
@@ -88,6 +90,23 @@ async function wifiBehind(): Promise<NetInfoState | null> {
     return addressIn(state) ? state : null;
   } catch {
     return null;
+  }
+}
+
+// Android: a VPN taking this app's connections to the LAN (ip: this phone's on it), by the route one of them would
+// have (LanRoute.kt; nothing is sent). A VPN that lets the LAN by, or this app, is none
+async function vpnTakesLan(ip: string): Promise<boolean> {
+  const parts = ip.split('.');
+  if (!NativeModules.LanRoute || parts.length !== 4) {
+    return false;
+  }
+  parts[3] = String((Number(parts[3]) % 254) + 1); // another address on the LAN, there or not
+  try {
+    const route = await NativeModules.LanRoute.to(parts.join('.'));
+    return !!route.vpn && route.from !== ip;
+  } catch (e: any) {
+    console.warn(`[lan] route to the LAN: ${e?.message || e}`);
+    return false;
   }
 }
 
@@ -170,6 +189,11 @@ async function settle(state: NetInfoState) {
     reason =
       'Nearby devices are not allowed: allow them in this app’s settings';
   }
+  if (on && (await vpnTakesLan(ip))) {
+    on = false;
+    wrong = 'vpn';
+    reason = 'A VPN on this phone takes the local network too';
+  }
   if (mine !== turn) {
     return; // (changed meanwhile: that one tells)
   }
@@ -180,7 +204,7 @@ async function settle(state: NetInfoState) {
     clearTimeout(recheck);
     recheck = null;
   }
-  if (wrong !== 'bypassed') {
+  if (wrong !== 'bypassed' && wrong !== 'vpn') {
     bypassedAt = 0;
     setTrouble(wrong);
   } else if (bypassedAt && Date.now() - bypassedAt >= SURE) {
@@ -203,6 +227,10 @@ async function settle(state: NetInfoState) {
 
 NetInfo.addEventListener(state => {
   settle(state);
+});
+// (a VPN up or down over the same Wi-Fi: no change for NetInfo)
+DeviceEventEmitter.addListener('LanRouteChanged', () => {
+  lanFresh();
 });
 // (the permission may have been given in Android's settings; the Wi-Fi changed while the app slept)
 AppState.addEventListener('change', state => {
@@ -259,6 +287,12 @@ export function useLanTrouble(): Trouble | null {
 export async function mendLan(): Promise<boolean> {
   if (Platform.OS !== 'android') {
     return true;
+  }
+  if (trouble === 'vpn') {
+    await Linking.sendIntent('android.settings.VPN_SETTINGS').catch(() =>
+      Linking.openSettings(),
+    );
+    return false;
   }
   if (trouble === 'bypassed') {
     await Linking.sendIntent('android.settings.WIFI_SETTINGS').catch(() =>

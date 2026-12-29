@@ -46,6 +46,23 @@ async function enable() {
   );
 }
 
+// A VPN: what to do about it, then its settings
+function mendVpn() {
+  showActions(
+    'A VPN blocks the local network',
+    [
+      {
+        text: 'Open VPN settings',
+        onPress: () => {
+          ui('lan notice', 'VPN settings');
+          mendLan();
+        },
+      },
+    ],
+    'Turn the VPN off, or in its own app:\n• allow local network access, or\n• exclude AG CuteMusic',
+  );
+}
+
 export function LanNotice() {
   const p = usePalette();
   const trouble = useLanTrouble();
@@ -54,12 +71,15 @@ export function LanNotice() {
   }
   // (in the system's own words, as its settings name it)
   const denied = trouble === 'denied';
-  const text = !denied
+  const vpn = trouble === 'vpn';
+  const text = vpn
+    ? 'A VPN blocks the local network'
+    : !denied
     ? 'Local network is disabled'
     : Platform.OS === 'ios'
     ? 'Local Network invisible'
     : 'Nearby devices invisible';
-  const button = denied ? 'Allow' : 'Enable';
+  const button = vpn ? 'Fix' : denied ? 'Allow' : 'Enable';
   return (
     <View style={[styles.notice, { backgroundColor: p.accent }]}>
       <Icon name="lan" size={20} color={INK} />
@@ -72,7 +92,11 @@ export function LanNotice() {
         hitSlop={10}
         onPress={() => {
           ui('lan notice', trouble);
-          enable();
+          if (vpn) {
+            mendVpn();
+          } else {
+            enable();
+          }
         }}
         style={styles.button}
       >

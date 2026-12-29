@@ -86,7 +86,10 @@ export const useAmpKnob = () => useSwitch('visuals/amp_knob', false);
 // once; kept when the slider is let go
 export const NEEDLE_INERTIA = 0.5;
 let inertia: number | null = null; // (null: not read yet)
-get<number>('visuals/needle_inertia', NEEDLE_INERTIA).then(value => {
+export const inertiaRead = get<number>(
+  'visuals/needle_inertia',
+  NEEDLE_INERTIA,
+).then(value => {
   inertia ??= value;
 });
 export const needleInertia = () => inertia ?? NEEDLE_INERTIA;

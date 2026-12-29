@@ -39,6 +39,7 @@ import { RevealWhat } from './NowPlayingMenu';
 import { LevelsInfo, VUMeter, VUStyle, VU_STYLES } from './VUMeter';
 import { recordingAt } from './recorder';
 import { ui } from './log';
+import { INERTIA_HEIGHT, NeedleInertia } from './NeedleInertia';
 
 export function useVUStyle(): [VUStyle, (style: VUStyle) => void] {
   const [style, setStyle] = useState<VUStyle>('needles');
@@ -200,6 +201,7 @@ export function Docked({
   // a tap on the cover or the VU meter: the next layout (the lyrics: their size)
   const rotate = () => turn(1);
   // a swipe sideways (not a tap, not a scroll): to the next layout or back
+  const sliding = useRef(false); // the touch began on the needles' slider: no swipe
   const turnRef = useRef(turn);
   turnRef.current = turn;
   const pan = useMemo(
@@ -207,6 +209,7 @@ export function Docked({
       PanResponder.create({
         // (one finger: two turn the knob)
         onMoveShouldSetPanResponderCapture: (_, g) =>
+          !sliding.current &&
           g.numberActiveTouches === 1 &&
           Math.abs(g.dx) > 24 &&
           Math.abs(g.dx) > Math.abs(g.dy) * 2,
@@ -283,7 +286,7 @@ export function Docked({
           <VUMeter
             style={style}
             width={roomW}
-            height={roomH}
+            height={roomH - (style === 'needles' ? INERTIA_HEIGHT : 0)}
             meter={meter}
             onPress={rotate}
             unlit={unlit}
@@ -296,6 +299,14 @@ export function Docked({
             }
             captionColor={p.visualDim}
           />
+          {style === 'needles' && (
+            <NeedleInertia
+              width={Math.min(280, roomW - 48)}
+              onTouch={() => {
+                sliding.current = true;
+              }}
+            />
+          )}
           {/* its style: the next one (the digital meters enabled) */}
           {digital && (
             <Pressable
@@ -361,6 +372,9 @@ export function Docked({
       <View
         style={[styles.flex, landscape && styles.beside]}
         onLayout={e => setStack(e.nativeEvent.layout)}
+        onTouchStartCapture={() => {
+          sliding.current = false; // (the slider's own, right after: true)
+        }}
         {...pan.panHandlers}
       >
         {stack.width > 0 && shown.map(pane)}
