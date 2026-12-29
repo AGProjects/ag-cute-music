@@ -1,5 +1,5 @@
-// Portrait: the Amplifier's VOLUME knob (Amp.tsx) on a square plate of its own, the size of the cover, one of the
-// song view's choices (views.ts). Turned as a real knob: two fingers on it, rotated
+// Portrait: the Amplifier's VOLUME knob (Amp.tsx) on a plate of its own, one of the song view's choices
+// (views.ts): the size of the cover, or as large as the VU meter's dials when beside them (Docked.tsx). Turned as a real knob: two fingers on it, rotated
 // clockwise to turn it up, or one-handed: one finger (the thumb) slid along its rim as on a real one, clockwise to
 // turn it up: on its left up, on its right down, above it to the right (under it, as on the side it is on; the
 // plate's size the knob's whole sweep); MUTE in its corner. A tap (one finger, not moved) shows it alone or with the other
@@ -24,17 +24,20 @@ import { usePalette } from './theme';
 import { useVolume } from './volume';
 
 export function KnobApplet({
-  size,
+  width: W,
+  height: H,
   onPress,
 }: {
-  size: number;
+  width: number;
+  height: number;
   onPress?: () => void;
 }) {
   const p = usePalette();
   const colors = p.dark ? PLATES.dark : PLATES.aluminium;
   const { volume, muted, turn, mute } = useVolume(); // (volume.ts: wherever the music plays)
-  const S = size;
-  const knob = { x: S / 2, y: S * 0.47, r: S * 0.25 };
+  const S = Math.min(W, H); // the knob and its print: a square in the plate's middle
+  const top = (H - S) / 2;
+  const knob = { x: W / 2, y: top + S * 0.47, r: S * 0.25 };
   // (the plate's size: the whole sweep)
   const { ref, onLayout, panHandlers } = useKnobTurn({
     centre: knob,
@@ -50,7 +53,7 @@ export function KnobApplet({
     let seed = 7;
     const random = () =>
       ((seed = (seed * 16807) % 2147483647) - 1) / 2147483646;
-    for (let y = 0; y < S; y += 0.8 + random() * 1.2) {
+    for (let y = 0; y < H; y += 0.8 + random() * 1.2) {
       const light = random() < 0.5;
       const alpha =
         (light ? colors.grain[0] : colors.grain[1]) * (0.25 + random() * 0.75);
@@ -59,7 +62,7 @@ export function KnobApplet({
           key={y}
           x1={0}
           y1={y}
-          x2={S}
+          x2={W}
           y2={y}
           stroke={light ? '#ffffff' : '#000000'}
           strokeOpacity={alpha / 255}
@@ -68,7 +71,7 @@ export function KnobApplet({
       );
     }
     return lines;
-  }, [S, colors]);
+  }, [W, H, colors]);
 
   const at = (ratio: number, r: number) => {
     const a = ((-KNOB_SWEEP + 2 * KNOB_SWEEP * ratio - 90) * Math.PI) / 180;
@@ -107,7 +110,7 @@ export function KnobApplet({
       </SvgText>
     );
   };
-  const muteAt = { x: S * 0.87, y: S * 0.11, size: S * 0.07 };
+  const muteAt = { x: W - S * 0.13, y: S * 0.11, size: S * 0.07 };
 
   if (S < 40) {
     return null;
@@ -117,7 +120,7 @@ export function KnobApplet({
       ref={ref}
       onLayout={onLayout}
       {...panHandlers}
-      style={{ width: S, height: S }}
+      style={{ width: W, height: H }}
       accessible
       accessibilityRole="adjustable"
       accessibilityLabel="Volume"
@@ -127,14 +130,14 @@ export function KnobApplet({
         turn(volume + (e.nativeEvent.actionName === 'increment' ? 0.05 : -0.05))
       }
     >
-      <Svg width={S} height={S} style={StyleSheet.absoluteFill}>
+      <Svg width={W} height={H} style={StyleSheet.absoluteFill}>
         <Defs>
           <LinearGradient
             id="knobplate"
             x1="0"
             y1="0"
             x2="0"
-            y2={S}
+            y2={H}
             gradientUnits="userSpaceOnUse"
           >
             <Stop offset="0" stopColor={colors.metal[0]} />
@@ -142,13 +145,13 @@ export function KnobApplet({
             <Stop offset="1" stopColor={colors.metal[2]} />
           </LinearGradient>
         </Defs>
-        <Rect x={0} y={0} width={S} height={S} rx={6} fill="url(#knobplate)" />
+        <Rect x={0} y={0} width={W} height={H} rx={6} fill="url(#knobplate)" />
         <G>{grain}</G>
         <Rect
           x={0.5}
           y={0.5}
-          width={S - 1}
-          height={S - 1}
+          width={W - 1}
+          height={H - 1}
           rx={6}
           fill="none"
           stroke={colors.rim}
@@ -160,7 +163,7 @@ export function KnobApplet({
         {label(1, '11', colors.red)}
         <SvgText
           x={knob.x}
-          y={S * 0.93}
+          y={top + S * 0.93}
           fontSize={S * 0.045}
           fill={colors.ink}
           letterSpacing={S * 0.008}

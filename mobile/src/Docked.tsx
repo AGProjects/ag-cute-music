@@ -25,10 +25,10 @@ import { usePalette } from './theme';
 import { IconButton } from './ui';
 import { Transport } from './Transport';
 import { RevealWhat } from './NowPlayingMenu';
-import { LevelsInfo, VUMeter, VUStyle, VU_STYLES } from './VUMeter';
+import { LevelsInfo, VUMeter, VUStyle, VU_STYLES, dialsBox } from './VUMeter';
 import { recordingAt } from './recorder';
 import { ui } from './log';
-import { Pane, shownOf, useLayout } from './views';
+import { Pane, shownOf, useDials, useLayout } from './views';
 import { ViewsPanel } from './ViewsPanel';
 
 export function useVUStyle(): [VUStyle, (style: VUStyle) => void] {
@@ -136,6 +136,7 @@ export function Docked({
   const info = useFileInfo(track);
   const hasLyrics = !!(lyrics.timed?.length || lyrics.plain?.length);
   const [layout, setLayout] = useLayout();
+  const [beside, setBeside] = useDials(landscape);
   const [choosing, setChoosing] = useState(false); // the panel, in the play bar's place
   const [alone, setAlone] = useState<Pane | null>(null); // one of the two tapped
   const both = shownOf(layout, hasLyrics);
@@ -194,16 +195,33 @@ export function Docked({
       );
     }
     if (which === 'knob') {
+      // with the needles: its plate as large as their dials (the same box; side by side, too low for a knob: a square
+      // of the same area), in landscape level with them. Else the cover's size
+      const most = Math.max(0, Math.min(roomW, roomH - 18) * 0.95);
+      let plate = { w: most, h: most };
+      let under = 0;
+      if (style === 'needles' && shown.includes('vu')) {
+        const dials = dialsBox(roomW, roomH, track ? 2 : 1, beside);
+        const side = Math.min(most, Math.sqrt(Math.max(0, dials.w * dials.h)));
+        plate = beside ? { w: side, h: side } : dials;
+        under = landscape ? dials.under : 0;
+      }
       return (
         <View
           key="knob"
           style={[
             styles.centre,
-            { width: roomW, height: roomH, paddingTop: landscape ? 0 : 10 },
+            {
+              width: roomW,
+              height: roomH,
+              paddingTop: landscape ? 0 : 10,
+              paddingBottom: under,
+            },
           ]}
         >
           <KnobApplet
-            size={Math.max(0, Math.min(roomW, roomH - 18) * 0.95)}
+            width={plate.w}
+            height={plate.h}
             onPress={toggle('knob')}
           />
         </View>
@@ -220,7 +238,7 @@ export function Docked({
             onPress={toggle('vu')}
             unlit={unlit}
             inertia
-            beside={landscape && shown.length === 1}
+            beside={beside}
             caption={info}
             caption2={sourceOf(track)}
             captionEnd={
@@ -324,6 +342,8 @@ export function Docked({
       onClose={() => setChoosing(false)}
       hasLyrics={hasLyrics}
       landscape={landscape}
+      beside={style === 'needles' ? beside : undefined}
+      onBeside={setBeside}
     />
   ) : (
     <Transport

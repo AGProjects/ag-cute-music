@@ -25,6 +25,8 @@ export type IconName =
   | 'meter'
   | 'views'
   | 'swap'
+  | 'stacked'
+  | 'beside'
   | 'speaker'
   | 'volume'
   | 'muted'
@@ -219,6 +221,18 @@ export function Icon({
       <>
         <Rect x="4" y="3" width="16" height="18" rx="2" {...stroke} />
         <Path d="M4 12h16" {...stroke} />
+      </>
+    ),
+    stacked: (
+      <>
+        <Rect x="4" y="3" width="16" height="8" rx="1.5" {...stroke} />
+        <Rect x="4" y="13" width="16" height="8" rx="1.5" {...stroke} />
+      </>
+    ),
+    beside: (
+      <>
+        <Rect x="1.5" y="7" width="9.5" height="10" rx="1.5" {...stroke} />
+        <Rect x="13" y="7" width="9.5" height="10" rx="1.5" {...stroke} />
       </>
     ),
     swap: <Path d="M8 20V4M4 8l4-4 4 4M16 4v16M12 16l4 4 4-4" {...stroke} />,

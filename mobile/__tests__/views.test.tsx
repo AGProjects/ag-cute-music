@@ -85,3 +85,37 @@ test('the panel: a choice told at once, what stands in for the lyrics', async ()
   expect(JSON.stringify(tree.toJSON())).toMatch(/the VU meter/);
   await act(async () => tree.unmount());
 });
+
+test('the dials: chosen on the line of the VU meter, none with a digital one', async () => {
+  const onBeside = jest.fn();
+  let tree!: ReactTestRenderer.ReactTestRenderer;
+  const panel = (layout: any, beside?: boolean) => (
+    <ViewsPanel
+      layout={layout}
+      onChange={() => {}}
+      onClose={() => {}}
+      hasLyrics={false}
+      beside={beside}
+      onBeside={onBeside}
+    />
+  );
+  const found = () =>
+    tree.root.findAll(
+      n =>
+        n.props.accessibilityLabel === 'Dials side by side' &&
+        !!n.props.onPress,
+    );
+  await act(async () => {
+    tree = ReactTestRenderer.create(panel(['cover', 'vu'], false));
+  });
+  await act(async () => found()[0].props.onPress());
+  expect(onBeside).toHaveBeenCalledWith(true);
+  // (no lyrics: the VU meter in their place has them too)
+  await act(async () => tree.update(panel(['cover', 'lyrics'], false)));
+  expect(found().length).toBeGreaterThan(0);
+  await act(async () => tree.update(panel(['cover', 'knob'], false)));
+  expect(found()).toHaveLength(0);
+  await act(async () => tree.update(panel(['cover', 'vu'])));
+  expect(found()).toHaveLength(0);
+  await act(async () => tree.unmount());
+});

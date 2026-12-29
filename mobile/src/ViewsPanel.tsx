@@ -14,12 +14,16 @@ export function ViewsPanel({
   onClose,
   hasLyrics,
   landscape = false,
+  beside,
+  onBeside,
 }: {
   layout: Layout;
   onChange: (layout: Layout) => void;
   onClose: () => void;
   hasLyrics: boolean; // the song playing's
   landscape?: boolean; // the places side by side
+  beside?: boolean; // the VU meter's dials side by side (undefined: it has none, a digital one)
+  onBeside?: (beside: boolean) => void;
 }) {
   const p = usePalette();
   const close = useRef(onClose);
@@ -53,6 +57,38 @@ export function ViewsPanel({
       })}
     </View>
   );
+  // the VU meter's dials, one above the other or side by side: on the line of the place it is in
+  const views = shownOf(layout, hasLyrics);
+  const dials = (
+    <>
+      <Text style={[styles.dials, { color: p.visualDim }]}>Dials</Text>
+      {[false, true].map(side => {
+        const on = side === beside;
+        return (
+          <Pressable
+            key={String(side)}
+            accessibilityRole="button"
+            accessibilityLabel={
+              side ? 'Dials side by side' : 'Dials one above the other'
+            }
+            accessibilityState={{ selected: on }}
+            hitSlop={{ top: 8, bottom: 4 }}
+            onPress={() => !on && onBeside?.(side)}
+            style={[
+              styles.dial,
+              { backgroundColor: on ? p.highlight : p.visualSoft },
+            ]}
+          >
+            <Icon
+              name={side ? 'beside' : 'stacked'}
+              size={16}
+              color={on ? p.highlightedText : p.visualText}
+            />
+          </Pressable>
+        );
+      })}
+    </>
+  );
   const row = (place: 0 | 1) => {
     const choices: [Pane | null, string][] = [...PANES, [null, 'None']];
     return (
@@ -67,6 +103,7 @@ export function ViewsPanel({
               ? 'The only view'
               : `${names[place]} view`}
           </Text>
+          {beside !== undefined && views[place] === 'vu' && dials}
         </View>
         <View style={styles.row}>
           {choices.map(([view, text]) => {
@@ -171,7 +208,21 @@ const styles = StyleSheet.create({
   },
   swap: { marginLeft: 6 },
   sideways: { transform: [{ rotate: '90deg' }] },
-  heading: { flexDirection: 'row', alignItems: 'center', marginBottom: 5 },
+  heading: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    height: 24,
+    marginBottom: 5,
+  },
+  dials: { fontSize: 11, marginRight: 2 },
+  dial: {
+    width: 40,
+    height: 24,
+    marginLeft: 4,
+    borderRadius: 6,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   screen: {
     width: 15,
     height: 22,

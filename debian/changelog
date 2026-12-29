@@ -1,3 +1,15 @@
+ag-cute-music (2.2.31) unstable; urgency=medium
+
+  * Bug fixes
+
+ -- AG Projects <support@ag-projects.com>  Tue, 29 Dec 2026 14:21:23 -0300
+
+ag-cute-music (2.2.30) unstable; urgency=medium
+
+  * Bug fixes
+
+ -- AG Projects <support@ag-projects.com>  Tue, 29 Dec 2026 14:13:59 -0300
+
 ag-cute-music (2.2.29) unstable; urgency=medium
 
   * Fix auto redial using Blink conference mixer

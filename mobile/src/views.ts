@@ -112,3 +112,39 @@ export function useLayout(): [Layout, (layout: Layout) => void] {
     },
   ];
 }
+
+// The VU meter's two dials side by side, or one above the other (the default): chosen for each way the screen is held,
+// their room being another
+type Dials = { portrait: boolean; landscape: boolean }; // true: side by side
+const STACKED: Dials = { portrait: false, landscape: false };
+let dials: Dials | null = null; // (null: not read yet)
+
+export function useDials(
+  landscape: boolean,
+): [boolean, (beside: boolean) => void] {
+  const [now, setNow] = useState<Dials>(dials || STACKED);
+  useEffect(() => {
+    let live = true;
+    if (!dials) {
+      settings.get<Partial<Dials>>('visuals/vu_dials', {}).then(kept => {
+        dials = dials || { ...STACKED, ...kept };
+        if (live) {
+          setNow(dials);
+        }
+      });
+    }
+    return () => {
+      live = false;
+    };
+  }, []);
+  const way = landscape ? 'landscape' : 'portrait';
+  return [
+    now[way],
+    (beside: boolean) => {
+      ui('vu dials', `${beside ? 'side by side' : 'stacked'}, ${way}`);
+      dials = { ...(dials || now), [way]: beside };
+      setNow(dials);
+      settings.set('visuals/vu_dials', dials);
+    },
+  ];
+}

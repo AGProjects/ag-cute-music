@@ -77,8 +77,7 @@ export function vuHeight(style: VUStyle, width: number, available: number) {
 
 const FACE_ASPECT = 2.6;
 const FACE_ASPECT_BESIDE = 1.7; // taller, the two sharing the width
-// The two faces one above the other (the docked column is portrait, an iPad's too), or side by side (beside: the meter
-// alone in the landscape song view)
+// The two faces one above the other, or side by side (beside), as chosen in the song screen's panel (views.ts useDials)
 function needlesBox(width: number, height?: number, beside = false) {
   const margin = beside ? 12 : Math.max(12, width * 0.08);
   const aspect = beside
@@ -89,6 +88,19 @@ function needlesBox(width: number, height?: number, beside = false) {
     w = Math.min(w, (height - 2 * margin) * aspect);
   }
   return { w, h: w / aspect, stacked: !beside };
+}
+
+// The dials' size in a meter this large with its slider and captions (lines), and the room those take under them: for
+// what is shown as large as they are (Docked.tsx: the knob's plate)
+export function dialsBox(
+  width: number,
+  height: number,
+  captions: number,
+  beside: boolean,
+) {
+  const under = captions * CAPTION + INERTIA_HEIGHT;
+  const { w, h } = needlesBox(width, height - under, beside);
+  return { w, h, under };
 }
 
 function Bars({
