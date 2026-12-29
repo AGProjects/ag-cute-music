@@ -740,6 +740,7 @@ class MainWindow(QMainWindow):
         mixer.redial_requested.connect(lambda target: self._blink_request(target, 'redial'))
         mixer.participant_mute_requested.connect(lambda target, muted: self._blink_request(dict(target, muted=muted), 'mute'))
         self._auto_redial = None        # the call to make again ({"pid", "address", "at"}: auto-redial), None: none
+        self._redials = None            # the auto-redial under way ({"address", "tries" made, "at" the last}), None: none
         self._ended_seen = {}           # Blink's pid: the last 'ended' seq seen (each end acted on once)
         mixer.auto_redial_changed.connect(lambda on: None if on else self._cancel_auto_redial('auto-redial turned off'))
         mixer.monitor_changed.connect(self._monitor_clicked)
@@ -4003,12 +4004,19 @@ class MainWindow(QMainWindow):
         self.visuals.mixer.set_send_cut(cut)
         log.info(f'[mixer] {"HANG UP: nothing sent to Blink" if cut else "the call hung up is gone: sending to Blink again"}')
 
-    # Auto-redial: a call the other side hung up (or that did not go through while redialing) called again after
-    # REDIAL_DELAY, again and again, until a call is hung up here (in Blink, or with the call knob's OFF)
+    # Auto-redial: a dropped call (nothing received any more, or a podcast's room that ended by itself) called again
+    # after REDIAL_DELAY, up to REDIAL_TRIES times while it does not go through. Never one that somebody ended, here or
+    # there, nor one that failed without us redialing it, nor one that is not in the mixer (Blink's microphone another).
+
+    @staticmethod
+    def _in_mixer(devices):
+        """Whether the mixer is Blink's microphone, from the sound devices it tells (none told: no)."""
+        return isinstance(devices, dict) and devices.get('input') == 'AG Podcast Mixer'
 
     def _watch_call_ends(self, states):
-        """How the Blinks' last calls ended ('ended': {"seq", "at", "by", "address"}; an older Blink tells none)."""
-        from cutemusic.mixer import REDIAL_DELAY
+        """How the Blinks' last calls ended ('ended': {"seq", "at", "by", "address"}, "room" a podcast's, "no_redial" why
+        Blink would not call it again; an older Blink tells none, or no 'dropped')."""
+        from cutemusic.mixer import REDIAL_DELAY, REDIAL_TRIES, REDIAL_WINDOW
         mixer = self.visuals.mixer
         for state, channel in states:
             ended, pid = state.get('ended'), state.get('pid')
@@ -4023,32 +4031,57 @@ class MainWindow(QMainWindow):
             by, address = ended.get('by'), str(ended.get('address') or '')
             if by == 'local':
                 self._cancel_auto_redial(f'the call with {address or "?"} was hung up here')
-            elif by in ('remote', 'failed') and mixer.auto_redial and mixer.powered and address:
-                self._auto_redial = {'pid': pid, 'channel': channel, 'address': address,
-                                     'at': time.monotonic() + REDIAL_DELAY}
-                log.info(f'[mixer] the call with {address} {"was hung up there" if by == "remote" else "did not go through"}: '
-                         f'auto-redial in {REDIAL_DELAY:.0f} s')
-                QTimer.singleShot(int(REDIAL_DELAY * 1000) + 50, self._auto_redial_now)
+                continue
+            redials = self._redials
+            redialing = redials is not None and redials['address'] == address.lower() \
+                and time.monotonic() - redials['at'] < REDIAL_WINDOW
+            refused = ended.get('no_redial')
+            if not refused and (by == 'dropped' or (by == 'remote' and ended.get('room'))):
+                tries, how = 0, 'was dropped'
+            elif not refused and by == 'failed' and redialing:
+                tries, how = redials['tries'], 'did not go through'
+            else:
+                if redialing:
+                    self._cancel_auto_redial(f'the call with {address}: {refused or "the other side hung up"}')
+                continue
+            if not address or not mixer.auto_redial or not mixer.powered:
+                continue
+            if not self._in_mixer(state.get('devices')):
+                self._cancel_auto_redial('Blink does not use the mixer')
+                continue
+            if tries >= REDIAL_TRIES:
+                self._cancel_auto_redial(f'{address} not reached in {tries} calls')
+                continue
+            at = time.monotonic() + REDIAL_DELAY
+            self._auto_redial = {'pid': pid, 'channel': channel, 'address': address, 'at': at}
+            self._redials = {'address': address.lower(), 'tries': tries, 'at': at}
+            log.info(f'[mixer] the call with {address} {how}: auto-redial in {REDIAL_DELAY:.0f} s ({tries + 1} of {REDIAL_TRIES})')
+            QTimer.singleShot(int(REDIAL_DELAY * 1000) + 50, self._auto_redial_now)
         mixer.set_auto_redial_at(self._auto_redial['at'] if self._auto_redial else None)
 
     def _auto_redial_now(self):
         pending, mixer = self._auto_redial, self.visuals.mixer
         if pending is None or time.monotonic() < pending['at'] - 0.2:      # (cancelled, or made again since)
             return
-        self._auto_redial = None
-        mixer.set_auto_redial_at(None)
         if not mixer.auto_redial or not mixer.powered or not mixer.blink:
+            self._cancel_auto_redial('the mixer or Blink is off')
+            return
+        if not self._in_mixer(mixer.blink_devices):
+            self._cancel_auto_redial('Blink does not use the mixer')
             return
         if mixer.blink_calls:       # a call is there again (answered, or called by hand): nothing to do
-            log.info('[mixer] auto-redial: a call is there already')
+            self._cancel_auto_redial('a call is there already')
             return
+        self._auto_redial = None
+        mixer.set_auto_redial_at(None)
+        self._redials = {'address': pending['address'].lower(), 'tries': self._redials['tries'] + 1, 'at': time.monotonic()}
         log.info(f'[mixer] auto-redial: calling {pending["address"]} again')
         self._blink_request(pending, 'call')
 
     def _cancel_auto_redial(self, why):
-        if self._auto_redial is not None:
+        if self._auto_redial is not None or self._redials is not None:
             log.info(f'[mixer] auto-redial stopped: {why}')
-        self._auto_redial = None
+        self._auto_redial = self._redials = None
         self.visuals.mixer.set_auto_redial_at(None)
 
     def _blink_request(self, target, op):

@@ -59,7 +59,9 @@ __all__ = ['MixerView']
 
 
 DB_LOW, DB_HIGH = -60.0, 0.0
-REDIAL_DELAY = 5.0      # s: a call dropped by the other side (auto-redial), called again after
+REDIAL_DELAY = 5.0      # s: a dropped call (auto-redial), called again after
+REDIAL_TRIES = 3        # auto-redial: calls in a row that did not go through before it gives up
+REDIAL_WINDOW = 120.0   # s: a call that failed this long after the auto-redial of its address is another one
 DIAL_WAIT = 8.0         # s: REDIAL turned, the call awaited from Blink before the switch goes back (it failed)
 TITLE_HINT = 'Enter title...'      # the tape's label without a title
 TITLE_SIZE = 0.026      # a strip's name under it (of the console's height)
@@ -391,7 +393,7 @@ class MixerView(AnalogFaces, QWidget):
         self.blink_devices = None   # Blink's chosen sound devices ({"input", "output"}), None: not told (an older Blink)
         self.hide_blink_astray = settings.value('mixer/hide_blink_astray', False, type=bool)  # BLINK only with the mixer as its mic
         self.auto_record = settings.value('mixer/auto_record', False, type=bool)    # REC by itself while ON AIR
-        self.auto_redial = settings.value('mixer/auto_redial', True, type=bool)   # a call dropped by the other side: called again
+        self.auto_redial = settings.value('mixer/auto_redial', False, type=bool)   # a dropped call: called again
         self.needle_meters = settings.value('mixer/needle_meters', False, type=bool)  # the strips' meters as analog VU needles
         self.auto_redial_at = None  # when it is called again (monotonic), None: not waiting to
         self._hangup_buttons = []   # [(rect, target)]: each call's HANG UP, as last drawn
@@ -853,8 +855,8 @@ class MixerView(AnalogFaces, QWidget):
             self.update()
 
     def set_auto_redial(self, on):
-        """Auto-redial (kept: mixer/auto_redial): a call the other side hung up, or that did not go through while
-        redialing, called again after REDIAL_DELAY, until it is hung up here."""
+        """Auto-redial (kept: mixer/auto_redial, off by default): a dropped call called again after REDIAL_DELAY, up to
+        REDIAL_TRIES times while it does not go through (window._watch_call_ends)."""
         if on != self.auto_redial:
             self.auto_redial = on
             util.settings().setValue('mixer/auto_redial', on)
@@ -2570,7 +2572,7 @@ class MixerView(AnalogFaces, QWidget):
         action = menu.addAction('Hide Blink if not using AG Podcast Mixer', lambda: self.set_hide_blink_astray(not self.hide_blink_astray))
         action.setCheckable(True)
         action.setChecked(self.hide_blink_astray)
-        action = menu.addAction('Auto-redial if call fails', lambda: self.set_auto_redial(not self.auto_redial))
+        action = menu.addAction('Auto-redial dropped calls', lambda: self.set_auto_redial(not self.auto_redial))
         action.setCheckable(True)
         action.setChecked(self.auto_redial)
         menu.exec(position)
