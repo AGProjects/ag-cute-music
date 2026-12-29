@@ -175,9 +175,9 @@ export function ViewsPanel({
           accessibilityLabel="Done"
           hitSlop={8}
           onPress={onClose}
-          style={[styles.button, { backgroundColor: p.highlight }]}
+          style={[styles.button, styles.done]}
         >
-          <Text style={[styles.text, { color: p.highlightedText }]}>Done</Text>
+          <Text style={[styles.text, styles.doneText]}>Done</Text>
         </Pressable>
       </View>
       {row(0)}
@@ -206,6 +206,8 @@ const styles = StyleSheet.create({
     borderRadius: 8,
     marginLeft: 10,
   },
+  done: { backgroundColor: '#2e8b57' }, // (green in both themes)
+  doneText: { color: '#ffffff' },
   swap: { marginLeft: 6 },
   sideways: { transform: [{ rotate: '90deg' }] },
   heading: {
