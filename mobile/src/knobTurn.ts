@@ -186,7 +186,7 @@ export function useKnobTurn({
             pressRef.current?.();
           }
         },
-        // kept: the stack's swipe sideways never works on the knob (one finger or two)
+        // kept: no view around it takes the touch over (one finger or two)
         onPanResponderTerminationRequest: () => false,
       }),
     [locate],

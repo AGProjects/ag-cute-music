@@ -77,10 +77,6 @@ export const useDigitalMeters = () =>
 export const setLyricsLine = (on: boolean) =>
   setSwitch('visuals/lyrics_line', on);
 export const useLyricsLine = () => useSwitch('visuals/lyrics_line', true);
-// the amplifier's VOLUME knob as a view of its own under the VU meter when that is shown alone (turned with two
-// fingers); off by default
-export const setAmpKnob = (on: boolean) => setSwitch('visuals/amp_knob', on);
-export const useAmpKnob = () => useSwitch('visuals/amp_knob', false);
 
 // the analog needles' inertia, 0 (light) to 1 (heavy): read at each of their frames (meter.ts), so a change is seen at
 // once; kept when the slider is let go

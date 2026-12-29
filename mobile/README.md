@@ -9,8 +9,9 @@ address, streamed over HTTP (cutemusic/sharing.py). Music playback only: no mixe
 The source is chosen in Libraries (the play bar's right button); a LAN library used last that is not there (away
 from home) falls back to the phone's own music.
 
-- Portrait: the play bar fixed at the bottom, two views stacked over it: the cover on top, the VU meter (Bars,
-  Needles, LEDs, Spectrum: the pills over it, or a tap on it) with the lyrics under it.
+- Portrait: the play bar fixed at the bottom, one or two views stacked over it: the cover, the VU meter
+  (Needles; Bars, LEDs, Spectrum when enabled), the lyrics, the volume knob, chosen for each place with the Views
+  button at the top (src/views.ts). A tap on one of two shows it alone, another brings both back.
 - Landscape: the Amplifier view, or the portrait's views side by side with the play bar at their right, switched by
   buttons, not by turning the device (a phone used in landscape only, as the Cosmo Communicator): Library and Song
   under the amplifier, the meter button at the top of the song's view; the one chosen last is kept. Android's back:

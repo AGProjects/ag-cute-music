@@ -120,7 +120,6 @@ import {
   setDigitalMeters,
   setAlwaysMemos,
   setLyricsLine,
-  setAmpKnob,
   setFollowLan,
   setSharePodcasts,
   useFollowLan,
@@ -129,7 +128,6 @@ import {
   useAlwaysMemos,
   useDigitalMeters,
   useLyricsLine,
-  useAmpKnob,
 } from './src/settings';
 import { DARK, LIGHT, ThemeContext, ThemeName } from './src/theme';
 import { LOGO_SIZE } from './src/CuteMenu';
@@ -345,7 +343,6 @@ function Main() {
   }, [settingsOpen]);
   const digitalMeters = useDigitalMeters();
   const lyricsLine = useLyricsLine(); // Settings… (the menu)
-  const ampKnob = useAmpKnob(); // Settings…: the Amp's VOLUME knob under the VU meter alone
   const alwaysMemos = useAlwaysMemos(); // Settings…: this device's voice memos in every library
   // this device's voice memos (the Recorder's), shown in a library of another (a LAN one, saved songs): as songs
   // of this device's (origin: played, covered, referred to from it), read again as recordings come and go
@@ -1475,16 +1472,6 @@ function Main() {
               onChange={on => {
                 ui('digital meters', on ? 'on' : 'off');
                 setDigitalMeters(on);
-              }}
-            />
-            <SwitchRow
-              p={palette}
-              label="Show amp volume knob"
-              detail="Under the VU meter alone"
-              value={ampKnob}
-              onChange={on => {
-                ui('amp volume knob', on ? 'on' : 'off');
-                setAmpKnob(on);
               }}
             />
           </SettingsView>

@@ -27,6 +27,7 @@ import { ui } from './log';
 import { useNowPlaying } from './now';
 import type { QueuedTrack } from './player';
 import { DB_HIGH, DB_LOW, MeterState } from './meter';
+import { INERTIA_HEIGHT, NeedleInertia } from './NeedleInertia';
 import { useSonos } from './sonos';
 import { usePalette } from './theme';
 
@@ -75,16 +76,19 @@ export function vuHeight(style: VUStyle, width: number, available: number) {
 }
 
 const FACE_ASPECT = 2.6;
-function needlesBox(width: number, height?: number) {
-  const margin = Math.max(12, width * 0.08);
-  // the docked column is portrait (landscape is the amplifier's): the two faces one above the other, an iPad's too
-  const stacked = true;
-  const aspect = stacked ? (FACE_ASPECT / 2) * 0.97 : (2 * FACE_ASPECT) / 0.97;
+const FACE_ASPECT_BESIDE = 1.7; // taller, the two sharing the width
+// The two faces one above the other (the docked column is portrait, an iPad's too), or side by side (beside: the meter
+// alone in the landscape song view)
+function needlesBox(width: number, height?: number, beside = false) {
+  const margin = beside ? 12 : Math.max(12, width * 0.08);
+  const aspect = beside
+    ? (2 * FACE_ASPECT_BESIDE) / 0.97
+    : (FACE_ASPECT / 2) * 0.97;
   let w = width - 2 * margin;
   if (height !== undefined) {
     w = Math.min(w, (height - 2 * margin) * aspect);
   }
-  return { w, h: w / aspect, stacked };
+  return { w, h: w / aspect, stacked: !beside };
 }
 
 function Bars({
@@ -406,6 +410,8 @@ export function VUMeter({
   captionColor,
   floor = FLOOR,
   unlit = false,
+  inertia = false,
+  beside = false,
 }: {
   style: VUStyle;
   width: number;
@@ -419,16 +425,22 @@ export function VUMeter({
   captionColor?: string;
   floor?: number; // the bars' lowest level (dB): the music's FLOOR, the Recorder's lower
   unlit?: boolean; // no levels to show (levels.ts useUnlit): dark
+  inertia?: boolean; // the needles' slider (NeedleInertia.tsx) right under them, over the caption
+  beside?: boolean; // the needles' two faces side by side, not one above the other
 }) {
   const frame = compact ? 0 : Math.max(10, width * 0.04);
   const captions =
     (caption !== undefined ? 1 : 0) + (caption2 || captionEnd ? 1 : 0);
-  const room = captions * CAPTION; // the captions' lines, taken from the meters
+  const slider = inertia && style === 'needles';
+  // the captions' lines and the slider's, taken from the meters
+  const room = captions * CAPTION + (slider ? INERTIA_HEIGHT : 0);
   const w = width - 2 * frame;
   const h = height - 2 * frame - room;
   // the meters' own width: the line's end at their right edge
   const meters =
-    style === 'needles' ? needlesBox(width, height - room).w : Math.max(0, w);
+    style === 'needles'
+      ? needlesBox(width, height - room, beside).w
+      : Math.max(0, w);
   const line = captions ? (
     <>
       {caption !== undefined && (
@@ -460,7 +472,7 @@ export function VUMeter({
   let content: React.ReactNode = null;
   if (w > 20 && h > 20) {
     if (style === 'needles') {
-      const box = needlesBox(width, height - room);
+      const box = needlesBox(width, height - room, beside);
       content = (
         <View style={styles.centre}>
           <AnalogMeter
@@ -471,6 +483,7 @@ export function VUMeter({
             lit={meter.peakLit}
             unlit={unlit}
           />
+          {slider && <NeedleInertia width={box.w} />}
           {line}
         </View>
       );

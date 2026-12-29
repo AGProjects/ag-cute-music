@@ -1,13 +1,12 @@
-// The app's menu: the kebab at the right of the top bars (the player in portrait, the browser), a dropdown with
+// The app's menu: the three lines at the right of the top bars (the player in portrait, the browser), a dropdown with
 // Libraries… (where the music comes from: the Libraries view, its current one named), Recorder… (the microphone
 // measured and recorded, into the library: the Recorder view, Android for now), Settings… (the Settings
 // view: the theme...), Check for updates for the APK installed by hand on
 // Android (src/updater.ts), and About: the icon, the name, the version, what it is, who made it. The menu and the
 // About panel themselves: CuteMenu.tsx, the same file in AG CutePhotos.
 // Context aware: on the player, the song's own actions (App.tsx: useSongMenu: share, show in the library,
-// save to this phone, delete a recording...), Output devices…, and the player's volume knob (Settings…' own
-// switch, on or off from here too), then Check for updates and About… as in the app's; in the browser, the app's
-// menu alone.
+// save to this phone, delete a recording...) and Output devices…, then Check for updates and About… as in the
+// app's; in the browser, the app's menu alone.
 
 import React, { useEffect, useState } from 'react';
 import { NativeModules, Platform, ViewStyle } from 'react-native';
@@ -19,7 +18,6 @@ import { usePalette } from './theme';
 import { recorderAvailable } from './recorder';
 import { checkForUpdates, updatesAvailable } from './updater';
 import { choosePlayer, followedName } from './follow';
-import { setAmpKnob, useAmpKnob } from './settings';
 import { chooseHandoff } from './server';
 import { showTogether } from './together';
 
@@ -57,7 +55,6 @@ export function MenuButton({
   style?: ViewStyle;
 }) {
   const p = usePalette();
-  const ampKnob = useAmpKnob();
   // the local network disabled (LanNotice.tsx): nothing of it offered, but the way back from a player followed
   const lanDisabled = useLanTrouble() !== null;
   // where the music plays: this phone's outputs, the Sonos rooms, the other players (server.ts: moved there); not
@@ -100,21 +97,11 @@ export function MenuButton({
       },
     },
   ];
-  // a song's menu: its own actions, then Output devices…, then the volume knob under the VU meter alone (Docked.tsx),
-  // then the updates and About
+  // a song's menu: its own actions, then Output devices…, then the updates and About
   const song: MenuItem[] = songMenu
     ? [
         ...songMenu.items,
         ...playOn.map(item => ({ ...item, separator: true })),
-        {
-          text: 'Show amp volume knob',
-          checked: ampKnob,
-          separator: true,
-          onPress: () => {
-            ui('amp volume knob', ampKnob ? 'off' : 'on');
-            setAmpKnob(!ampKnob);
-          },
-        },
         ...about.map((item, i) => ({ ...item, separator: i === 0 })),
       ]
     : [];

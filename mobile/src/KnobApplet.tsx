@@ -1,9 +1,9 @@
-// Portrait: the Amplifier's VOLUME knob (Amp.tsx) on a square plate of its own, the size of the cover, under the VU
-// meter when that is shown alone (Settings…: Show amp volume knob). Turned as a real knob: two fingers on it, rotated
+// Portrait: the Amplifier's VOLUME knob (Amp.tsx) on a square plate of its own, the size of the cover, one of the
+// song view's choices (views.ts). Turned as a real knob: two fingers on it, rotated
 // clockwise to turn it up, or one-handed: one finger (the thumb) slid along its rim as on a real one, clockwise to
 // turn it up: on its left up, on its right down, above it to the right (under it, as on the side it is on; the
-// plate's size the knob's whole sweep); MUTE in its corner. A tap (one finger, not moved) goes to the next views, as on the cover and
-// the VU meter; no swipe to other views on it. A tick felt at each notch (NOTCHES over the sweep), a firmer one at
+// plate's size the knob's whole sweep); MUTE in its corner. A tap (one finger, not moved) shows it alone or with the other
+// view again, as on the cover and the VU meter. A tick felt at each notch (NOTCHES over the sweep), a firmer one at
 // its ends (haptics.ts). The touch: knobTurn.ts, the landscape Amp's too.
 
 import React, { useMemo } from 'react';

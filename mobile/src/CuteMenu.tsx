@@ -1,5 +1,5 @@
 // The Cute apps' menu and About, the same in AG CuteMusic (mobile/src/CuteMenu.tsx) and AG CutePhotos
-// (cutephotos/mobile/src/CuteMenu.tsx): keep the two files identical. The kebab at the right of the top bar opens a
+// (cutephotos/mobile/src/CuteMenu.tsx): keep the two files identical. The three lines at the right of the top bar opens a
 // dropdown hanging from it (Android's overflow menu), closed by a tap outside it: Libraries… (the current ones
 // named), the app's own items, then (the music app) Theme, Check for updates, About… last. About: a centred panel,
 // the icon, the name, the version, what it is, who made it, Close.
@@ -70,12 +70,12 @@ export function AppTitle({
   );
 }
 
-// The three dots
-export function Kebab({ color, dot }: { color: string; dot?: boolean }) {
+// The menu button: three lines
+export function MenuLines({ color, dot }: { color: string; dot?: boolean }) {
   return (
-    <View style={styles.kebab}>
+    <View style={styles.lines}>
       {[0, 1, 2].map(i => (
-        <View key={i} style={[styles.kebabDot, { backgroundColor: color }]} />
+        <View key={i} style={[styles.menuLine, { backgroundColor: color }]} />
       ))}
       {dot && <View style={styles.badge} />}
     </View>
@@ -93,7 +93,7 @@ export function MenuButton({
   p: MenuPalette;
   items: MenuItem[];
   color?: string;
-  dot?: boolean; // the red dot on the kebab
+  dot?: boolean; // the red dot on the lines
   style?: ViewStyle;
   onOpen?: () => void; // (logging)
 }) {
@@ -140,7 +140,7 @@ export function MenuButton({
           style,
         ]}
       >
-        <Kebab color={color || p.text} dot={dot} />
+        <MenuLines color={color || p.text} dot={dot} />
       </Pressable>
       <Modal
         visible={!!anchor}
@@ -284,14 +284,14 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  kebab: {
+  lines: {
     width: 20,
     height: 20,
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingVertical: 2,
+    paddingVertical: 3,
   },
-  kebabDot: { width: 3.6, height: 3.6, borderRadius: 1.8 },
+  menuLine: { width: 18, height: 2, borderRadius: 1 },
   badge: {
     position: 'absolute',
     right: -2,

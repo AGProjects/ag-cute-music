@@ -1,5 +1,5 @@
-// The analog needles' inertia, Light to Heavy: a slider right under the VU meter (Docked.tsx), the needles following it
-// as it moves.
+// The analog needles' inertia, Light to Heavy: a slider right under the dials, over the file's info
+// (VUMeter.tsx), the needles following it as it moves.
 
 import React, { useEffect, useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
@@ -9,15 +9,9 @@ import { ui } from './log';
 import { inertiaRead, needleInertia, setNeedleInertia } from './settings';
 import { usePalette } from './theme';
 
-export const INERTIA_HEIGHT = 34; // taken from the meter's room
+export const INERTIA_HEIGHT = 20; // taken from the meter's room
 
-export function NeedleInertia({
-  width,
-  onTouch,
-}: {
-  width: number;
-  onTouch: () => void; // a touch on it: the views' swipe left out of it
-}) {
+export function NeedleInertia({ width }: { width: number }) {
   const p = usePalette();
   // (where it starts; it keeps its own place while moved)
   const [initial, setInitial] = useState(needleInertia);
@@ -29,7 +23,7 @@ export function NeedleInertia({
     };
   }, []);
   return (
-    <View style={[styles.row, { width }]} onTouchStart={onTouch}>
+    <View style={[styles.row, { width }]}>
       <Text style={[styles.end, { color: p.visualDim }]}>Light</Text>
       <Slider
         accessibilityLabel="Needle inertia"
@@ -59,6 +53,6 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     alignSelf: 'center',
   },
-  slider: { flex: 1, height: INERTIA_HEIGHT, marginHorizontal: 4 },
-  end: { fontSize: 11 },
+  slider: { flex: 1, height: INERTIA_HEIGHT, marginHorizontal: 2 },
+  end: { fontSize: 10 },
 });

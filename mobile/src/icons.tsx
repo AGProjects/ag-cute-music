@@ -23,6 +23,8 @@ export type IconName =
   | 'lyrics'
   | 'browse'
   | 'meter'
+  | 'views'
+  | 'swap'
   | 'speaker'
   | 'volume'
   | 'muted'
@@ -213,6 +215,13 @@ export function Icon({
         <Circle cx="12" cy="7.5" r="1.1" fill={color} />
       </>
     ),
+    views: (
+      <>
+        <Rect x="4" y="3" width="16" height="18" rx="2" {...stroke} />
+        <Path d="M4 12h16" {...stroke} />
+      </>
+    ),
+    swap: <Path d="M8 20V4M4 8l4-4 4 4M16 4v16M12 16l4 4 4-4" {...stroke} />,
     meter: (
       <>
         <Rect x="3" y="5" width="18" height="14" rx="2" {...stroke} />

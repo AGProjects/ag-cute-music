@@ -1,17 +1,11 @@
-// Portrait: two views stacked over the play bar fixed at the bottom — the cover on top; under it the VU meter
-// (its style by the pills over it, or a tap on it) with the lyrics. The play bar's left button: the browser, to
-// find a song; its right one: where the music comes from. Landscape: the same in a row, the two views side by side,
-// the top bar and the play bar in a column at their right, with a button to the Amplifier (Amp.tsx).
+// Portrait: one or two views stacked over the play bar fixed at the bottom: the cover, the VU meter, the lyrics, the
+// Amp's volume knob, as chosen in the panel of the top bar's Views button (views.ts, ViewsPanel.tsx). A tap on one of
+// two (not the lyrics: their size) shows it alone, another brings both back. The play bar's left button: the browser,
+// to find a song; its right one: where the music comes from. Landscape: the same in a row, the views side by side, the
+// top bar and the play bar in a column at their right, with a button to the Amplifier (Amp.tsx).
 
-import React, { useEffect, useMemo, useRef, useState } from 'react';
-import {
-  Image,
-  PanResponder,
-  Platform,
-  Pressable,
-  StyleSheet,
-  View,
-} from 'react-native';
+import React, { useEffect, useState } from 'react';
+import { Image, Platform, Pressable, StyleSheet, View } from 'react-native';
 import { useNowTrack } from './now';
 
 import { MenuButton } from './AppMenu';
@@ -25,12 +19,7 @@ import { QueuedTrack, libraryOf } from './player';
 import { LyricsStrip, useLyrics } from './LyricsStrip';
 import { isLocal } from './local';
 import { Track, extension, fileInfo, formatFileInfo } from './protocol';
-import {
-  settings,
-  useAmpKnob,
-  useDigitalMeters,
-  useLyricsLine,
-} from './settings';
+import { settings, useDigitalMeters, useLyricsLine } from './settings';
 import { KnobApplet } from './KnobApplet';
 import { usePalette } from './theme';
 import { IconButton } from './ui';
@@ -39,7 +28,8 @@ import { RevealWhat } from './NowPlayingMenu';
 import { LevelsInfo, VUMeter, VUStyle, VU_STYLES } from './VUMeter';
 import { recordingAt } from './recorder';
 import { ui } from './log';
-import { INERTIA_HEIGHT, NeedleInertia } from './NeedleInertia';
+import { Pane, shownOf, useLayout } from './views';
+import { ViewsPanel } from './ViewsPanel';
 
 export function useVUStyle(): [VUStyle, (style: VUStyle) => void] {
   const [style, setStyle] = useState<VUStyle>('needles');
@@ -57,20 +47,6 @@ export function useVUStyle(): [VUStyle, (style: VUStyle) => void] {
     },
   ];
 }
-
-// The views shown, stacked: a tap on the cover or the VU meter (or a swipe sideways: back too) goes to the next
-// layout, through all of them: both (either way up), then each alone; with lyrics, the pairs with them and the
-// lyrics alone too
-type Pane = 'cover' | 'vu' | 'lyrics' | 'knob';
-const LAYOUTS: Pane[][] = [['cover', 'vu'], ['vu', 'cover'], ['cover'], ['vu']];
-const LYRICS_LAYOUTS: Pane[][] = [
-  ['cover', 'vu'],
-  ['cover', 'lyrics'],
-  ['vu', 'lyrics'],
-  ['cover'],
-  ['vu'],
-  ['lyrics'],
-];
 
 // The playing file's codec, sample rate etc. as one line ('' while not known)
 function useFileInfo(track: QueuedTrack | undefined): string {
@@ -145,7 +121,6 @@ export function Docked({
   const [chosen, setStyle] = useVUStyle();
   const digital = useDigitalMeters();
   const lyricsLine = useLyricsLine();
-  const ampKnob = useAmpKnob();
   // a recording of the Recorder's: its digital meters (levels to read), whatever the setting; else the digital ones
   // only when enabled (Settings…)
   const recorded = track ? recordingAt(track.rel) : null;
@@ -160,67 +135,18 @@ export function Docked({
   const lyrics = useLyrics(track);
   const info = useFileInfo(track);
   const hasLyrics = !!(lyrics.timed?.length || lyrics.plain?.length);
-  // the layout shown (LAYOUTS, LYRICS_LAYOUTS with lyrics), each list's kept
-  const [layout, setLayout] = useState(0);
-  const [lyricsLayout, setLyricsLayout] = useState(0);
-  useEffect(() => {
-    (async () => {
-      // (before: dock/pair, dock/swapped, dock/cover: as near as they go)
-      const cover = await settings.get('dock/cover', true);
-      const swapped = await settings.get('dock/swapped', false);
-      const pair = await settings.get('dock/pair', 0);
-      setLayout(
-        (await settings.get('dock/layout', cover ? (swapped ? 1 : 0) : 3)) %
-          LAYOUTS.length,
-      );
-      setLyricsLayout(
-        (await settings.get('dock/lyrics-layout', cover ? pair : 2)) %
-          LYRICS_LAYOUTS.length,
-      );
-    })();
-  }, []);
-  const layouts = hasLyrics ? LYRICS_LAYOUTS : LAYOUTS;
-  const index = hasLyrics ? lyricsLayout : layout;
-  const layoutShown = layouts[index % layouts.length];
-  // the VU meter alone: the Amp's VOLUME knob under it, the size of the cover (Settings…)
-  const shown: Pane[] =
-    ampKnob && layoutShown.length === 1 && layoutShown[0] === 'vu'
-      ? ['vu', 'knob']
-      : layoutShown;
-  const turn = (step: number) => {
-    const next = (index + step + layouts.length) % layouts.length;
-    ui('views', layouts[next].join(' + '));
-    if (hasLyrics) {
-      setLyricsLayout(next);
-      settings.set('dock/lyrics-layout', next);
-    } else {
-      setLayout(next);
-      settings.set('dock/layout', next);
+  const [layout, setLayout] = useLayout();
+  const [choosing, setChoosing] = useState(false); // the panel, in the play bar's place
+  const [alone, setAlone] = useState<Pane | null>(null); // one of the two tapped
+  const both = shownOf(layout, hasLyrics);
+  const single = alone !== null && both.length > 1 && both.includes(alone);
+  const shown: Pane[] = single ? [alone] : both;
+  const toggle = (which: Pane) => () => {
+    if (both.length > 1) {
+      ui('views', single ? both.join(' + ') : `${which} alone`);
+      setAlone(single ? null : which);
     }
   };
-  // a tap on the cover or the VU meter: the next layout (the lyrics: their size)
-  const rotate = () => turn(1);
-  // a swipe sideways (not a tap, not a scroll): to the next layout or back
-  const sliding = useRef(false); // the touch began on the needles' slider: no swipe
-  const turnRef = useRef(turn);
-  turnRef.current = turn;
-  const pan = useMemo(
-    () =>
-      PanResponder.create({
-        // (one finger: two turn the knob)
-        onMoveShouldSetPanResponderCapture: (_, g) =>
-          !sliding.current &&
-          g.numberActiveTouches === 1 &&
-          Math.abs(g.dx) > 24 &&
-          Math.abs(g.dx) > Math.abs(g.dy) * 2,
-        onPanResponderRelease: (_, g) => {
-          if (Math.abs(g.dx) > 60) {
-            turnRef.current(g.dx < 0 ? 1 : -1);
-          }
-        },
-      }),
-    [],
-  );
   const read = useLiveLevels();
   const unlit = useUnlit(track);
   const meter = useMeter(
@@ -251,7 +177,10 @@ export function Docked({
             { width: roomW, height: roomH, paddingTop: landscape ? 0 : 10 },
           ]}
         >
-          <Pressable onPress={rotate} accessibilityLabel="Next views">
+          <Pressable
+            onPress={toggle('cover')}
+            accessibilityLabel={single ? 'Both views' : 'Cover alone'}
+          >
             <Cover
               library={libraryOf(track)}
               rel={track?.rel}
@@ -275,7 +204,7 @@ export function Docked({
         >
           <KnobApplet
             size={Math.max(0, Math.min(roomW, roomH - 18) * 0.95)}
-            onPress={rotate}
+            onPress={toggle('knob')}
           />
         </View>
       );
@@ -286,10 +215,12 @@ export function Docked({
           <VUMeter
             style={style}
             width={roomW}
-            height={roomH - (style === 'needles' ? INERTIA_HEIGHT : 0)}
+            height={roomH}
             meter={meter}
-            onPress={rotate}
+            onPress={toggle('vu')}
             unlit={unlit}
+            inertia
+            beside={landscape && shown.length === 1}
             caption={info}
             caption2={sourceOf(track)}
             captionEnd={
@@ -299,14 +230,6 @@ export function Docked({
             }
             captionColor={p.visualDim}
           />
-          {style === 'needles' && (
-            <NeedleInertia
-              width={Math.min(280, roomW - 48)}
-              onTouch={() => {
-                sliding.current = true;
-              }}
-            />
-          )}
           {/* its style: the next one (the digital meters enabled) */}
           {digital && (
             <Pressable
@@ -356,6 +279,16 @@ export function Docked({
         color={p.visualText}
         dim={p.visualDim}
       />
+      <IconButton
+        name="views"
+        label="Views"
+        on={choosing}
+        onPress={() => {
+          setAlone(null);
+          setChoosing(!choosing);
+        }}
+        color={p.visualText}
+      />
       {onAmp && (
         <IconButton
           name="meter"
@@ -372,10 +305,6 @@ export function Docked({
       <View
         style={[styles.flex, landscape && styles.beside]}
         onLayout={e => setStack(e.nativeEvent.layout)}
-        onTouchStartCapture={() => {
-          sliding.current = false; // (the slider's own, right after: true)
-        }}
-        {...pan.panHandlers}
       >
         {stack.width > 0 && shown.map(pane)}
       </View>
@@ -388,7 +317,15 @@ export function Docked({
         )}
     </>
   );
-  const transport = (
+  const transport = choosing ? (
+    <ViewsPanel
+      layout={layout}
+      onChange={setLayout}
+      onClose={() => setChoosing(false)}
+      hasLyrics={hasLyrics}
+      landscape={landscape}
+    />
+  ) : (
     <Transport
       left={['browse', 'Browser', onBrowse]}
       output
