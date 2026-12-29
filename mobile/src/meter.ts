@@ -9,6 +9,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Animated, AppState } from 'react-native';
 
 import { FLOOR, Frame } from './levels';
+import { needleInertia } from './settings';
 
 export const VU_MIN = -20;
 export const VU_MAX = 3;
@@ -27,10 +28,34 @@ const RELEASE = 0.3;
 const TRIM_UP = 1;
 const TRIM_DOWN = 10;
 const HEADROOM = 3;
-// the needles' movement: its natural frequency (rad/s) and damping ratio. Heavier than the desktop's (16, 0.78: a VU
-// meter's standard 300 ms), which looked nervous on a phone: there in about half a second, not past it
-const SPRING = 10;
+// The needles' movement: a mass on a spring, after the level's peaks let go slowly (release, s), its natural frequency
+// (rad/s) higher on the way up than down. One spring for both ways after the level itself is either nervous (16, the
+// desktop's) or, heavier (10), never reaches a beat before it is over: an average. By Settings…' inertia, 0 light to 1
+// heavy; in the middle a beat is reached, with no more travel than the desktop's
 const DAMPING = 0.85;
+export function needleMovement(inertia: number) {
+  const between = (light: number, heavy: number) =>
+    light * (heavy / light) ** Math.max(0, Math.min(1, inertia));
+  return {
+    rise: between(36, 10),
+    fall: between(18, 7),
+    release: between(0.05, 0.35),
+  };
+}
+// one step of a needle, dt short (at most 4 ms): its new position and speed
+export function needleStep(
+  position: number,
+  speed: number,
+  goal: number,
+  { rise, fall }: { rise: number; fall: number },
+  dt: number,
+): [number, number] {
+  const spring = goal > position ? rise : fall;
+  const after =
+    speed +
+    (spring ** 2 * (goal - position) - 2 * DAMPING * spring * speed) * dt;
+  return [position + after * dt, after];
+}
 export const DB_LOW = -72;
 export const DB_HIGH = -12;
 const TILT = 3;
@@ -81,6 +106,7 @@ export function useMeter(
     needles: [NEEDLE_REST, NEEDLE_REST],
     shown: [NaN, NaN], // the needles as last drawn
     speeds: [0, 0],
+    held: [floor, floor], // the level the needles go after, its peaks let go slowly
     lit: [0, 0],
     reference: -18,
     bars: [] as number[],
@@ -150,21 +176,24 @@ export function useMeter(
           (goal - m.reference) *
           Math.min(1, elapsed / (goal > m.reference ? TRIM_UP : TRIM_DOWN));
       }
-      // the needles: a spring after the latest level, in small steps
+      // the needles: a spring after the level's peaks, in small steps
+      const movement = needleMovement(needleInertia());
+      const release = Math.exp(-elapsed / movement.release);
       const steps = Math.max(1, Math.ceil(elapsed / 0.004));
       const dt = elapsed / steps;
       for (let c = 0; c < 2; c++) {
+        m.held[c] = Math.max(
+          target[c],
+          target[c] + (m.held[c] - target[c]) * release,
+        );
         const goal =
-          target[c] > floor
-            ? needleRatio(target[c] - m.reference)
+          m.held[c] > floor
+            ? needleRatio(m.held[c] - m.reference)
             : needleRatio(VU_MIN - 2);
         let position = m.needles[c];
         let speed = m.speeds[c];
         for (let i = 0; i < steps; i++) {
-          speed +=
-            (SPRING ** 2 * (goal - position) - 2 * DAMPING * SPRING * speed) *
-            dt;
-          position += speed * dt;
+          [position, speed] = needleStep(position, speed, goal, movement, dt);
         }
         moved ||=
           Math.abs(position - m.needles[c]) > 0.0004 || Math.abs(speed) > 0.002;

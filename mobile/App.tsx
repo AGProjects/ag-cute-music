@@ -148,6 +148,7 @@ import {
   useRecordings,
 } from './src/recorder';
 import { ui } from './src/log';
+import { NeedleInertia } from './src/NeedleInertia';
 import { LanNotice } from './src/LanNotice';
 import { lanFresh, useLan, useLanTrouble } from './src/network';
 import { startUpdater } from './src/updater';
@@ -1467,6 +1468,7 @@ function Main() {
               />
             )}
             <Section p={palette} title="Meters" />
+            <NeedleInertia />
             <SwitchRow
               p={palette}
               label="Digital VU meters"

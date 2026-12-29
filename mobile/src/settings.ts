@@ -82,6 +82,21 @@ export const useLyricsLine = () => useSwitch('visuals/lyrics_line', true);
 export const setAmpKnob = (on: boolean) => setSwitch('visuals/amp_knob', on);
 export const useAmpKnob = () => useSwitch('visuals/amp_knob', false);
 
+// the analog needles' inertia, 0 (light) to 1 (heavy): read at each of their frames (meter.ts), so a change is seen at
+// once; kept when the slider is let go
+export const NEEDLE_INERTIA = 0.5;
+let inertia: number | null = null; // (null: not read yet)
+get<number>('visuals/needle_inertia', NEEDLE_INERTIA).then(value => {
+  inertia ??= value;
+});
+export const needleInertia = () => inertia ?? NEEDLE_INERTIA;
+export function setNeedleInertia(value: number, keep = true) {
+  inertia = value;
+  if (keep) {
+    set('visuals/needle_inertia', value);
+  }
+}
+
 // this device's voice memos (the Recorder's) shown in every library, not only this device's; on by default
 export const setAlwaysMemos = (on: boolean) =>
   setSwitch('recorder/always_memos', on);
